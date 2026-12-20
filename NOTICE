@@ -1,0 +1,16 @@
+DirectXmod / DirectX Engine
+Copyright 2026 爱睡觉的白洲梓
+
+This product includes software developed by 爱睡觉的白洲梓.
+
+Upstream repository: https://github.com/366862732/DirectXmod
+Original authors:
+- xiaozi Graphics Development Team | 爱睡觉的白洲梓 (DirectX12)
+- Lelouch | izaart95-jpg (DirectX11)
+
+Modifications for Dubnium (https://github.com/bro4cvf-hash/Dubnium)
+Copyright 2026 bro4cvf-hash
+Includes GPU-driven D3D12 rendering pipelines, frame-pacing stabilization,
+culling/caching optimizations, multiplayer tuning, and unit tests built on top
+of DirectXmod under the Apache License, Version 2.0.
+

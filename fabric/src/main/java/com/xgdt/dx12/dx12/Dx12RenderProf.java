@@ -1,0 +1,380 @@
+package com.xgdt.dx12.dx12;
+
+/**
+ * P50：渲染线程分段计时。
+ *
+ * 目的：定位 frameInterval 中除 dx12 后端（P3 已覆盖）之外的 CPU 开销分布——
+ * 是 MC 的渲染状态提取（extract）、命令录制（render）、世界渲染（renderLevel）、
+ * GUI，还是 Present/提交。
+ *
+ * 各阶段由 mixin 在目标方法 HEAD/RETURN 处调用 begin/end 累加，每 INTERVAL 帧
+ * 输出一次均值。开关沿用 DX12_PROF=1（或 DX12_LOG_VERBOSE=1）；关闭时每个埋点
+ * 只是一次 static final boolean 判断，运行期无额外开销。
+ *
+ * 输出示例：
+ *   [dx12-java] P50 render n=300 frameInterval=4.05ms frame=3.98ms extract=1.10ms
+ *     render=2.40ms[world=2.10 gui=0.25]ms blit=0.05ms present=0.16ms
+ *
+ * 注：frame − (extract + render + blit + present) 即 update/executePendingTasks/
+ * frameLimiter 等其余开销（未单独埋点，用残差观察）。
+ */
+public final class Dx12RenderProf {
+    /** 环境变量或 config 里的 {@code prof=1} 打开；每帧只有一次 boolean 判断。 */
+    public static volatile boolean ENABLED = Dx12Native.PROF;
+
+    /** Zero-allocation spike recorder: logs frames >= threshold on a background daemon thread. */
+    private static final long SPIKE_THRESHOLD_NS = resolveSpikeThresholdNs();
+    private static final long SPIKE_MAX_NS = 80_000_000L; // ignore pauses/loads >= 80ms
+    public static volatile boolean SPIKE_TRACE = SPIKE_THRESHOLD_NS > 0L;
+    private static final int SPIKE_RING_SIZE = 32;
+    private static volatile int spikeWriteSeq;
+    private static volatile boolean spikeThreadStarted;
+    public static volatile long lastRecordingReadyNs;
+    public static volatile long lastWaitSubmitNs;
+
+    private static long resolveSpikeThresholdNs() {
+        String s = System.getProperty("dx12.spikeMs", System.getenv("DX12_SPIKE_MS"));
+        if (s == null || s.isBlank()) {
+            return 0L; // opt-in only via -Ddx12.spikeMs or DX12_SPIKE_MS
+        }
+        try {
+            double ms = Double.parseDouble(s.trim());
+            return ms > 0.0 ? (long) (ms * 1_000_000.0) : 0L;
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    private static final int INTERVAL = 300;
+
+    /** Minecraft.renderFrame 全程（含 extract/render/present）。 */
+    public static final int FRAME = 0;
+    /** GameRenderer.extract：渲染状态提取。 */
+    public static final int EXTRACT = 1;
+    /** GameRenderer.render：本帧命令录制。 */
+    public static final int RENDER = 2;
+    /** GameRenderer.renderLevel：世界渲染（RENDER 的子集）。 */
+    public static final int WORLD = 3;
+    /** GuiRenderer.render（RENDER 的子集）。 */
+    public static final int GUI = 4;
+    /** Dx12GpuSurface.blitFromTexture：等 back buffer + blit 录制。 */
+    public static final int BLIT = 5;
+    /** Dx12GpuSurface.present：swapchain Present。 */
+    public static final int PRESENT = 6;
+
+    // ---- P51：renderLevel（WORLD）内部细分，定位世界渲染 2~3.6ms 的构成 ----
+    /** LevelRenderer.submitFeatures：实体/方块实体/Gizmo 提交。 */
+    public static final int SUBMIT_FEATURES = 7;
+    /** LevelRenderer.prepareChunkRenders：遍历可见 section × layer 生成绘制列表。 */
+    public static final int PREPARE_CHUNKS = 8;
+    /** LevelRenderer.compileSections：分发区块重建任务。 */
+    public static final int COMPILE_SECTIONS = 9;
+    /** SectionRenderDispatcher.uploadTerrainBuffersToGpu：地形顶点/索引上传。 */
+    public static final int UPLOAD_TERRAIN = 10;
+    /** ChunkSectionsToRender.renderGroup：实际绘制 pass（含 multidraw 批量）。 */
+    public static final int RENDER_GROUP = 11;
+    /** SectionOcclusionGraph.update：可见性/遮挡图更新。 */
+    public static final int OCCLUSION = 12;
+
+    // ---- P52：world 中尚未归因的 ~1.1ms 继续细分 ----
+    /** FeatureRenderDispatcher.prepareFrame：实体/方块实体提交排序与准备。 */
+    public static final int PREPARE_FEATURES = 13;
+    /** FrameGraphBuilder.execute：整帧所有 pass 体的执行（含 renderGroup）。 */
+    public static final int EXECUTE_FRAMEGRAPH = 14;
+    /** PreparedFrame.executeSolid：实体/方块实体实际绘制。 */
+    public static final int EXEC_FEATURES = 15;
+
+    // ---- P53：各 GPU 化 wave 阶段细分 ----
+    public static final int BLOCK_ENTITIES = 16;
+    public static final int TRANSLUCENT_SORT = 17;
+    public static final int TRANSLUCENT_RENDER = 18;
+    public static final int PARTICLES = 19;
+    public static final int ITEMS = 20;
+    public static final int ANIM_TEXTURES = 21;
+    public static final int GUI_PREPARE = 22;
+    public static final int WEATHER = 23;
+
+    private static final int N = 24;
+    private static final long[] cur = new long[N];
+    private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeRecReady = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeWaitSub = new long[SPIKE_RING_SIZE];
+    private static final long[][] spikeStages = new long[SPIKE_RING_SIZE][N];
+
+    // ---- P53：各 wave 活动计数（GPU / 回退 / 上传字节） ----
+    public static final int WAVE_BLOCK_ENTITIES = 0;
+    public static final int WAVE_TRANSLUCENT = 1;
+    public static final int WAVE_PARTICLES = 2;
+    public static final int WAVE_ITEMS = 3;
+    public static final int WAVE_ANIM_TEX = 4;
+    public static final int WAVE_WORLD_TEXT = 5;
+    public static final int WAVE_HUD = 6;
+    public static final int WAVE_WEATHER = 7;
+
+    private static final int WAVE_COUNT = 8;
+    private static final String[] WAVE_NAMES = {
+        "be", "trans", "pt", "items", "animTex", "worldText", "hud", "weather"
+    };
+
+    private static final long[] gpuCount = new long[WAVE_COUNT];
+    private static final long[] fallbackCount = new long[WAVE_COUNT];
+    private static final long[] uploadBytes = new long[WAVE_COUNT];
+
+    private static final long[] acc = new long[N];
+    private static final long[] mark = new long[N];
+    private static long lastFrameStartNs;
+    private static long accIntervalNs;
+    private static int frames;
+    private static boolean samplerStarted;
+
+    /** 常开的帧间隔平滑值（毫秒）：prof 关闭时也给 LOD 诊断行一个 FPS 参考。 */
+    private static long idleLastFrameNs;
+    private static volatile double smoothFrameMs;
+
+    private Dx12RenderProf() {}
+
+    /** 最近一段时间的平均帧间隔（毫秒，指数平滑）；没有数据时返回 0。 */
+    public static double frameMs() {
+        return smoothFrameMs;
+    }
+
+    public static void begin(int stage) {
+        if (ENABLED || SPIKE_TRACE) {
+            mark[stage] = System.nanoTime();
+        }
+    }
+
+    public static void end(int stage) {
+        if (ENABLED || SPIKE_TRACE) {
+            long dt = System.nanoTime() - mark[stage];
+            if (ENABLED) {
+                acc[stage] += dt;
+            }
+            if (SPIKE_TRACE) {
+                cur[stage] += dt;
+            }
+        }
+    }
+
+    public static void recordWave(int wave, int gpu, int fallback, long bytes) {
+        if (!ENABLED) {
+            return;
+        }
+        gpuCount[wave] += gpu;
+        fallbackCount[wave] += fallback;
+        uploadBytes[wave] += bytes;
+    }
+
+    /** 帧首：累计相邻帧起始的时间差（即真实 frameInterval）。 */
+    public static void frameStart() {
+        long now = System.nanoTime();
+        // 常开：LOD 诊断行用平滑帧间隔判断「帧率低是 CPU 还是纯粹 GPU 慢」。
+        if (idleLastFrameNs != 0L) {
+            long dtNs = now - idleLastFrameNs;
+            double dt = dtNs / 1_000_000.0;
+            smoothFrameMs = smoothFrameMs <= 0.0 ? dt : smoothFrameMs * 0.9 + dt * 0.1;
+            Dx12FpsOverlay.recordFrame(dtNs, now);
+            if (SPIKE_TRACE) {
+                if (!spikeThreadStarted) {
+                    startSpikeThread();
+                }
+                long rdy = lastRecordingReadyNs;
+                long wsub = lastWaitSubmitNs;
+                lastRecordingReadyNs = 0L;
+                lastWaitSubmitNs = 0L;
+                if (dtNs >= SPIKE_THRESHOLD_NS && dtNs < SPIKE_MAX_NS) {
+                    int idx = spikeWriteSeq & (SPIKE_RING_SIZE - 1);
+                    spikeInterval[idx] = dtNs;
+                    spikeOutside[idx] = dtNs - cur[FRAME];
+                    spikeRecReady[idx] = rdy;
+                    spikeWaitSub[idx] = wsub;
+                    System.arraycopy(cur, 0, spikeStages[idx], 0, N);
+                    spikeWriteSeq = spikeWriteSeq + 1;
+                }
+                java.util.Arrays.fill(cur, 0L);
+            }
+        }
+        idleLastFrameNs = now;
+        if (!ENABLED) {
+            return;
+        }
+        if (!samplerStarted) {
+            samplerStarted = true;
+            Dx12StackSampler.attach();
+            Dx12StackSampler.start();
+        }
+        if (lastFrameStartNs != 0L) {
+            accIntervalNs += now - lastFrameStartNs;
+        }
+        lastFrameStartNs = now;
+    }
+
+    /** 帧尾：每 INTERVAL 帧输出一次均值并清零。 */
+    public static void frameEnd() {
+        if (!ENABLED) {
+            return;
+        }
+        if (++frames % INTERVAL != 0) {
+            return;
+        }
+        double inv = 1.0 / INTERVAL;
+        System.err.println("[dx12-java] P50 render n=" + INTERVAL
+            + " frameInterval=" + ms(accIntervalNs * inv) + "ms"
+            + " frame=" + ms(acc[FRAME] * inv) + "ms"
+            + " extract=" + ms(acc[EXTRACT] * inv) + "ms"
+            + " render=" + ms(acc[RENDER] * inv) + "ms"
+            + "[world=" + ms(acc[WORLD] * inv) + " gui=" + ms(acc[GUI] * inv) + "]ms"
+            + " blit=" + ms(acc[BLIT] * inv) + "ms"
+            + " present=" + ms(acc[PRESENT] * inv) + "ms");
+        System.err.println("[dx12-java] P51 world n=" + INTERVAL
+            + " submitFeatures=" + ms(acc[SUBMIT_FEATURES] * inv) + "ms"
+            + " prepareChunks=" + ms(acc[PREPARE_CHUNKS] * inv) + "ms"
+            + " renderGroup=" + ms(acc[RENDER_GROUP] * inv) + "ms"
+            + " compileSections=" + ms(acc[COMPILE_SECTIONS] * inv) + "ms"
+            + " uploadTerrain=" + ms(acc[UPLOAD_TERRAIN] * inv) + "ms"
+            + " occlusion=" + ms(acc[OCCLUSION] * inv) + "ms");
+        System.err.println("[dx12-java] P52 world2 n=" + INTERVAL
+            + " prepareFeatures=" + ms(acc[PREPARE_FEATURES] * inv) + "ms"
+            + " execFrameGraph=" + ms(acc[EXECUTE_FRAMEGRAPH] * inv) + "ms"
+            + " [execFeaturesSolid=" + ms(acc[EXEC_FEATURES] * inv) + "ms]"
+            + " " + gcStats());
+        StringBuilder p53 = new StringBuilder(256);
+        p53.append("[dx12-java] P53 waves n=").append(INTERVAL)
+            .append(" be=").append(ms(acc[BLOCK_ENTITIES] * inv)).append("ms")
+            .append(" transSort=").append(ms(acc[TRANSLUCENT_SORT] * inv)).append("ms")
+            .append(" transRender=").append(ms(acc[TRANSLUCENT_RENDER] * inv)).append("ms")
+            .append(" pt=").append(ms(acc[PARTICLES] * inv)).append("ms")
+            .append(" items=").append(ms(acc[ITEMS] * inv)).append("ms")
+            .append(" animTex=").append(ms(acc[ANIM_TEXTURES] * inv)).append("ms")
+            .append(" guiPrep=").append(ms(acc[GUI_PREPARE] * inv)).append("ms")
+            .append(" weather=").append(ms(acc[WEATHER] * inv)).append("ms");
+        for (int i = 0; i < WAVE_COUNT; i++) {
+            long g = gpuCount[i];
+            long f = fallbackCount[i];
+            long b = uploadBytes[i];
+            if (g != 0L || f != 0L || b != 0L) {
+                p53.append(' ').append(WAVE_NAMES[i])
+                    .append("[gpu=").append(String.format(java.util.Locale.ROOT, "%.1f", g * inv))
+                    .append(" fb=").append(String.format(java.util.Locale.ROOT, "%.1f", f * inv))
+                    .append(" B=").append(String.format(java.util.Locale.ROOT, "%.0f", b * inv))
+                    .append(']');
+            }
+        }
+        System.err.println(p53.toString());
+        System.err.println(Dx12StackSampler.report(10));
+        System.err.flush();
+        java.util.Arrays.fill(acc, 0L);
+        java.util.Arrays.fill(gpuCount, 0L);
+        java.util.Arrays.fill(fallbackCount, 0L);
+        java.util.Arrays.fill(uploadBytes, 0L);
+        accIntervalNs = 0L;
+    }
+
+    private static void startSpikeThread() {
+        spikeThreadStarted = true;
+        Thread t = new Thread(() -> {
+            int readSeq = spikeWriteSeq;
+            long prevGcCount = -1L;
+            long prevGcTimeMs = -1L;
+            while (true) {
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                int w = spikeWriteSeq;
+                if (w == readSeq) {
+                    continue;
+                }
+                int total = w - readSeq;
+                if (total > SPIKE_RING_SIZE) {
+                    readSeq = w - SPIKE_RING_SIZE;
+                }
+                // Pick the single worst spike in this 500ms window to keep logs crisp.
+                int bestSeq = readSeq;
+                long bestDt = -1L;
+                for (int s = readSeq; s < w; s++) {
+                    long d = spikeInterval[s & (SPIKE_RING_SIZE - 1)];
+                    if (d > bestDt) {
+                        bestDt = d;
+                        bestSeq = s;
+                    }
+                }
+                int idx = bestSeq & (SPIKE_RING_SIZE - 1);
+                long[] st = spikeStages[idx];
+                long gcCnt = 0L;
+                long gcMs = 0L;
+                for (java.lang.management.GarbageCollectorMXBean gc
+                        : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                    long c = gc.getCollectionCount();
+                    long tm = gc.getCollectionTime();
+                    if (c > 0L) gcCnt += c;
+                    if (tm > 0L) gcMs += tm;
+                }
+                long dGcC = prevGcCount < 0L ? 0L : gcCnt - prevGcCount;
+                long dGcMs = prevGcTimeMs < 0L ? 0L : gcMs - prevGcTimeMs;
+                prevGcCount = gcCnt;
+                prevGcTimeMs = gcMs;
+                System.err.println("[dx12-spike] n=" + total
+                    + " dt=" + ms(spikeInterval[idx]) + "ms"
+                    + " out=" + ms(spikeOutside[idx]) + "ms"
+                    + " frm=" + ms(st[FRAME]) + "ms"
+                    + " ext=" + ms(st[EXTRACT]) + "ms"
+                    + " rnd=" + ms(st[RENDER]) + "ms"
+                    + " wrd=" + ms(st[WORLD]) + "ms"
+                    + " gui=" + ms(st[GUI]) + "ms"
+                    + " blit=" + ms(st[BLIT]) + "ms"
+                    + " prs=" + ms(st[PRESENT]) + "ms"
+                    + " waitSub=" + ms(spikeWaitSub[idx]) + "ms"
+                    + " recRdy=" + ms(spikeRecReady[idx]) + "ms"
+                    + " upT=" + ms(st[UPLOAD_TERRAIN]) + "ms"
+                    + " prepC=" + ms(st[PREPARE_CHUNKS]) + "ms"
+                    + " occ=" + ms(st[OCCLUSION]) + "ms"
+                    + " fg=" + ms(st[EXECUTE_FRAMEGRAPH]) + "ms"
+                    + " feat=" + ms(st[EXEC_FEATURES]) + "ms"
+                    + " anim=" + ms(st[ANIM_TEXTURES]) + "ms"
+                    + " gc500=" + dGcC + "/" + dGcMs + "ms");
+                readSeq = w;
+            }
+        }, "dx12-spike-logger");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private static String ms(double ns) {
+        return String.format(java.util.Locale.ROOT, "%.2f", ns / 1_000_000.0);
+    }
+
+    /** P52：本区间内 GC 次数/耗时增量 + 当前堆占用，用于判断是否有分配风暴。 */
+    private static long gcCountBase = -1L;
+    private static long gcTimeBase = -1L;
+
+    private static String gcStats() {
+        long count = 0L;
+        long time = 0L;
+        for (java.lang.management.GarbageCollectorMXBean gc
+                : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+            long c = gc.getCollectionCount();
+            long t = gc.getCollectionTime();
+            if (c > 0L) {
+                count += c;
+            }
+            if (t > 0L) {
+                time += t;
+            }
+        }
+        if (gcCountBase < 0L) {
+            gcCountBase = count;
+            gcTimeBase = time;
+        }
+        long dc = count - gcCountBase;
+        long dt = time - gcTimeBase;
+        gcCountBase = count;
+        gcTimeBase = time;
+        long usedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) >> 20;
+        return String.format(java.util.Locale.ROOT,
+            "gc(per%dF)=%d/%.1fms heap=%dMB", INTERVAL, dc, (double) dt, usedMb);
+    }
+}
