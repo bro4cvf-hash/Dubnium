@@ -1,336 +1,339 @@
-# Dubnium（基于 DirectXmod）
+<div align="center">
 
-**Dubnium** 是基于 [**DirectXmod**](https://github.com/366862732/DirectXmod) 的 **Minecraft 26.2**（Java 25 / Fabric）性能优化分支，在原有原生 D3D12 GPU 渲染后端之上新增了 GPU 驱动渲染管线、帧时间稳定性优化与多人联机场景调优。
+# Dubnium
 
-## 致谢与原作者归属
+### Native DirectX 12 GPU-Driven Rendering Backend for Minecraft 26.2
 
-项目的核心 DirectX12 / DirectX11 后端架构、NGX DLSS / XeSS 集成、体素 LOD 引擎、射线追踪阴影、Shader Pack 支持与设置界面均源自原作者的 **DirectXmod**：
+*A performance-focused derivative of [DirectXmod](https://github.com/366862732/DirectXmod) — engineered for ultra-low draw-call overhead, locked 1% / 0.1% lows, and busy multiplayer servers.*
 
-- **上游仓库**：[366862732/DirectXmod](https://github.com/366862732/DirectXmod)
-- **xiaozi Graphics Development Team** | **爱睡觉的白洲梓**（DirectX12 / DirectXmod）
-- **Lelouch** | **izaart95-jpg**（DirectX11 / DirectX11mod）
-- **许可证**：Apache License 2.0（详见 [LICENSE](LICENSE)、[NOTICE](NOTICE) 与 [ASSET-LICENSE](ASSET-LICENSE)）
+<p>
+  <a href="https://github.com/bro4cvf-hash/Dubnium"><img src="https://img.shields.io/badge/Minecraft-26.2-62B47A?style=for-the-badge&logo=minecraft&logoColor=white" alt="Minecraft 26.2"></a>
+  <a href="https://adoptium.net/"><img src="https://img.shields.io/badge/Java-25-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 25"></a>
+  <a href="https://fabricmc.net/"><img src="https://img.shields.io/badge/Fabric-0.19.3+-DBD0B4?style=for-the-badge&logo=fabric&logoColor=black" alt="Fabric Loader"></a>
+  <a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-graphics"><img src="https://img.shields.io/badge/Backend-Direct3D%2012-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Direct3D 12"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge" alt="Apache 2.0 License"></a>
+</p>
 
-## Dubnium 主要改动
+<p>
+  <a href="#credits--attribution">Credits</a> •
+  <a href="#architecture">Architecture</a> •
+  <a href="#benchmarks">Benchmarks</a> •
+  <a href="#whats-new-in-dubnium">Features</a> •
+  <a href="#getting-started">Build &amp; Install</a> •
+  <a href="#configuration--flags">Config &amp; Flags</a>
+</p>
 
-基于上游 DirectXmod（MC 26.2 / D3D12）扩展：
-
-- **GPU 驱动 D3D12 渲染管线**（`native/src/dx12_gpu_*.cpp`、`shaders/gpu_terrain_mesh.hlsl`）：
-  - GPU 地形网格渲染、Hi-Z 遮挡剔除（修复 NPOT mip 位移对齐）与多趟全局双调半透明排序
-  - GPU 实体 / 方块实体（箱子合批及附魔光效 2×3 仿射 UV 矩阵）
-  - GPU 粒子、掉落/渲染物品、图集动画纹理、UI/文字四边形（裁剪与 bindless 纹理）及天气渲染
-- **帧图、PSO 与内存优化**：新增 `dx12_frame_graph`、`dx12_heap_pool`、`dx12_pso_cache`、sticky-pass 合批、扩容环形缓冲池与批量资源屏障
-- **1% / 0.1% Low 稳帧与多人联机调优**：调优 fence/present 自旋预算、`timeBeginPeriod(1)`、相机最近优先的合并地形上传队列、已驻留区块跳过原版重传、名牌字形缓存以及基于 `VarHandle` 的物品图集盖章
-- **剔除与 CPU 微优化**（`com.xgdt.dx12.cull`、`mixin/`）：方块面/树叶/红树根/实体/方块实体/粒子/告示牌文字剔除、LOD 选择性 NBT 读取，并新增 `fabric/src/test/` 下的 JUnit 5 单元测试
-
-> **说明**：下文保留上游 DirectXmod 原始文档；本仓库精简了 `fabric-1.21.11/`、`native-dx11/` 等未检出目录。
-
----
-
-## DirectXmod / DirectX11mod（上游文档）
-
-为 Minecraft 提供原生 D3D12 / D3D11 GPU 渲染后端的 Fabric Mod，让游戏绕过 OpenGL 直接走 Direct3D 管线，并集成 NVIDIA DLSS / AMD XESS 超分辨率与帧生成、体素 LOD 远景渲染、射线追踪阴影等高端特性。
-
-作者：
-
-**xiaozi Graphics Development Team** | 爱睡觉的白洲梓 (DirectX12)
-
-Lelouch | izaart95-jpg (DirectX11)
+</div>
 
 ---
 
-## 模块概览
-
-项目包含两套并行的 Minecraft 版本后端，以及一套共享的原生 C++ DLL 工程：
-
-| 模块 | 目录 | 说明 |
-|---|---|---|
-| **DirectXmod** | `fabric/` | D3D12 后端，面向 Minecraft 26.2（Java 25），支持 DLSS / XESS / RT 阴影 / 体素 LOD |
-| **DirectX11mod** | `fabric-1.21.11/` | D3D11 后端，面向 Minecraft 1.21.11（Java 21），面向 Intel HD 3000 级别旧硬件 |
-| **DirectX11mod-perf** | `fabric-1.21.11/perf/` | DirectX11mod 的可选性能层，提供区域渲染、即时模式批处理、裁剪、上传调度及 `/dx11perf` 调试覆盖层 |
-| **原生 DLL** | `native/` | C++ 工程，编译 `dx12_mc.dll`，承载 D3D12 设备、交换链、射线追踪场景、DLSS/XESS 调用 |
-| **原生 DLL（D3D11）** | `native-dx11/` | C++ 工程，编译 `dx11_mc.dll`，承载 D3D11 设备与交换链 |
-| **DLSS SDK** | `DLSS/` | NVIDIA NGX SDK（含 DLSS / DLSS-Frame-Gen / DLSS-Deep-DLSS 头文件与库） |
-| **Voxy 参考** | `voxy/` | Voxy LOD 渲染引擎源码（作为体素 LOD 设计的参考实现） |
-| **CI 构建** | `.github/workflows/manual-build.yml` | GitHub Actions 手动触发：CMake 编译 DLL → Gradle 构建 fabric jar |
+> [!IMPORTANT]
+> ## Credits & Attribution
+>
+> **Dubnium** is built directly on top of [**DirectXmod**](https://github.com/366862732/DirectXmod) by its original authors. All core Direct3D 12 / Direct3D 11 backend architecture, NVIDIA NGX DLSS & Intel XeSS integration, voxel LOD engine, DXR ray-traced shadows, shader pack pipeline, and settings UI come from the upstream project:
+>
+> | Role | Author | Upstream Module |
+> | :--- | :--- | :--- |
+> | **Original Creator (DirectX12)** | **xiaozi Graphics Development Team** / **Sleepy Shirakawa Azusa** (`爱睡觉的白洲梓`) | `DirectXmod` (`fabric/`, `native/`) |
+> | **Original Contributor (DirectX11)** | **Lelouch** / **izaart95-jpg** | `DirectX11mod` |
+> | **Upstream Repository** | [**github.com/366862732/DirectXmod**](https://github.com/366862732/DirectXmod) | Base commit `43ae3a6` |
+>
+> Licensed under the **Apache License, Version 2.0** — see [LICENSE](LICENSE), [NOTICE](NOTICE), and [ASSET-LICENSE](ASSET-LICENSE).
 
 ---
 
-## 功能特性
+## What's New in Dubnium
 
-### DirectXmod（主模块）
+Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.2 / Java 25), Dubnium adds **39 native C++ `.cpp` modules**, **82 client Mixins**, and **16 JUnit 5 test suites**:
 
-- **D3D12 GPU 后端**：通过 JNI 调用原生 C++ DLL，绕过 vanilla OpenGL，使用 Direct3D 12 完整渲染管线
-- **NVIDIA DLSS / DLSS Frame-Gen**：通过 NGX SDK 调用 DLSS 超分辨率与帧生成
-- **AMD XESS**：调用 AMD XESS 超分辨率
-- **体素 LOD 远景**：自研 LOD 区块缓存 / 体素 meshing / mip atlas，支持 32–1024 区块渲染距离
-- **射线追踪阴影（RT）**：DXR 场景构建 + 光线投射阴影
-- **抗锯齿（FXAA）**
-- **内部渲染分辨率缩放**（50%–100%）
-- **离线 ITRP 渲染**（F10 切换）：冻结时间 + 亚像素抖动 + 时间累积自动截图
-- **Shader Pack 支持**：自定义着色包加载
-- **退出看门狗**：防止渲染线程消失后 JVM 卡死，自动 dump 线程栈并强制退出
-
-### DirectX11mod（1.21.11 模块）
-
-- **D3D11 附加式后端**：feature level 10_1，面向 Intel HD 3000 等旧硬件
-- **Phase 0 探测**：启动时自动创建 D3D11 设备、报告适配器与 feature level、编译 SM4.0/SM4.1 shader，失败则回退 OpenGL
-- **性能层（可选）**：
-  - 区域地形存储 + 合并区域绘制 + 每帧上传预算
-  - 紧凑 24 字节地形顶点
-  - 半透明区域排序 + 雾/实体裁剪
-  - ImmediatelyFast 风格即时模式批处理
-  - Lithium 风格客户端 tick 微优化
-  - `stb_rect_pack` 精灵图集拼接（大幅加速资源重载）
-  - 树叶隐藏面裁剪
-  - `/dx11perf` 计数器 + FPS/CPU/GPU 调试覆盖层
+| Area | Key Improvements |
+| :--- | :--- |
+| **GPU-Driven Terrain** | Native D3D12 mesh rendering (`dx12_gpu_terrain_mesh.cpp`, `gpu_terrain_mesh.hlsl`), **NPOT-safe Hi-Z occlusion culling**, single-dispatch LDS bitonic sort (`<= 2048` translucent keys) with multi-pass global bitonic sort fallback up to `16,384` keys |
+| **GPU-Driven World Passes** | Dedicated GPU pipelines for **entities / chests** (with pixel-accurate 2×3 affine enchantment glint UV matrices), **particles** (`48B` instances, `snorm16` quat VS expansion), **dropped/rendered items**, **animated atlas textures**, **UI & world text quads** (bindless `Texture2D[256]` + PS scissor), and **weather** |
+| **Frame Graph, PSO & Memory** | Lightweight frame graph (`dx12_frame_graph`), persistent PSO/shader cache (`dx12_pso_cache`), heap pool (`dx12_heap_pool`), sticky-pass batching (`Dx12StickyPass`), coalesced `ResourceBarrier` batches, and expanded upload/overflow ring pools |
+| **1% / 0.1% Low Stabilization** | `timeBeginPeriod(1)` timer resolution, tuned fence/async/present spin budgets (`200 us` / `150 us`), inline worker-0 bundle execution, render-thread `tryLock()` occlusion checks, and camera-closest coalesced terrain upload budgets |
+| **Multiplayer Tuning** | Resident-section vanilla re-upload skipping, 512-slot local-space nametag glyph cache, `VarHandle`-backed GUI item atlas stamping, per-frame config caching, and expanded UI/entity pools for crowded spawns, mega-farms, and 54-slot chest GUIs |
+| **Culling & CPU Micro-Opts** | Block-face, leaves, mangrove roots, entity, block-entity, particle, and sign-text culling; selective NBT reading for LOD caches; ASCII fast-path text measurement & string-width caching |
+| **Core DirectXmod Features** | Native D3D12 bypass of OpenGL, **NVIDIA DLSS / Frame-Gen**, **Intel XeSS**, **DXR ray-traced shadows**, **voxel LOD far-distance (32–1024 chunks)**, **FXAA / CAS upscaling**, **custom shader packs**, and **F10 ITRP offline rendering** |
 
 ---
 
-## 目录结构
+## Architecture
 
-```
-DirectXmod/
-├── fabric/                  # DirectXmod 主模块（MC 26.2）
-│   ├── src/main/java/com/xgdt/dx12/
-│   │   ├── Dx12Mod.java       # Fabric 入口
-│   │   ├── config/            # 配置管理
-│   │   ├── d3d12/             # D3D12 设备/上下文抽象
-│   │   ├── dx12/              # D3D12 渲染管线实现
-│   │   ├── gui/               # 设置界面 / 视频设置界面 / Shader Pack 界面
-│   │   ├── lod/               # 体素 LOD 区块缓存/meshing
-│   │   ├── mixin/             # 全部 Mixin 注入点
-│   │   └── shaderpack/        # Shader Pack 管理
-│   ├── src/main/resources/
-│   │   ├── dx12_mc.dll        # 预编译 D3D12 原生 DLL
-│   │   ├── fabric.mod.json
-│   │   └── DirectXmod.mixins.json
-│   ├── build.gradle
-│   └── gradle.properties
-│
-├── fabric-1.21.11/          # DirectX11mod 模块（MC 1.21.11）
-│   ├── src/main/java/com/xgdt/dx11/
-│   ├── perf/                # 可选性能层
-│   ├── build.gradle
-│   └── README.md            # DirectX11mod 独立文档
-│
-├── native/                  # C++ 原生 DLL 工程（D3D12）
-│   ├── src/
-│   │   ├── dx12_device.cpp/h
-│   │   ├── dx12_raytracing.cpp
-│   │   ├── dx12_rt_scene.cpp/h
-│   │   ├── dx12_surface.cpp
-│   │   ├── ngx_dlss.cpp/h       # DLSS 封装
-│   │   ├── ngx_dlss_render.cpp/h
-│   │   ├── xess_render.cpp/h    # XESS 封装
-│   │   └── jni_bridge*.cpp      # JNI 桥接
-│   ├── third_party/xess/         # AMD XESS 头文件
-│   └── CMakeLists.txt
-│
-├── native-dx11/            # C++ 原生 DLL 工程（D3D11）
-│   ├── src/
-│   │   ├── dx11_device.cpp/h
-│   │   ├── dx11_probe.cpp/h
-│   │   └── jni_bridge*.cpp
-│   └── build.bat
-│
-├── DLSS/                   # NVIDIA NGX SDK（DLSS/DLSS-FG/DLSS-D）
-├── voxy/                   # Voxy LOD 参考实现
-├── .github/workflows/
-│   └── manual-build.yml    # CI：CMake + Gradle 手动构建
-└── settings.gradle
+```mermaid
+flowchart LR
+    subgraph MC["Minecraft 26.2 (Java 25 / Fabric)"]
+        Game["Game / Level / GUI"]
+        Mixins["82 Client Mixins\n(culling, fast text, hooks)"]
+        Managers["GPU Managers\nTerrain • Entity • Particle\nItem • AnimTex • UI • Weather"]
+        LOD["Voxel LOD & Culling\nBlockFace • Occlusion • Selective NBT"]
+        Game --> Mixins --> Managers
+        Mixins --> LOD
+    end
+
+    subgraph Async["Scheduling & State"]
+        FG["Dx12FrameGraph\n(pass prologue & barriers)"]
+        Pool["Dx12AsyncContext\n(up to 8 bundle workers)"]
+        Sticky["Dx12StickyPass\n(batched uploads)"]
+        Managers --> FG
+        Managers --> Sticky
+        Managers --> Pool
+    end
+
+    subgraph Native["Native D3D12 Engine (dx12_mc.dll)"]
+        JNI["JNI Bridge\n(jni_bridge*.cpp)"]
+        PSO["PSO & Shader Cache\n+ Heap Pool"]
+        GPUTerrain["GPU Terrain Mesh\nHi-Z Cull + Bitonic Sort"]
+        GPUPasses["GPU Entity / Particle /\nItem / AnimTex / UI / Weather"]
+        RT["DXR Shadows\nDLSS / DLSS-FG / XeSS"]
+        FG --> JNI
+        Sticky --> JNI
+        Pool --> JNI
+        JNI --> PSO
+        JNI --> GPUTerrain
+        JNI --> GPUPasses
+        JNI --> RT
+    end
+
+    GPUTerrain --> GPU["Direct3D 12 GPU\nSwapchain Present"]
+    GPUPasses --> GPU
+    RT --> GPU
 ```
 
 ---
 
-## 环境要求
+## Benchmarks
 
-### DirectXmod
+> [!NOTE]
+> All numbers below are **synthetic GPU microbenchmarks** measured with `bench/dx12_bench.exe` on an **NVIDIA GeForce RTX 5060** (`1280×720`, `warmup=60`, `timed=400`). They measure individual native D3D12 engine speedups against the corresponding non-GPU-driven baseline inside the benchmark harness. Real in-world FPS depends on your CPU, world complexity, render distance, and mods.
 
-| 项目 | 版本 |
-|---|---|
-| 操作系统 | Windows 10/11 x64 |
-| Java（JDK） | 25（64-bit） |
-| Minecraft | 26.2 |
-| Fabric Loader | ≥ 0.19.3 |
-| Fabric API | 0.156.0+26.2 |
-| GPU | 支持 D3D12 的独立显卡（DLSS/XESS 需对应厂商标志显卡） |
-| 构建 | Visual Studio 2022 Build Tools + CMake 3.20+（原生 DLL） |
+### Speedup vs Baseline (RTX 5060 — Higher is Better)
 
-### DirectX11mod
+```mermaid
+xychart-beta
+    title "GPU-Driven Pipeline Speedup (x vs Baseline, RTX 5060)"
+    x-axis ["Entities 200", "Entities 100", "Entities 50", "Chests 500", "Particles 10k", "Particles 2k", "Water 1.2k", "HUD 2k", "HUD 500"]
+    y-axis "Speedup (x)" 0 --> 32
+    bar [28.26, 22.25, 13.73, 12.68, 10.77, 7.24, 6.37, 3.50, 2.24]
+```
 
-| 项目 | 版本 |
-|---|---|
-| 操作系统 | Windows 10/11（或 Win 7 SP1 + Platform Update） |
-| Java（JDK） | 21（64-bit） |
-| Minecraft | 1.21.11 |
-| Fabric Loader | ≥ 0.19.0 |
-| GPU | Intel HD 3000 及以上（feature level 10_1） |
-| 构建 | Visual Studio 2022 Build Tools + CMake 3.20+ |
+### Combined Full-Frame Stage Breakdown (RTX 5060 — Lower is Better)
+
+Measured across the combined `full_frame_all_waves+present` run (**338.8 µs total / 2,951 FPS** with all 7 GPU engines active):
+
+```mermaid
+xychart-beta
+    title "Combined Frame Time Breakdown (µs, RTX 5060, 1280x720)"
+    x-axis ["Terrain", "AnimTex", "Weather", "Particles", "UI/Text", "Water", "Items", "Chests", "Acquire+Blit", "Submit", "Present"]
+    y-axis "Time (µs)" 0 --> 120
+    bar [28.0, 24.2, 22.9, 17.0, 12.4, 4.8, 4.2, 3.7, 63.5, 47.6, 104.6]
+```
+
+<details>
+<summary><b>View full benchmark table (including crossover notes)</b></summary>
+
+#### Latest Verified GPU Engine Numbers (RTX 5060, `1280×720`)
+
+| Benchmark Workload | GPU Time (µs) | Speedup vs Baseline | Notes |
+| :--- | ---: | ---: | :--- |
+| `E_gpu_200` (200 entities) | `96.1 µs` | **28.26×** | Waves 1–3 suite |
+| `E_gpu_100` (100 entities) | `65.3 µs` | **22.25×** | Waves 1–3 suite |
+| `E_gpu_50` (50 entities) | `55.3 µs` | **13.73×** | Waves 1–3 suite |
+| `W1_gpu_chests_500` (500 chests) | `66.0 µs` | **12.68×** | Waves 1–3 suite |
+| `W3_gpu_particles_10k` (10k particles) | `275.9 µs` | **10.77×** | Waves 1–3 suite |
+| `W3_gpu_particles_2k` (2k particles) | `87.0 µs` | **7.24×** | Waves 1–3 suite |
+| `W2_gpu_water_1200` (1,200 water sections) | `72.8 µs` | **6.37×** | Waves 1–3 suite |
+| `W6_gpu_hud_2000` (2,000 HUD quads) | `54.9 µs` | **4.04×** | Post-stabilization (`71.7 µs` / `3.50×` in W1–3) |
+| `W4_gpu_items_500` (500 items) | `61.9 µs` | **2.68×** | Post-stabilization |
+| `W6_gpu_hud_500` (500 HUD quads) | `53.5 µs` | **2.24×** | Waves 1–3 suite |
+| `W5_gpu_animtex_256` (256 sprites × 5 mips) | `48.5 µs` | **1.86×** | Post-stabilization |
+| `W6_gpu_glyphs_2000` (2,000 glyphs) | `49.7 µs` | **1.36×** | Post-stabilization |
+
+> [!TIP]
+> **Known crossover points**: Animated atlas compute updates (`dx12_gpu_anim_tex`) have a barrier/heap overhead below ~96 dirty sprites (`64` sprites measured `38.6 µs` vs `27.9 µs` CPU baseline), so `TextureAtlasAnimGpuMixin` gates GPU dispatch behind `-Ddx12.gpuAnimTexMinDirty=96`.
+
+</details>
 
 ---
 
-## 构建
+## Requirements
 
-### DirectXmod（fabric/）
-
-1. **编译原生 DLL**（可选，若使用预编译 `dx12_mc.dll` 可跳过）：
-   ```bat
-   cd native
-   cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-   cmake --build build --config Release --parallel
-   ```
-   产物写入 `build/bin/Release/dx12_mc.dll`，Gradle 构建时自动打包进 jar。
-
-2. **编译 fabric jar**：
-   ```bat
-   cd fabric
-   gradlew.bat build
-   ```
-   产物：`fabric/build/libs/DirectXmod-0.1.0.jar`
-
-### DirectX11mod（fabric-1.21.11/）
-
-```bat
-cd native-dx11
-build.bat
-
-cd ..\fabric-1.21.11
-gradlew.bat build
-```
-
-产物：
-- `build/libs/DirectX11mod-0.1.0.jar`（核心 D3D11 引擎，必须）
-- `perf/build/libs/DirectX11mod-perf-0.1.0.jar`（性能层，可选）
-- `fabric-api-0.161.1+26.2.jar`（Fabric API是必须的）
-
-### CI（GitHub Actions）
-
-仓库提供手动触发的 `.github/workflows/manual-build.yml`：
-1. 在 Windows Runner 上用 CMake 编译 `dx12_mc.dll`
-2. 下载产物到 `fabric/src/main/resources/native/`
-3. 执行 `gradlew.bat build -x test`
+| Component | Requirement |
+| :--- | :--- |
+| **OS** | Windows 10 / 11 (x64) |
+| **Java** | JDK 25 (64-bit) |
+| **Minecraft** | `26.2` (Mojang official mappings) |
+| **Fabric Loader** | `>= 0.19.3` |
+| **Fabric API** | `0.156.0+26.2` |
+| **GPU** | Direct3D 12–capable GPU (NVIDIA/Intel required for DLSS/XeSS) |
+| **Build Tools** *(optional)* | Visual Studio 2022 Build Tools + CMake 3.20+ + Ninja (for rebuilding `dx12_mc.dll`) |
 
 ---
 
-## 安装
+## Getting Started
 
-将 jar 文件放入 Fabric `mods/` 目录：
+### Installation
 
-```
+Drop the built JAR into your Fabric `mods/` folder alongside Fabric API (and optionally ModMenu):
+
+```text
 mods/
-├── DirectXmod-0.1.0.jar        # 主模块
-├── modmenu-20.0.1.jar       # ModMenu（可选，提供设置界面）
-└── ...
+├── gl4dx12-0.1.0.jar          # Dubnium (mod id: gl4dx12)
+├── fabric-api-0.156.0+26.2.jar
+└── modmenu-*.jar              # Optional settings UI
 ```
 
-DirectX11mod 场景下可额外放入 `DirectX11mod-perf-0.1.0.jar` 启用性能层。
+The precompiled native library (`dx12_mc.dll`) is bundled inside the JAR and extracted automatically to `<game_dir>/dx12mod/dx12_mc.dll` on startup.
+
+### Building from Source
+
+#### 1. Rebuild Native DLL (`dx12_mc.dll`) *(optional)*
+
+```powershell
+cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cmake --build "native\build" --parallel && copy /y "native\build\bin\dx12_mc.dll" "fabric\src\main\resources\dx12_mc.dll"'
+```
+
+If configuring CMake from scratch, pass `-DJAVA_HOME="<path-to-jdk-25>"` and `-G Ninja -DCMAKE_BUILD_TYPE=Release`.
+
+> [!WARNING]
+> Always copy the rebuilt `native\build\bin\dx12_mc.dll` into `fabric\src\main\resources\dx12_mc.dll` before building the Fabric JAR — otherwise the runtime will continue loading the old bundled DLL.
+
+#### 2. Build the Fabric JAR
+
+```powershell
+$env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot"
+Set-Location fabric
+.\gradlew.bat build --no-daemon
+```
+
+Output: `fabric/build/libs/gl4dx12-0.1.0.jar`
+
+#### 3. Run Unit Tests
+
+```powershell
+Set-Location fabric
+.\gradlew.bat test --no-daemon
+```
 
 ---
 
-## 配置
+## Configuration & Flags
 
-配置存储在 `{game_dir}/config/DirectXmod.properties`，主要选项：
+Settings are stored in `{game_dir}/config/DirectXmod.properties` and editable through the in-game Video Settings / ModMenu UI.
 
-| 配置项 | 说明 | 默认值 |
-|---|---|---|
-| `aa_mode` | 抗锯齿模式（0=关闭，1=FXAA） | 1 |
-| `render_scale` | 内部渲染分辨率（50–100%） | 100 |
-| `upscale_mode` | 上采样滤镜（0=双线性，1=CAS 锐化） | 0 |
-| `upscale_sharpness` | CAS 锐化强度（0–100） | 60 |
-| `frame_gen` | DLSS 帧生成开关（0/1） | 0 |
-| `dlss_sr` | DLSS 超分辨率开关 | 0 |
-| `dlss_quality` | DLSS 质量档位 | — |
-| `xess_sr` | XESS 超分辨率开关 | 0 |
-| `lod_enabled` | 体素 LOD 远景开关 | 0 |
-| `lod_distance` | LOD 最大渲染距离（区块，32–1024） | — |
-| `lod_quality` | LOD 质量档位 | — |
+| Option | Description | Default |
+| :--- | :--- | :---: |
+| `aa_mode` | Anti-aliasing mode (`0` = Off, `1` = FXAA) | `1` |
+| `render_scale` | Internal render resolution (`50`–`100%`) | `100` |
+| `upscale_mode` | Upscale filter (`0` = Bilinear, `1` = CAS sharpen) | `0` |
+| `upscale_sharpness` | CAS sharpen strength (`0`–`100`) | `60` |
+| `dlss_sr` / `dlss_quality` | NVIDIA DLSS Super Resolution & preset | `0` |
+| `frame_gen` | NVIDIA DLSS Frame Generation (`0`/`1`) | `0` |
+| `xess_sr` | Intel XeSS Super Resolution (`0`/`1`) | `0` |
+| `lod_enabled` / `lod_distance` | Voxel LOD far-distance rendering (`32`–`1024` chunks) | `0` |
+| `lod_debug` | Mip heatmap probe (magenta = missing sprite rect) | `0` |
+
+<details>
+<summary><b>Environment variables & JVM tuning flags</b></summary>
+
+#### Environment Variables (Native & Diagnostics)
+
+| Variable | Effect |
+| :--- | :--- |
+| `DX12_PROF=1` | Enable lightweight frame-time profiling (`Dx12RenderProf`) |
+| `DX12_LOG_VERBOSE=1` | Enable verbose per-frame diagnostic logs (also implies `DX12_PROF=1`) |
+| `DX12_ASYNC=0` | Disable parallel P33 bundle recording worker pool |
+| `DX12_ASYNC_WORKERS=1..8` | Override async bundle recording worker thread count (default `8`) |
+| `DX12_BUNDLE_MODE=serial` | Force serial bundle recording |
+| `DX12_MAX_PRESENT_INFLIGHT=N` | Cap in-flight swapchain presents (default `0` for safe rotation) |
+| `DX12_DEBUG_LAYER=1` | Enable the Direct3D 12 debug layer |
+| `DX12_NATIVE_LOG_FILE=<path>` | Redirect native C++ logs to a file |
+| `DX12_DIAG_GREEN=1` / `WHITE=1` / `GRAY=<0..1>` / `WHITE_LIGHT=1` | Diagnostic shader probes |
+
+#### JVM System Properties (`-D`)
+
+| Property | Effect |
+| :--- | :--- |
+| `-Ddx12.gpuWater` | Toggle GPU-driven translucent water rendering & bitonic sort |
+| `-Ddx12.gpuParticles` | Toggle GPU-driven particle expansion |
+| `-Ddx12.gpuItems` | Toggle GPU-driven item rendering |
+| `-Ddx12.gpuAnimTex` | Toggle GPU-driven atlas texture animation |
+| `-Ddx12.gpuAnimTexMinDirty=96` | Minimum dirty animated sprites before using GPU compute |
+| `-Ddx12.gpuWorldText` | Toggle GPU-driven world/nametag text |
+| `-Ddx12.gpuHud` | Toggle GPU-driven HUD quad batching |
+| `-Ddx12.gpuWeather` | Toggle GPU-driven rain/snow rendering |
+| `-Ddx12.gpuTerrainSkipVanillaReupload=true` | Skip vanilla re-uploads for GPU-resident terrain sections |
+| `-Ddx12.gpuTerrainMaxUploadsPerFrame=6` | Per-frame terrain upload cap for frame-pacing stability |
+| `-Ddx12.gpuTerrainUploadBudgetMs=0.65` | Per-frame terrain upload time budget (ms) |
+
+#### Hotkeys
+
+| Key | Action |
+| :--- | :--- |
+| **`F10`** | Toggle ITRP offline rendering mode (frozen time + sub-pixel jitter + temporal accumulation) |
+
+</details>
+
+<details>
+<summary><b>Project layout</b></summary>
+
+```text
+Dubnium/
+├── fabric/
+│   ├── src/main/java/com/xgdt/dx12/
+│   │   ├── Dx12Mod.java          # Fabric client entrypoint
+│   │   ├── config/               # Dx12Config
+│   │   ├── cull/                 # BlockFaceCuller, OcclusionCuller, UberAllocCache
+│   │   ├── d3d12/                # Low-level JNA/adapter wrappers
+│   │   ├── dx12/                 # Core D3D12 backend, FrameGraph, StickyPass, AsyncContext
+│   │   ├── entity/               # GPU entity & static block-entity caches
+│   │   ├── gui/                  # Glass UI, video settings, GPU UI/text, FPS overlay
+│   │   ├── item/                 # GPU item manager & geometry cache
+│   │   ├── lod/                  # Voxel LOD cache, selective NBT reader, mesher
+│   │   ├── mixin/                # 82 MC 26.2 client Mixins (gl4dx12.mixins.json)
+│   │   ├── particle/             # GPU particle manager & extract guard
+│   │   ├── shaderpack/           # Custom shader pack support
+│   │   ├── terrain/              # GPU terrain manager, material classifier, vertex packer
+│   │   ├── texture/              # GPU animated texture config
+│   │   └── weather/              # GPU weather config
+│   ├── src/main/resources/
+│   │   ├── dx12_mc.dll           # Bundled native D3D12 DLL
+│   │   ├── fabric.mod.json
+│   │   └── gl4dx12.mixins.json
+│   └── src/test/                 # 16 JUnit 5 test suites
+├── native/
+│   ├── CMakeLists.txt
+│   └── src/
+│       ├── dx12_device.cpp/h     # Core D3D12 device, ring allocator, barriers
+│       ├── dx12_surface.cpp      # Swapchain & present pacing
+│       ├── dx12_frame_graph.*    # Frame graph orchestration
+│       ├── dx12_heap_pool.*      # Reusable GPU heap pool
+│       ├── dx12_pso_cache.*      # Shader & PSO caching
+│       ├── dx12_async_*          # P33 parallel bundle recording
+│       ├── dx12_gpu_terrain*     # GPU terrain mesh + Hi-Z + bitonic sort
+│       ├── dx12_gpu_entities.*   # GPU entities & chests + glint
+│       ├── dx12_gpu_particles.*  # GPU particles
+│       ├── dx12_gpu_items.*      # GPU items
+│       ├── dx12_gpu_anim_tex.*   # GPU animated atlas textures
+│       ├── dx12_gpu_ui_text.*    # GPU glyphs & HUD quads
+│       ├── dx12_gpu_weather.*    # GPU rain/snow
+│       ├── dx12_rt_scene.*       # DXR ray-traced shadows
+│       ├── ngx_dlss*             # NVIDIA DLSS / Frame-Gen
+│       ├── xess_render.*         # Intel XeSS
+│       ├── jni_bridge*.cpp       # JNI bindings
+│       └── shaders/              # HLSL shaders (gpu_terrain_mesh.hlsl)
+├── DLSS/                         # NVIDIA NGX SDK headers & release DLLs
+├── shaderpacks/                  # Shader pack format docs & assets
+└── voxy/                         # Voxy LOD reference implementation
+```
+
+</details>
 
 ---
 
-## 快捷键与命令
+## License
 
-| 按键 / 命令 | 功能 |
-|---|---|
-| **F10** | 切换 ITRP 离线渲染模式（冻结时间 + 抖动 + 时间累积截图） |
-| `/dx11perf stats` | 显示性能计数器（DirectX11mod 性能层） |
-| `/dx11perf debugOverlay on` | 开启 FPS/CPU/GPU 调试覆盖层 |
-| `/dx11perf performancemode on` | 全量启用性能优化 |
-| `/dx11perf toggle <flag>` | 单独切换某项优化 |
-
----
-
-## 调试选项
-
-### DirectXmod — 环境变量
-
-DirectXmod 的调试开关通过**环境变量**控制（启动 Minecraft 前设置，或在启动器的 JVM 参数里用 `-D` 传入等效系统属性）：
-
-| 变量 / 属性 | 取值 | 作用 |
-|---|---|---|
-| `DX12_LOG_VERBOSE=1` | 0/1 | 开启所有高频诊断日志。默认关闭；关闭时 `MinecraftRunTickDebugMixin` 等 Debug Mixin 直接早退，避免单会话约 1.7 万行日志。 |
-| `DX12_PROF=1` | 0/1 | 开启 P3 帧时间插桩。`Dx12RenderProf` / `Dx12StackSampler` 每 N 帧采样，`Dx12CommandEncoderBackend` 记录帧起点与间隔，用于 GPU 耗时分析。 |
-| `DX12_DIAG_GREEN=1` | 0/1 | 诊断探针：向 fragment shader 注入 GREEN 颜色，验证 shader 编译与管线通路是否正常。 |
-| `DX12_DIAG_WHITE=1` | 0/1 | 诊断探针：强制 fragment 输出纯白，用于确认渲染 pass 是否被正确执行。 |
-| `DX12_DIAG_GRAY=<0.0-1.0>` | 浮点 | 诊断探针：强制 fragment 输出指定灰度值，可精确定位某段 shader 代码的执行边界。 |
-| `DX12_DIAG_WHITE_LIGHT=1` | 0/1 | 诊断探针：白光源模式，排除光照/阴影因素，验证几何体本身是否正确。 |
-| `DX12_ASYNC=0` / `dx12.async=0` | 0/1 | 关闭并行 Bundle 录制，回退到串行模式，用于排查多线程竞争问题。 |
-| `DX12_ASYNC_WORKERS=N` / `dx12.async.workers=N` | 1–8 | 指定 Bundle 录制的 worker 线程数（默认 8）。 |
-| `DX12_BUNDLE_MODE=serial\|parallel` / `dx12.bundleMode=...` | serial / parallel | 强制 Bundle 分区模式，默认按批量自适应。 |
-
-### DirectXmod — 配置文件（`DirectXmod.properties`）中的调试项
-
-| 配置项 | 取值 | 作用 |
-|---|---|---|
-| `lod_debug` | 0 / 1 | 体素 LOD mip 热图探针：开启后 LOD 面片用颜色编码显示 mip 质量，**品红色** = 该面没有 sprite 矩形（即纹理缺失或采样失败），用于定位 LOD 远景渲染问题。 |
-
-### DirectX11mod — JVM 系统属性（`-D`）
-
-DirectX11mod 的调试开关通过 **JVM 系统属性**控制（在启动器里加 `-D` 参数，或在启动脚本里设置）：
-
-| 属性 | 取值 | 作用 |
-|---|---|---|
-| `-Dgl4dx.backend=auto\|dx11\|gl` | auto / dx11 / gl | 后端选择：`auto` 自动探测（默认），`dx11` 强制 D3D11，`gl` 强制 vanilla OpenGL（用于对比测试）。 |
-| `-DDirectX11mod.maxFeatureLevel=10_0\|10_1\|11_0\|...` | 特征等级 | 在 WARP 或非真机上钳制请求的 D3D11 feature level，用于兼容性测试。 |
-| `-DDirectX11mod.debug=true` | true / false | 每帧输出详细 D3D11 日志（draws / binds / clears / presents），**非常吵**，仅在排查渲染管线 bug 时临时开启。 |
-| `-DDirectX11mod.nativePath=<dll路径>` | 文件路径 | 直接加载指定本地 `dx11_mc.dll`，跳过 jar 内资源解包，方便调试本地编译的原生 DLL。 |
-| `-DDirectX11mod.debug.dumpDir=<dir>` | 目录路径 | 指定诊断 dump 输出目录（默认回落到 `user.dir`）。 |
-| `-DDirectX11mod.perf.enabled=true` | true / false | 强制启用 perf 层，无视 JSON 配置中的 `enabled` 字段，用于快速验证性能层行为。 |
-| `-DDirectX11mod.perf.debug=true` | true / false | 每秒输出 perf 计数器日志（draws / indexed / binds / uniforms / passes / uploads / MiB），用于性能调优。 |
-| `-DDirectX11mod.perf.forceImmediate=true` | true / false | 验证用：即便 D3D11 后端不可用，也运行 ImmediatelyFast 风格批处理层（区域渲染器仍被后端门控）。 |
-
-### DirectX11mod-perf — 配置文件（`DirectX11mod-perf.json`）中的调试项
-
-| 字段 | 类型 | 默认值 | 作用 |
-|---|---|---|---|
-| `debugHud` | boolean | `false` | 在 F3 调试屏底部追加一行 perf 计数器摘要（region size / draws / binds / uniforms / passes / uploads / MiB），无需打开完整覆盖层即可快速查看。 |
-| `debugOverlay` | boolean | `false` | 开启左上角 FPS / CPU / GPU 调试覆盖层（含 CPU/GPU/VSync 瓶颈徽章），按 F1 或打开 F3 时自动隐藏。 |
-| `debugLog` | boolean | `false` | 每秒向日志文件输出 perf 计数器 delta（与 `-DDirectX11mod.perf.debug=true` 等效，但可持久化）。 |
-
-### 调试 Mixin 一览（DirectXmod）
-
-DirectXmod 内置两组调试 Mixin，默认在 `DX12_LOG_VERBOSE=1` / `DX12_PROF=1` 未设置时**全部早退**，对正常游戏性能无影响：
-
-| 组 | 文件 | 注入点 | 作用 |
-|---|---|---|---|
-| Debug（11 个） | `MinecraftRunDebugMixin` | `Minecraft.run` HEAD | 确认主循环进入 |
-| | `MinecraftRunTickDebugMixin` | `Minecraft.runTick` HEAD | 打印 tick 状态（需 `DX12_LOG_VERBOSE=1`） |
-| | `MinecraftSetLevelDebugMixin` | 进入世界 | 打印 level 切换 |
-| | `MinecraftDoWorldLoadDebugMixin` | 世界加载 | 打印加载进度 |
-| | `MinecraftResourceLoadDebugMixin` | 资源加载 | 打印资源加载阶段 |
-| | `ClientPacketListenerLoginDebugMixin` | 登录包 | 打印登录流程 |
-| | `LevelRendererPrepareChunksDebugMixin` | 区块准备 | 打印每帧区块调度 |
-| | `CameraUpdateDebugMixin` | 相机更新 | 打印相机变换 |
-| | `FogRendererUpdateDebugMixin` | 雾更新 | 打印雾参数 |
-| | `GameRendererRenderDebugMixin` | `GameRenderer.render` HEAD | 打印渲染帧状态（resourcesLoaded / gameTime / 暂停） |
-| | `SectionRenderDispatcherGetSliceDebugMixin` | 区块切片 | 打印 slice 分配 |
-| Prof（10 个） | `MinecraftRenderFrameProfMixin` 等 | 各渲染阶段 | GPU 帧时间插桩（需 `DX12_PROF=1`） |
-
----
-
-## 许可
-
-- 本项目：**Apache License 2.0**（见 [LICENSE](LICENSE)）
-- 资产来源见 [ASSET-LICENSE](ASSET-LICENSE) 与 [NOTICE](NOTICE)
-- DLSS SDK 由 NVIDIA 提供，遵循其自身许可条款（见 `DLSS/` 内说明）
-- AMD XESS 头文件随 `native/third_party/xess/` 分发
+- **Code**: [Apache License 2.0](LICENSE)
+- **Assets**: [CC0 1.0 Universal](ASSET-LICENSE)
+- **Attribution**: See [NOTICE](NOTICE) for copyright and upstream attribution to **DirectXmod** (`366862732/DirectXmod`).
+- **Third-Party SDKs**: NVIDIA NGX / DLSS (`DLSS/`) and Intel XeSS headers (`native/third_party/xess/`) remain subject to their respective vendor license terms.
