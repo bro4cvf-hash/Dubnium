@@ -74,6 +74,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
      * 主线程基本不再阻塞。
      */
     private boolean pendingSubmit = false;
+    // W11-B: snapshot of queueFenceValue immediately before handing the frame to renderThreadFunc,
+    // so createFence() during pendingSubmit targets the exact fence value this submit will signal.
+    private long preSubmitQueueFence = 0L;
     private boolean listOpen = false;
     // Cross-pass PSO + IA cache: D3D12 preserves bound PSO/root sig/VB/IB across OMSetRenderTargets.
     long lastPipelineHandle = 0L;
@@ -141,7 +144,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     // 与帧间隔的耗时，用于判断多帧飞行 FrameManager 的实际可回收收益。
     // -----------------------------------------------------------------------
     private static final int PROF_INTERVAL = 300;
+    private static final long PROF_REPORT_INTERVAL_NS = 2_000_000_000L;
     private static long gProfAsyncFrames = 0;
+    private static long gProfLastReportNs = 0;
     private static long gProfLastSubmitNs = 0;
     private static long gProfIntervalNs = 0;
     private static long gProfRecordingReadyNs = 0;
@@ -377,7 +382,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         if (!this.listOpen) {
             // P33 fix：ASYNC 路径下 begin/Reset 由主线程负责（渲染线程不再触碰
             // allocator/list），因此这里直接打开即可，不存在与渲染线程竞争的问题。
+            Dx12RenderProf.begin(Dx12RenderProf.BEGIN_CMD);
             Dx12Native.dx12BeginCommandList(this.ctx);
+            Dx12RenderProf.end(Dx12RenderProf.BEGIN_CMD);
             this.listOpen = true;
             this.invalidatePipelineCache();
         }
@@ -1039,27 +1046,79 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     // Fences & timestamps
     // -----------------------------------------------------------------------
 
+    // P61/W10: cap fence waits to prevent indefinite hangs on unsignaled or stalled GPU fences.
+    private static final long MAX_FENCE_WAIT_MS = 5_000L;
+    private static long gLastFenceWarnMs = 0L;
+
+    private static void warnFenceRateLimited(String message) {
+        long now = System.currentTimeMillis();
+        if (now - gLastFenceWarnMs >= 2_000L) {
+            gLastFenceWarnMs = now;
+            System.err.println(message);
+            System.err.flush();
+        }
+    }
+
     @Override
     public GpuFence createFence() {
-        // 官方 VulkanCommandEncoder.createFence()：捕获当前 submit index，fence
-        // 在该 encoder 的下一次提交完成后完成。官方 createCommandEncoder() 返回
-        // 共享 encoder，因此一次性 encoder 上创建的 fence token（queueFencedTask /
-        // StagedVertexBuffer endFrame / MappableRingBuffer rotate）也随下一次提交
-        // 完成。D3D12 侧用设备级队列 fence 复现该语义：目标 = 当前 queueFenceValue
-        // + 1，任何 ctx 的下一次 submit 都会推进它（见 dx12WaitForFence）。
-        long fenceValue = Dx12Native.dx12GetFenceValue(this.ctx);
-        long target = fenceValue + 1;
+        // W11-B:
+        //  - pendingSubmit: exact fence the in-flight P61 async submit will signal (preSubmitQueueFence + 1),
+        //    preventing the stale-pendingSubmit N+2 phantom fence race when renderThreadFunc advances early.
+        //  - listOpen: represent the currently open command list (will be submitted before next frame's
+        //    MappableRingBuffer.currentBuffer()), fixing the W10-A arm/world flicker regression.
+        //  - else: all work already submitted.
+        final long target;
+        if (this.pendingSubmit) {
+            target = this.preSubmitQueueFence + 1L;
+        } else if (this.listOpen) {
+            target = Dx12Native.dx12GetFenceValue(this.ctx) + 1L;
+        } else {
+            target = Dx12Native.dx12GetFenceValue(this.ctx);
+        }
         return new GpuFence() {
             private boolean completed;
 
             @Override
             public boolean awaitCompletion(long timeoutMs) {
-                if (!this.completed) {
-                    long timeoutNs = timeoutMs > Long.MAX_VALUE / 1_000_000L
-                        ? Long.MAX_VALUE
-                        : timeoutMs * 1_000_000L;
-                    this.completed = Dx12Native.dx12WaitForFence(
-                        Dx12CommandEncoderBackend.this.ctx, target, timeoutNs);
+                if (this.completed) {
+                    return true;
+                }
+                long ctxHandle = Dx12CommandEncoderBackend.this.ctx;
+                if (timeoutMs > 0L && Dx12CommandEncoderBackend.this.pendingSubmit) {
+                    Dx12CommandEncoderBackend.this.settlePendingSubmit();
+                }
+                long latestSubmitted = Dx12Native.dx12GetFenceValue(ctxHandle);
+                long waitTarget = target;
+                if (waitTarget > latestSubmitted) {
+                    if (Dx12CommandEncoderBackend.this.pendingSubmit || Dx12CommandEncoderBackend.this.listOpen) {
+                        if (timeoutMs <= 0L) {
+                            // Non-blocking poll while async submit is still in flight or list is open.
+                            return false;
+                        }
+                        warnFenceRateLimited("[dx12] [W11] createFence await clamped unsubmitted target="
+                            + waitTarget + " to latestSubmitted=" + latestSubmitted
+                            + " (pendingSubmit=" + Dx12CommandEncoderBackend.this.pendingSubmit
+                            + ", listOpen=" + Dx12CommandEncoderBackend.this.listOpen + ")");
+                        waitTarget = latestSubmitted;
+                    } else {
+                        // Never wait on a fence value that was not submitted to the GPU queue
+                        // (e.g. an empty async submit that returned early without signaling N+1).
+                        warnFenceRateLimited("[dx12] [W11] createFence await clamped unsubmitted target="
+                            + waitTarget + " to latestSubmitted=" + latestSubmitted);
+                        waitTarget = latestSubmitted;
+                    }
+                }
+                if (waitTarget <= 0L) {
+                    this.completed = true;
+                    return true;
+                }
+                long clampedMs = Math.max(0L, Math.min(timeoutMs, MAX_FENCE_WAIT_MS));
+                long timeoutNs = clampedMs * 1_000_000L;
+                this.completed = Dx12Native.dx12WaitForFence(ctxHandle, waitTarget, timeoutNs);
+                if (!this.completed && clampedMs >= MAX_FENCE_WAIT_MS) {
+                    warnFenceRateLimited("[dx12] [W11] fence awaitCompletion timed out after "
+                        + clampedMs + "ms (target=" + waitTarget
+                        + ", latestSubmitted=" + latestSubmitted + ")");
                 }
                 return this.completed;
             }
@@ -1202,6 +1261,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         //         无需额外操作。
 
         // 步骤 5：通知渲染线程所有命令已入队
+        // W11-B: snapshot fence value before signaling render thread so pendingSubmit createFence()
+        // targets preSubmitQueueFence + 1 instead of racing against renderThreadFunc advancing it.
+        this.preSubmitQueueFence = Dx12Native.dx12GetFenceValue(this.ctx);
         Dx12Native.dx12AsyncSendCommandsReady(this.ctx);
         this.markPendingCallbacksSubmitted(0L);
         this.invalidatePipelineCache();
@@ -1266,13 +1328,18 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                 + " ctx=" + Long.toHexString(this.ctx));
             System.err.flush();
         }
-        // P3 插桩：每 PROF_INTERVAL 帧输出一次各阶段耗时均值（ms）。
+        // P3 插桩：至少 PROF_INTERVAL 帧且间隔 >= 2.0s 输出一次各阶段耗时均值（ms），去掉渲染线程 flush 阻塞。
         if (prof) {
             ++gProfAsyncFrames;
-            gProfTotalNs += System.nanoTime() - profStart;
-            if (gProfAsyncFrames % PROF_INTERVAL == 0) {
-                double inv = 1.0 / PROF_INTERVAL;
-                System.err.println("[dx12-java] P3 prof n=" + PROF_INTERVAL
+            long profNow = System.nanoTime();
+            gProfTotalNs += profNow - profStart;
+            if (gProfLastReportNs == 0L) {
+                gProfLastReportNs = profNow;
+            }
+            if (gProfAsyncFrames >= PROF_INTERVAL && (profNow - gProfLastReportNs) >= PROF_REPORT_INTERVAL_NS) {
+                long n = gProfAsyncFrames;
+                double inv = 1.0 / n;
+                System.err.println("[dx12-java] P3 prof n=" + n
                     + " frameInterval=" + profMs(gProfIntervalNs * inv)
                     + "ms recordingReady=" + profMs(gProfRecordingReadyNs * inv)
                     + "ms waitSubmit=" + profMs(gProfWaitSubmitNs * inv)
@@ -1305,7 +1372,6 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                     + " srvVary=" + Dx12RenderPassBackend.gProfSrvVary
                     + " srvSame=" + Dx12RenderPassBackend.gProfSrvSame
                     + " vbSlotSame=" + Dx12RenderPassBackend.gProfVbSlotSame);
-                System.err.flush();
                 Dx12RenderPassBackend.gProfMultiBatches = 0;
                 Dx12RenderPassBackend.gProfMultiDraws = 0;
                 Dx12RenderPassBackend.gProfMultiPathNs = 0;
@@ -1334,6 +1400,8 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
                 Dx12RenderPassBackend.gProfVbSlotSame = 0;
                 gProfIntervalNs = 0; gProfRecordingReadyNs = 0;
                 gProfWaitSubmitNs = 0; gProfTotalNs = 0;
+                gProfAsyncFrames = 0;
+                gProfLastReportNs = profNow;
             }
         }
         this.inAsyncSubmit = false;

@@ -4,6 +4,7 @@ import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12FrameGraph;
+import com.xgdt.dx12.dx12.PerfClock;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
@@ -38,6 +39,7 @@ public class LevelRendererFrameGraphMixin {
             boolean shouldRenderSky,
             CallbackInfo ci) {
         try {
+            PerfClock.advanceFrame();
             Dx12FrameGraph.beginLevelFrame();
         } catch (Throwable t) {
             if (!dx12_beginErrorLogged) {

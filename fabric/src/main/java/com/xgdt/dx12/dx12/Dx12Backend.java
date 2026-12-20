@@ -48,6 +48,11 @@ import org.slf4j.LoggerFactory;
 @Environment(EnvType.CLIENT)
 public class Dx12Backend implements GpuBackend {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
+    private static volatile boolean reflexActive;
+
+    public static boolean isReflexActive() {
+        return reflexActive;
+    }
 
     @Override
     public String getName() {
@@ -103,6 +108,8 @@ public class Dx12Backend implements GpuBackend {
             pushDlssConfig();
             // XeSS 超分配置（与 DLSS 超分互斥，原生侧优先 DLSS）。
             pushXessConfig();
+            // Reflex AntiLag 低延迟帧对齐配置。
+            pushReflexConfig();
             return new GpuDevice(device, criticalShaderLoader);
         } catch (Throwable t) {
             LOGGER.error("[dx12] D3D12 self-test failed", t);
@@ -195,6 +202,41 @@ public class Dx12Backend implements GpuBackend {
         return Dx12Native.dx12GetXessStatus();
     }
 
+    /** Push Reflex AntiLag settings (mode / backend / offset / FPS cap) to native DX12. */
+    public static void pushReflexConfig() {
+        Dx12Config cfg = Dx12Config.getInstance();
+        int fpsLimit = 0;
+        try {
+            net.minecraft.client.Minecraft mc = net.minecraft.client.Minecraft.getInstance();
+            if (mc != null && mc.options != null) {
+                fpsLimit = mc.options.framerateLimit().get();
+            }
+        } catch (Throwable ignored) {
+        }
+        try {
+            Dx12Native.dx12ReflexSetConfig(
+                cfg.getReflexMode(), cfg.getReflexBackend(), cfg.getReflexOffsetUs(), fpsLimit);
+            reflexActive = cfg.getReflexMode() != 0;
+        } catch (Throwable t) {
+            reflexActive = false;
+            LOGGER.warn("[dx12] Reflex config push failed: {}", t.toString());
+        }
+        LOGGER.info("[dx12] Reflex config: mode={} backend={} offsetUs={} fpsLimit={}",
+            cfg.getReflexMode(), cfg.getReflexBackend(), cfg.getReflexOffsetUs(), fpsLimit);
+    }
+
+    /** Single-line Reflex status string for the Display settings page. */
+    public static String getReflexStatus() {
+        if (!Dx12Native.isLoaded()) {
+            return "";
+        }
+        try {
+            return Dx12Native.dx12ReflexGetStatus();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
     /**
      * 把配置中的 NGX（DLSS）App ID / Project ID 推送到原生侧。
      * 两者都为空时原生侧只写一条日志，DLSS 通道保持关闭。
@@ -275,12 +317,12 @@ public class Dx12Backend implements GpuBackend {
 
         Dx12CommandEncoderBackend encoder = new Dx12CommandEncoderBackend();
         try {
-            GpuFence fence = encoder.createFence();
             encoder.writeToBuffer(src.slice(), data);
             encoder.copyToBuffer(src.slice(), dst.slice());
             encoder.writeToTexture(tex, texData, 0, 0, 0, 0, texSize, texSize);
             encoder.copyTextureToBuffer(tex, texDst, 0, () -> {}, 0);
             encoder.submit();
+            GpuFence fence = encoder.createFence();
             if (!fence.awaitCompletion(5000L)) {
                 throw new IllegalStateException("command submit timed out after 5s");
             }
@@ -511,8 +553,8 @@ public class Dx12Backend implements GpuBackend {
             // 纯红色清空 Backbuffer（null texture = 不做 copy，只做 ClearRenderTargetView）
             dxSurface.clearToRed(encoderBackend);
 
-            GpuFence fence = encoder.createFence();
             encoder.submit();
+            GpuFence fence = encoder.createFence();
             // 必须等 GPU 完成 clear 后再销毁 swapchain，否则 backbuffer 在被使用时释放。
             if (!fence.awaitCompletion(5000L)) {
                 throw new IllegalStateException("surface self-test submit timed out");

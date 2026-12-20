@@ -626,7 +626,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (device == null) {
             throw new IllegalStateException("No D3D12 device bound to this render pass");
         }
+        Dx12RenderProf.begin(Dx12RenderProf.PSO_COMPILE);
         Dx12CompiledRenderPipeline compiled = device.getOrCompilePipeline(pipeline, this.flipY);
+        Dx12RenderProf.end(Dx12RenderProf.PSO_COMPILE);
         if (compiled == null || !compiled.isValid()) {
             throw new IllegalStateException(
                 "Pipeline " + pipeline.getLocation() + " is not valid (shader compilation failed)");
@@ -1976,7 +1978,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             gProfSlotsTotal += slotsNeeded;
         }
         int workerCount = singleBundle ? 1
-            : Math.max(1, Math.min(async.workerCount(), n));
+            : (n >= 2 ? Math.max(1, Math.min(async.workerCount(), Math.max(2, n / 512))) : 1);
         if (workerCount == 1) {
             // P58：单分区——在调用线程内联录一个 bundle。与并行路径共用同一条
             // 录制原语 + 同一描述符分区，只是省掉线程池往返。
@@ -2015,7 +2017,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                 // （每 draw 一次 pushDescriptors + 3 次 JNI），实测 drawIndexedCalls
                 // 从 13/帧暴涨到 345/帧。改为升级到真正的并行分区（各 worker 独立
                 // 区域），代价仅 ~0.2ms 调度开销，远低于串行逐 draw。
-                workerCount = Math.max(2, Math.min(async.workerCount(), n));
+                workerCount = n >= 2
+                    ? Math.max(1, Math.min(async.workerCount(), Math.max(2, n / 512)))
+                    : Math.max(2, Math.min(async.workerCount(), n));
                 if (Dx12Native.LOG_VERBOSE) {
                     LOGGER.warn("drawMultipleIndexed: single-bundle alloc failed,"
                         + " escalating to parallel (draws={}, bindings={}, frameSlot={})",
@@ -2090,6 +2094,7 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         this.runParallelBundlePartition(0, 0, Math.min(n, perWorker));
         boolean interrupted = false;
         if (remaining.get() > 0) {
+            final boolean profJoin = Dx12RenderProf.ENABLED || Dx12RenderProf.SPIKE_TRACE;
             // 先短时间有界自旋（默认 ~250 µs），避免瞬时 worker 抖动触发 0.5–1.5 ms OS wait/notify 尾延迟。
             final long spinStartNs = System.nanoTime();
             final long spinBudgetNs = ASYNC_SPIN_NS;
@@ -2111,6 +2116,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
                         }
                     }
                 }
+            }
+            if (profJoin) {
+                Dx12RenderProf.recordStageNs(Dx12RenderProf.ASYNC_JOIN, System.nanoTime() - spinStartNs);
             }
         }
         if (interrupted) {

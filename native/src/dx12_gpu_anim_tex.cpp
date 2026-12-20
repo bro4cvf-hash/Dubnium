@@ -26,7 +26,7 @@ namespace {
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxDispatchesPerFrame = 16;
 static constexpr UINT kBindlessBase = 0;
 static constexpr UINT kBindlessCount = kMaxBindlessFrames;  // 1024 [0..1023]
@@ -58,7 +58,9 @@ struct AnimSpriteUpdate {
 
 cbuffer AnimParams : register(b0) {
     uint updateCount;
+    uint baseOffset;
     uint maxTileDim;
+    uint pad0;
 };
 
 StructuredBuffer<AnimSpriteUpdate> gUpdates : register(t0, space0);
@@ -71,7 +73,7 @@ void CSMain(uint3 dtid : SV_DispatchThreadID) {
         return;
     }
 
-    AnimSpriteUpdate u = gUpdates[dtid.z];
+    AnimSpriteUpdate u = gUpdates[baseOffset + dtid.z];
     uint paddedW = u.width + 2u * u.padding;
     uint paddedH = u.height + 2u * u.padding;
     if (dtid.x >= paddedW || dtid.y >= paddedH) {
@@ -96,6 +98,31 @@ void CSMain(uint3 dtid : SV_DispatchThreadID) {
 
     gAtlasMip[uint2(u.dstX + dtid.x, u.dstY + dtid.y)] = outCol;
 }
+
+[numthreads(8, 8, 1)]
+void CSMainStep(uint3 dtid : SV_DispatchThreadID) {
+    if (dtid.z >= updateCount) {
+        return;
+    }
+
+    AnimSpriteUpdate u = gUpdates[baseOffset + dtid.z];
+    uint paddedW = u.width + 2u * u.padding;
+    uint paddedH = u.height + 2u * u.padding;
+    if (dtid.x >= paddedW || dtid.y >= paddedH) {
+        return;
+    }
+    if (u.srcASlot >= 1024u) {
+        return;
+    }
+
+    int2 srcXY = clamp(
+        int2(dtid.xy) - int(u.padding),
+        int2(0, 0),
+        int2(int(max(1u, u.width) - 1u), int(max(1u, u.height) - 1u)));
+
+    gAtlasMip[uint2(u.dstX + dtid.x, u.dstY + dtid.y)] =
+        gFrames[NonUniformResourceIndex(u.srcASlot)].Load(int3(srcXY, int(u.mipLevel)));
+}
 )";
 
 // ---------------------------------------------------------------------------
@@ -113,6 +140,20 @@ struct DeferredFree {
     ComPtr<ID3D12Resource> resource;
 };
 
+struct CachedSrvDesc {
+    ID3D12Resource* buffer = nullptr;
+    uint32_t firstElement = 0;
+    uint32_t numElements = 0;
+    bool valid = false;
+};
+
+struct CachedUavDesc {
+    ID3D12Resource* resource = nullptr;
+    uint32_t mipLevel = 0;
+    DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+    bool valid = false;
+};
+
 struct State {
     std::mutex mutex;
     bool ready = false;
@@ -128,8 +169,20 @@ struct State {
     UINT dispatchCursor[kFrameSlots] = {};
     uint32_t updateCursor[kFrameSlots] = {};
 
+    // Per-(slot, dispatchIdx) persistent descriptor metadata caches (fence-safe).
+    CachedSrvDesc srvDescCache[kFrameSlots][kMaxDispatchesPerFrame] = {};
+    CachedUavDesc uavDescCache[kFrameSlots][kMaxDispatchesPerFrame] = {};
+
+    // Generation-stamped source barrier dedup array (zero allocations).
+    uint32_t seenSlotGen[kMaxBindlessFrames] = {};
+    uint32_t curBarrierGen = 0;
+
+    // Reusable scratch buffer for mixed-tile-size partitioning.
+    std::vector<AnimSpriteUpdate> scratchUpdates;
+
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
+    ComPtr<ID3D12PipelineState> psoStep;
 
     ComPtr<ID3D12Resource> updateBuf[kFrameSlots];
     AnimSpriteUpdate* updatePtr[kFrameSlots] = {};
@@ -305,6 +358,7 @@ void maybeExecutePendingClearLocked() {
     gState.resToSlot.clear();
     gState.nextFreeSlot = 0;
     gState.pendingClear = false;
+    std::memset(gState.uavDescCache, 0, sizeof(gState.uavDescCache));
 
     if (dc.drawHeap) {
         writeNullBindlessDescriptorsLocked(dc.device.Get());
@@ -388,7 +442,7 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[0].Constants.ShaderRegister = 0;
     params[0].Constants.RegisterSpace = 0;
-    params[0].Constants.Num32BitValues = 2;
+    params[0].Constants.Num32BitValues = 4;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
@@ -428,8 +482,8 @@ bool init(uint32_t maxUpdatesPerDispatch) {
         return false;
     }
 
-    // 3. Compile compute shader (cs_5_1) and create PSO
-    ComPtr<ID3DBlob> csBlob = compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1", "gpu_anim_tex.hlsl");
+    // 3. Compile compute shaders (cs_5_1) and create interpolated + step PSOs
+    ComPtr<ID3DBlob> csBlob = compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1", "gpu_anim_tex_v2.hlsl");
     if (!csBlob) {
         return false;
     }
@@ -437,12 +491,25 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC psd{};
     psd.pRootSignature = gState.rootSig.Get();
     psd.CS = { csBlob->GetBufferPointer(), csBlob->GetBufferSize() };
-    static const char kRsId[] = "gpu_anim_tex_v1";
+    static const char kRsId[] = "gpu_anim_tex_v2";
     const psocache::Key128 psoKey = psocache::computeComputePsoKey(
         psd, kRsId, sizeof(kRsId) - 1, 0u);
     if (FAILED(psocache::getOrCreateComputePso(dev, psoKey, psd, IID_PPV_ARGS(&gState.pso)))) {
         setErr("Failed to create GPU anim tex compute PSO");
         return false;
+    }
+
+    ComPtr<ID3DBlob> csStepBlob = compileShader(kAnimTexShaderSrc, "CSMainStep", "cs_5_1", "gpu_anim_tex_step_v2.hlsl");
+    if (csStepBlob) {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC psdStep{};
+        psdStep.pRootSignature = gState.rootSig.Get();
+        psdStep.CS = { csStepBlob->GetBufferPointer(), csStepBlob->GetBufferSize() };
+        static const char kRsStepId[] = "gpu_anim_tex_step_v2";
+        const psocache::Key128 psoStepKey = psocache::computeComputePsoKey(
+            psdStep, kRsStepId, sizeof(kRsStepId) - 1, 0u);
+        if (FAILED(psocache::getOrCreateComputePso(dev, psoStepKey, psdStep, IID_PPV_ARGS(&gState.psoStep)))) {
+            gState.psoStep.Reset();
+        }
     }
 
     // 4. Create 3-slot mapped UPLOAD ring buffers for AnimSpriteUpdate records
@@ -472,6 +539,11 @@ bool init(uint32_t maxUpdatesPerDispatch) {
         gState.dispatchCursor[i] = 0;
         gState.updateCursor[i] = 0;
     }
+    std::memset(gState.srvDescCache, 0, sizeof(gState.srvDescCache));
+    std::memset(gState.uavDescCache, 0, sizeof(gState.uavDescCache));
+    std::memset(gState.seenSlotGen, 0, sizeof(gState.seenSlotGen));
+    gState.curBarrierGen = 0;
+    gState.scratchUpdates.clear();
 
     gState.ready = true;
     return true;
@@ -505,17 +577,18 @@ void shutdown() {
     gState.batchAtlasRes = nullptr;
     gState.cachedAtlasRes = nullptr;
     gState.cachedAtlasDesc = {};
+    std::memset(gState.srvDescCache, 0, sizeof(gState.srvDescCache));
+    std::memset(gState.uavDescCache, 0, sizeof(gState.uavDescCache));
+    std::memset(gState.seenSlotGen, 0, sizeof(gState.seenSlotGen));
+    gState.curBarrierGen = 0;
+    gState.scratchUpdates.clear();
 
+    gState.psoStep.Reset();
     gState.pso.Reset();
     gState.rootSig.Reset();
     gState.lastCmdCtx = nullptr;
     gState.lastCmdFence = UINT64_MAX;
     gState.lastCmdSlot = UINT_MAX;
-    gState.batchActive = false;
-    gState.batchCmdCtx = nullptr;
-    gState.batchCmdFence = UINT64_MAX;
-    gState.batchCmdSlot = UINT_MAX;
-    gState.batchAtlasRes = nullptr;
 }
 
 bool isReady() {
@@ -679,70 +752,149 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         return false;
     }
 
-    // 1. Upload AnimSpriteUpdate records into mapped ring slice.
+    // 1. Inspect tile sizes & interp/step distribution in one pass, then upload.
+    uint32_t maxTileW = 1;
+    uint32_t maxTileH = 1;
+    uint32_t smallCount = 0;
+    uint32_t largeCount = 0;
+    uint32_t smallMaxW = 1;
+    uint32_t smallMaxH = 1;
+    uint32_t largeMaxW = 1;
+    uint32_t largeMaxH = 1;
+    uint32_t interpCount = 0;
+    bool interpPrefixContiguous = true;
+    bool seenStep = false;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        const AnimSpriteUpdate& u = updates[i];
+        uint32_t paddedW = u.width + 2u * u.padding;
+        uint32_t paddedH = u.height + 2u * u.padding;
+        if (paddedW > maxTileW) maxTileW = paddedW;
+        if (paddedH > maxTileH) maxTileH = paddedH;
+        if (paddedW <= 16u && paddedH <= 16u) {
+            ++smallCount;
+            if (paddedW > smallMaxW) smallMaxW = paddedW;
+            if (paddedH > smallMaxH) smallMaxH = paddedH;
+        } else {
+            ++largeCount;
+            if (paddedW > largeMaxW) largeMaxW = paddedW;
+            if (paddedH > largeMaxH) largeMaxH = paddedH;
+        }
+        const bool isInterp = (u.flags & kFlagInterpolate) != 0u;
+        if (isInterp) {
+            ++interpCount;
+            if (seenStep) {
+                interpPrefixContiguous = false;
+            }
+        } else {
+            seenStep = true;
+        }
+    }
+
+    const bool splitTileSizes = (smallCount > 0 && largeCount > 0);
     uint32_t baseUpdate = gState.updateCursor[slot];
-    std::memcpy(gState.updatePtr[slot] + baseUpdate, updates,
-        static_cast<size_t>(count) * sizeof(AnimSpriteUpdate));
+    AnimSpriteUpdate* dstPtr = gState.updatePtr[slot] + baseUpdate;
+    if (splitTileSizes) {
+        if (gState.scratchUpdates.size() < count) {
+            gState.scratchUpdates.resize(count);
+        }
+        uint32_t wSmall = 0;
+        uint32_t wLarge = smallCount;
+        for (uint32_t i = 0; i < count; ++i) {
+            const AnimSpriteUpdate& u = updates[i];
+            uint32_t paddedW = u.width + 2u * u.padding;
+            uint32_t paddedH = u.height + 2u * u.padding;
+            if (paddedW <= 16u && paddedH <= 16u) {
+                gState.scratchUpdates[wSmall++] = u;
+            } else {
+                gState.scratchUpdates[wLarge++] = u;
+            }
+        }
+        std::memcpy(dstPtr, gState.scratchUpdates.data(),
+            static_cast<size_t>(count) * sizeof(AnimSpriteUpdate));
+    } else {
+        std::memcpy(dstPtr, updates,
+            static_cast<size_t>(count) * sizeof(AnimSpriteUpdate));
+    }
     gState.updateCursor[slot] += count;
 
     UINT dispatchIdx = gState.dispatchCursor[slot]++;
 
-    // 2. Write dynamic SRV (gUpdates) and UAV (gAtlasMip) descriptors.
+    // 2. Reuse cached SRV (gUpdates) and UAV (gAtlasMip) descriptors per (slot, dispatchIdx).
     UINT srvIdx = dynDescIndex(slot, dispatchIdx, 0);
     UINT uavIdx = dynDescIndex(slot, dispatchIdx, 1);
 
-    D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
-    srvDesc.Format = DXGI_FORMAT_UNKNOWN;
-    srvDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-    srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    srvDesc.Buffer.FirstElement = baseUpdate;
-    srvDesc.Buffer.NumElements = count;
-    srvDesc.Buffer.StructureByteStride = sizeof(AnimSpriteUpdate);
-    srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
-    dc.device->CreateShaderResourceView(gState.updateBuf[slot].Get(), &srvDesc, descCpu(srvIdx));
-
-    D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
-    uavDesc.Format = uavFmt;
-    uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
-    uavDesc.Texture2D.MipSlice = mipLevel;
-    uavDesc.Texture2D.PlaneSlice = 0;
-    dc.device->CreateUnorderedAccessView(atlasRes, nullptr, &uavDesc, descCpu(uavIdx));
-
-    // 3. Compute max padded tile dimensions across all dirty sprites in this dispatch.
-    uint32_t maxTileW = 1;
-    uint32_t maxTileH = 1;
-    for (uint32_t i = 0; i < count; ++i) {
-        uint32_t paddedW = updates[i].width + 2u * updates[i].padding;
-        uint32_t paddedH = updates[i].height + 2u * updates[i].padding;
-        if (paddedW > maxTileW) maxTileW = paddedW;
-        if (paddedH > maxTileH) maxTileH = paddedH;
+    ID3D12Resource* updateBufRes = gState.updateBuf[slot].Get();
+    CachedSrvDesc& srvCache = gState.srvDescCache[slot][dispatchIdx];
+    if (!srvCache.valid ||
+        srvCache.buffer != updateBufRes ||
+        srvCache.firstElement != baseUpdate ||
+        srvCache.numElements != count) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC srvDesc{};
+        srvDesc.Format = DXGI_FORMAT_UNKNOWN;
+        srvDesc.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        srvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        srvDesc.Buffer.FirstElement = baseUpdate;
+        srvDesc.Buffer.NumElements = count;
+        srvDesc.Buffer.StructureByteStride = sizeof(AnimSpriteUpdate);
+        srvDesc.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_NONE;
+        dc.device->CreateShaderResourceView(updateBufRes, &srvDesc, descCpu(srvIdx));
+        srvCache = { updateBufRes, baseUpdate, count, true };
     }
 
-    // 4. Transition source frame textures to NON_PIXEL_SHADER_RESOURCE and atlas to UAV.
+    CachedUavDesc& uavCache = gState.uavDescCache[slot][dispatchIdx];
+    if (!uavCache.valid ||
+        uavCache.resource != atlasRes ||
+        uavCache.mipLevel != mipLevel ||
+        uavCache.format != uavFmt) {
+        D3D12_UNORDERED_ACCESS_VIEW_DESC uavDesc{};
+        uavDesc.Format = uavFmt;
+        uavDesc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+        uavDesc.Texture2D.MipSlice = mipLevel;
+        uavDesc.Texture2D.PlaneSlice = 0;
+        dc.device->CreateUnorderedAccessView(atlasRes, nullptr, &uavDesc, descCpu(uavIdx));
+        uavCache = { atlasRes, mipLevel, uavFmt, true };
+    }
+
+    // 3. Transition deduplicated source frame textures to NON_PIXEL_SHADER_RESOURCE and atlas to UAV.
     //    (When continuing a multi-mip batch, source textures are already in
     //    NON_PIXEL_SHADER_RESOURCE from mip 0 and are not transitioned back between mips.)
     D3D12_RESOURCE_BARRIER barriers[64];
     UINT bCount = 0;
     if (!isContinuation) {
+        uint32_t gen = ++gState.curBarrierGen;
+        if (gen == 0) {
+            std::memset(gState.seenSlotGen, 0, sizeof(gState.seenSlotGen));
+            gen = ++gState.curBarrierGen;
+        }
+        const size_t frameCount = gState.frames.size();
         for (uint32_t i = 0; i < count; ++i) {
             const AnimSpriteUpdate& u = updates[i];
-            if (u.srcASlot < gState.frames.size() && gState.frames[u.srcASlot].inUse) {
-                ID3D12Resource* srcRes = gState.frames[u.srcASlot].resource;
-                if (srcRes && srcRes != atlasRes) {
-                    appendTransition(ctx, srcRes,
-                        D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        barriers, bCount, 64);
+            if (u.srcASlot < frameCount && u.srcASlot < kMaxBindlessFrames &&
+                gState.seenSlotGen[u.srcASlot] != gen) {
+                gState.seenSlotGen[u.srcASlot] = gen;
+                if (gState.frames[u.srcASlot].inUse) {
+                    ID3D12Resource* srcRes = gState.frames[u.srcASlot].resource;
+                    if (srcRes && srcRes != atlasRes) {
+                        appendTransition(ctx, srcRes,
+                            D3D12_RESOURCE_STATE_COMMON,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                            barriers, bCount, 64);
+                    }
                 }
             }
             if ((u.flags & kFlagInterpolate) != 0u &&
-                u.srcBSlot < gState.frames.size() && gState.frames[u.srcBSlot].inUse) {
-                ID3D12Resource* srcRes = gState.frames[u.srcBSlot].resource;
-                if (srcRes && srcRes != atlasRes) {
-                    appendTransition(ctx, srcRes,
-                        D3D12_RESOURCE_STATE_COMMON,
-                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                        barriers, bCount, 64);
+                u.srcBSlot < frameCount && u.srcBSlot < kMaxBindlessFrames &&
+                gState.seenSlotGen[u.srcBSlot] != gen) {
+                gState.seenSlotGen[u.srcBSlot] = gen;
+                if (gState.frames[u.srcBSlot].inUse) {
+                    ID3D12Resource* srcRes = gState.frames[u.srcBSlot].resource;
+                    if (srcRes && srcRes != atlasRes) {
+                        appendTransition(ctx, srcRes,
+                            D3D12_RESOURCE_STATE_COMMON,
+                            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                            barriers, bCount, 64);
+                    }
                 }
             }
         }
@@ -755,23 +907,50 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         ctx->commandList->ResourceBarrier(bCount, barriers);
     }
 
-    // 5. Bind compute state (only on first mip of a batch) and dispatch.
+    // 4. Bind compute state (only on first mip of a batch) and dispatch.
     ID3D12GraphicsCommandList* list = ctx->commandList;
+    const bool allStep = (interpCount == 0 && gState.psoStep != nullptr);
+    const bool splitInterpStep = (!splitTileSizes && interpCount > 0 && interpCount < count &&
+        interpPrefixContiguous && gState.psoStep != nullptr);
+    ID3D12PipelineState* initialPso = allStep ? gState.psoStep.Get() : gState.pso.Get();
     if (!isContinuation) {
         ensureDrawHeapBound(ctx);
         list->SetComputeRootSignature(gState.rootSig.Get());
-        list->SetPipelineState(gState.pso.Get());
+        list->SetPipelineState(initialPso);
         list->SetComputeRootDescriptorTable(3, descGpu(kBindlessBase));
+    } else if (allStep || splitInterpStep) {
+        list->SetPipelineState(initialPso);
     }
 
-    uint32_t consts[2] = { count, std::max(maxTileW, maxTileH) };
-    list->SetComputeRoot32BitConstants(0, 2, consts, 0);
     list->SetComputeRootDescriptorTable(1, descGpu(srvIdx));
     list->SetComputeRootDescriptorTable(2, descGpu(uavIdx));
 
-    UINT groupsX = (maxTileW + 7u) / 8u;
-    UINT groupsY = (maxTileH + 7u) / 8u;
-    list->Dispatch(groupsX, groupsY, count);
+    if (splitTileSizes) {
+        uint32_t constsSmall[4] = { smallCount, 0u, std::max(smallMaxW, smallMaxH), 0u };
+        list->SetComputeRoot32BitConstants(0, 4, constsSmall, 0);
+        list->Dispatch((smallMaxW + 7u) / 8u, (smallMaxH + 7u) / 8u, smallCount);
+
+        uint32_t constsLarge[4] = { largeCount, smallCount, std::max(largeMaxW, largeMaxH), 0u };
+        list->SetComputeRoot32BitConstants(0, 4, constsLarge, 0);
+        list->Dispatch((largeMaxW + 7u) / 8u, (largeMaxH + 7u) / 8u, largeCount);
+    } else if (splitInterpStep) {
+        UINT groupsX = (maxTileW + 7u) / 8u;
+        UINT groupsY = (maxTileH + 7u) / 8u;
+        uint32_t constsInterp[4] = { interpCount, 0u, std::max(maxTileW, maxTileH), 0u };
+        list->SetComputeRoot32BitConstants(0, 4, constsInterp, 0);
+        list->Dispatch(groupsX, groupsY, interpCount);
+
+        list->SetPipelineState(gState.psoStep.Get());
+        uint32_t constsStep[4] = { count - interpCount, interpCount, std::max(maxTileW, maxTileH), 0u };
+        list->SetComputeRoot32BitConstants(0, 4, constsStep, 0);
+        list->Dispatch(groupsX, groupsY, count - interpCount);
+    } else {
+        uint32_t consts[4] = { count, 0u, std::max(maxTileW, maxTileH), 0u };
+        list->SetComputeRoot32BitConstants(0, 4, consts, 0);
+        UINT groupsX = (maxTileW + 7u) / 8u;
+        UINT groupsY = (maxTileH + 7u) / 8u;
+        list->Dispatch(groupsX, groupsY, count);
+    }
     gState.lastDispatchFence = std::max(gState.lastDispatchFence, dc.queueFenceValue.load(std::memory_order_acquire) + 1);
 
     // 6. Collapse barriers across multi-mip dispatches: only emit the single UAV barrier,
@@ -789,20 +968,20 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         gState.batchCmdSlot = UINT_MAX;
         gState.batchAtlasRes = nullptr;
 
-        D3D12_RESOURCE_BARRIER post[2];
+        // Transitioning out of UNORDERED_ACCESS already performs a full UAV
+        // execution/memory flush in D3D12, so no separate TYPE_UAV barrier is needed.
+        D3D12_RESOURCE_BARRIER post[1];
         UINT postCount = 0;
-        post[postCount] = {};
-        post[postCount].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-        post[postCount].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        post[postCount].UAV.pResource = atlasRes;
-        ++postCount;
         appendTransition(ctx, atlasRes,
             D3D12_RESOURCE_STATE_COMMON,
             D3D12_RESOURCE_STATE_COMMON,
-            post, postCount, 2);
-        list->ResourceBarrier(postCount, post);
+            post, postCount, 1);
+        if (postCount > 0) {
+            list->ResourceBarrier(postCount, post);
+        }
 
-        invalidateCommandStateCaches(ctx);
+        // Compute dispatch only clobbers the bound PSO, not graphics IA/OM/RS/table state.
+        ctx->cachedPso = nullptr;
         ctx->currentPipeline = nullptr;
     }
     return true;
@@ -823,20 +1002,20 @@ void finalizeAtlas(CommandContext* ctx, Dx12Object* atlasTex) {
     gState.batchAtlasRes = nullptr;
 
     ID3D12Resource* atlasRes = atlasTex->resource.Get();
-    D3D12_RESOURCE_BARRIER post[2];
+    // Transitioning out of UNORDERED_ACCESS already performs a full UAV
+    // execution/memory flush in D3D12, so no separate TYPE_UAV barrier is needed.
+    D3D12_RESOURCE_BARRIER post[1];
     UINT postCount = 0;
-    post[postCount] = {};
-    post[postCount].Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
-    post[postCount].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    post[postCount].UAV.pResource = atlasRes;
-    ++postCount;
     appendTransition(ctx, atlasRes,
         D3D12_RESOURCE_STATE_COMMON,
         D3D12_RESOURCE_STATE_COMMON,
-        post, postCount, 2);
-    ctx->commandList->ResourceBarrier(postCount, post);
+        post, postCount, 1);
+    if (postCount > 0) {
+        ctx->commandList->ResourceBarrier(postCount, post);
+    }
 
-    invalidateCommandStateCaches(ctx);
+    // Compute dispatch only clobbers the bound PSO, not graphics IA/OM/RS/table state.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
 }
 

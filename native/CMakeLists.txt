@@ -34,6 +34,7 @@ add_library(dx12_mc SHARED
     src/ngx_dlss.cpp
     src/ngx_dlss_render.cpp
     src/xess_render.cpp
+    src/dx12_reflex.cpp
     src/dx12_raytracing.cpp
     src/dx12_rt_scene.cpp
     src/dx12_async_executor.cpp

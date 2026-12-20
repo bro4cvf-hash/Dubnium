@@ -1,0 +1,44 @@
+package com.xgdt.dx12.mixin;
+
+import com.xgdt.dx12.cull.BlockEntityCullBox;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.phys.AABB;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Unique;
+
+/**
+ * Stores a flat {@code (AABB box, int epoch)} culling-box cache slot directly on
+ * {@link BlockEntity} for fixed-bounds block entity renderers.
+ *
+ * <p>MC 26.2 note: {@code BlockEntityRenderer} is an interface without
+ * {@code getRenderBoundingBox(BlockEntity)}; cache lookups go through
+ * {@link BlockEntityCullBox#getOrCompute(BlockEntity, Object)} and invalidate
+ * automatically whenever {@link BlockEntityCullBox#RENDERER_EPOCH} bumps.
+ */
+@Mixin(value = BlockEntity.class, remap = false)
+public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Holder {
+    @Unique
+    private AABB dx12$cullBox;
+
+    @Unique
+    private int dx12$cullBoxEpoch;
+
+    @Override
+    @Unique
+    public AABB dx12$getCachedCullBox() {
+        return this.dx12$cullBox;
+    }
+
+    @Override
+    @Unique
+    public int dx12$getCachedCullBoxEpoch() {
+        return this.dx12$cullBoxEpoch;
+    }
+
+    @Override
+    @Unique
+    public void dx12$setCachedCullBox(AABB box, int epoch) {
+        this.dx12$cullBox = box;
+        this.dx12$cullBoxEpoch = epoch;
+    }
+}

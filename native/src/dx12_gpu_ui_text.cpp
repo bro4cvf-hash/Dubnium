@@ -3,6 +3,7 @@
 #include "dx12_gpu_ui_text.h"
 
 #include "dx12_device.h"
+#include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
 
 #include <d3dcompiler.h>
@@ -25,7 +26,7 @@ namespace {
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxFrameCbvSlots = 64;
 
 static constexpr UINT kMaxGlyphBatchesPerFrame = 26;
@@ -237,11 +238,7 @@ float4 PSMain(VSOut i) : SV_TARGET {
     float4 col = i.color;
     if ((i.flags & kUiSolidNoTex) == 0u) {
         uint slot = min(i.texSlot, 511u);
-        if ((i.flags & kUiLinearSample) != 0u) {
-            col *= gUiTextures[NonUniformResourceIndex(slot)].Sample(gLinearSampler, i.uv);
-        } else {
-            col *= gUiTextures[NonUniformResourceIndex(slot)].Sample(gPointSampler, i.uv);
-        }
+        col *= gUiTextures[NonUniformResourceIndex(slot)].Sample(gPointSampler, i.uv);
     }
     if ((i.flags & kUiAlphaCutout) != 0u && col.a < 0.5) {
         discard;
@@ -270,6 +267,10 @@ struct State {
     UINT frameCbvCursor[kFrameSlots] = {};
     UINT activeFrameCbvSlot[kFrameSlots] = {};
     uint32_t lastFrameFlags = 0;
+
+    // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
+    uint64_t cachedFontCpu[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
+    uint64_t cachedLightmapCpu[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> glyphRootSig;
     // [seeThrough: 0,1][hasDepth: 0,1][revZ: 0,1]
@@ -476,7 +477,11 @@ bool createGlyphRootSignatureLocked(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
     samplers[0].RegisterSpace = 0;
@@ -487,7 +492,11 @@ bool createGlyphRootSignatureLocked(ID3D12Device* dev) {
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].RegisterSpace = 0;
@@ -565,7 +574,11 @@ bool createUiRootSignatureLocked(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
     samplers[0].RegisterSpace = 0;
@@ -576,7 +589,11 @@ bool createUiRootSignatureLocked(ID3D12Device* dev) {
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].RegisterSpace = 0;
@@ -663,7 +680,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                 }
 
-                static const char kGlyphRsId[] = "gpu_ui_glyph_v1";
+                static const char kGlyphRsId[] = "gpu_ui_glyph_v2";
                 const uint32_t glyphVariant = static_cast<uint32_t>((st << 2) | (hd << 1) | rz);
                 const psocache::Key128 glyphKey = psocache::computeGraphicsPsoKey(
                     gpsd, kGlyphRsId, sizeof(kGlyphRsId) - 1, glyphVariant);
@@ -714,7 +731,7 @@ bool createPsosLocked(ID3D12Device* dev) {
         upsd.DepthStencilState.DepthEnable = FALSE;
         upsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
 
-        static const char kUiRsId[] = "gpu_ui_quad_v1";
+        static const char kUiRsId[] = "gpu_ui_quad_v2";
         const psocache::Key128 uiKey = psocache::computeGraphicsPsoKey(
             upsd, kUiRsId, sizeof(kUiRsId) - 1, static_cast<uint32_t>(hd));
         if (FAILED(psocache::getOrCreateGraphicsPso(dev, uiKey, upsd, IID_PPV_ARGS(&gState.uiPsos[hd])))) {
@@ -753,6 +770,10 @@ void shutdownLocked() {
         gState.uiInstCursor[s] = 0;
         gState.frameCbvCursor[s] = 0;
         gState.activeFrameCbvSlot[s] = 0;
+        for (UINT b = 0; b < kMaxGlyphBatchesPerFrame; ++b) {
+            gState.cachedFontCpu[s][b] = 0;
+            gState.cachedLightmapCpu[s][b] = 0;
+        }
     }
 
     gState.uiTexToSlot.clear();
@@ -1121,22 +1142,34 @@ bool renderGlyphs(CommandContext* ctx,
         dev->CreateShaderResourceView(gState.glyphBuf[slot].Get(), &instSrv,
             descCpu(base + kDescGlyphs));
 
-        // t1: font Texture2D
-        if (fontTex && fontTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescFont), fontTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescFont));
+        // t1: font Texture2D, cached per slot/batch
+        const uint64_t fontKey = (fontTex && fontTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(fontTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedFontCpu[slot][batchIdx] != fontKey) {
+            if (fontKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescFont), fontTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescFont));
+            }
+            gState.cachedFontCpu[slot][batchIdx] = fontKey;
         }
 
-        // t2: lightmap Texture2D
-        if (lightmapTex && lightmapTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescLightmap));
+        // t2: lightmap Texture2D, cached per slot/batch
+        const uint64_t lightmapKey = (lightmapTex && lightmapTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(lightmapTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedLightmapCpu[slot][batchIdx] != lightmapKey) {
+            if (lightmapKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescLightmap));
+            }
+            gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;
         }
 
         int stIdx = seeThrough ? 1 : 0;
@@ -1151,8 +1184,20 @@ bool renderGlyphs(CommandContext* ctx,
     }
 
     ensureDrawHeapBound(ctx);
-    invalidateCommandStateCaches(ctx);
+    // Targeted invalidation: shared drawHeap, IA VB/IB, and OM targets stay intact.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
 
     list->SetGraphicsRootSignature(rootSig);
     list->SetPipelineState(pso);
@@ -1225,8 +1270,20 @@ bool renderUiQuads(CommandContext* ctx,
     }
 
     ensureDrawHeapBound(ctx);
-    invalidateCommandStateCaches(ctx);
+    // Targeted invalidation: shared drawHeap, IA VB/IB, and OM targets stay intact.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
 
     list->SetGraphicsRootSignature(rootSig);
     list->SetPipelineState(pso);

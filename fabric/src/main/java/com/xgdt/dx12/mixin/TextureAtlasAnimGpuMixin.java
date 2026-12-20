@@ -1,12 +1,14 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.textures.GpuTextureView;
+import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuAnimTexNative;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
+import com.xgdt.dx12.texture.AnimationToggleRegistry;
 import com.xgdt.dx12.texture.GpuAnimTexConfig;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
@@ -16,10 +18,12 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.function.Predicate;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.SpriteContents;
 import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.resources.Identifier;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -143,6 +147,10 @@ public abstract class TextureAtlasAnimGpuMixin {
     @Unique
     private static boolean dx12$errorLogged;
 
+    /** Wave 7 stub hook: AnimationToggleRegistry may assign a sprite filter predicate here. */
+    @Unique
+    private static volatile Predicate<Identifier> dx12$animFilter = AnimationToggleRegistry::shouldTickSprite;
+
     @Unique
     private static ByteBuffer dx12$updateBuf;
 
@@ -202,6 +210,15 @@ public abstract class TextureAtlasAnimGpuMixin {
 
     @Unique
     private boolean[] dx12$spriteValid;
+
+    @Unique
+    private boolean[] dx12$spriteInterp;
+
+    @Unique
+    private Identifier[] dx12$spriteIds;
+
+    @Unique
+    private boolean dx12$deferredAnimPending;
 
     @Unique
     private Long2IntOpenHashMap dx12$frameSlotCache;
@@ -287,6 +304,8 @@ public abstract class TextureAtlasAnimGpuMixin {
         int[] hs = new int[n];
         int[] pads = new int[n];
         boolean[] valid = new boolean[n];
+        boolean[] interp = new boolean[n];
+        Identifier[] ids = new Identifier[n];
 
         IdentityHashMap<SpriteContents, TextureAtlasSprite> byContents = new IdentityHashMap<>();
         List<TextureAtlasSprite> allSprites = this.sprites;
@@ -319,6 +338,8 @@ public abstract class TextureAtlasAnimGpuMixin {
                 ws[i] = contents.width();
                 hs[i] = contents.height();
                 pads[i] = Math.max(0, (int) VH_SPRITE_PADDING.get(sprite));
+                interp[i] = (boolean) VH_ANIM_INTERPOLATE.get(animInfo);
+                ids[i] = contents.name();
                 valid[i] = true;
             }
         }
@@ -329,6 +350,8 @@ public abstract class TextureAtlasAnimGpuMixin {
         this.dx12$spriteH = hs;
         this.dx12$spritePad = pads;
         this.dx12$spriteValid = valid;
+        this.dx12$spriteInterp = interp;
+        this.dx12$spriteIds = ids;
         this.dx12$cachedStatesRef = states;
         if (this.dx12$frameSlotCache != null) {
             this.dx12$frameSlotCache.clear();
@@ -344,6 +367,9 @@ public abstract class TextureAtlasAnimGpuMixin {
         this.dx12$spriteH = null;
         this.dx12$spritePad = null;
         this.dx12$spriteValid = null;
+        this.dx12$spriteInterp = null;
+        this.dx12$spriteIds = null;
+        this.dx12$deferredAnimPending = false;
         if (this.dx12$frameSlotCache != null) {
             this.dx12$frameSlotCache.clear();
         }
@@ -360,8 +386,15 @@ public abstract class TextureAtlasAnimGpuMixin {
         if (!REFLECTION_READY || !GpuAnimTexConfig.shouldUseGpuAnimTex()) {
             return;
         }
+        Dx12Config cfg = Dx12Config.getInstance();
+        if (!cfg.isAnimBlocksMaster()) {
+            this.dx12$deferredAnimPending = false;
+            ci.cancel();
+            return;
+        }
         List<SpriteContents.AnimationState> states = this.animatedTexturesStates;
         if (states == null || states.isEmpty()) {
+            this.dx12$deferredAnimPending = false;
             ci.cancel();
             return;
         }
@@ -388,6 +421,16 @@ public abstract class TextureAtlasAnimGpuMixin {
             }
         }
         if (dirtyCount == 0) {
+            this.dx12$deferredAnimPending = false;
+            ci.cancel();
+            return;
+        }
+        // Wave 5C TextureTickDefer: defer heavy animation tick upload by at most 1 frame
+        // so animations never stall forever when standing still.
+        if (this.dx12$deferredAnimPending) {
+            this.dx12$deferredAnimPending = false;
+        } else if (cfg.isTextureTickDefer() && dirtyCount >= Math.max(MIN_DIRTY_FOR_GPU, stateCount / 2)) {
+            this.dx12$deferredAnimPending = true;
             ci.cancel();
             return;
         }
@@ -421,78 +464,92 @@ public abstract class TextureAtlasAnimGpuMixin {
             int[] cachedH = this.dx12$spriteH;
             int[] cachedPad = this.dx12$spritePad;
             boolean[] cachedValid = this.dx12$spriteValid;
+            boolean[] cachedInterp = this.dx12$spriteInterp;
+            Identifier[] cachedIds = this.dx12$spriteIds;
+            Predicate<Identifier> animFilter = dx12$animFilter;
 
+            // Wave 5C AnimatedSpriteOrder: partition interpolated sprites before step sprites
+            // so native dispatchAtlasUpdatesEx can split CSMain vs CSMainStep with zero reordering.
             int outIdx = 0;
-            for (int i = 0; i < stateCount; i++) {
-                SpriteContents.AnimationState state = states.get(i);
-                if (state == null || !state.needsToDraw()) {
-                    continue;
-                }
-                if (!cachedValid[i]) {
-                    return;
-                }
-                Object animInfo = VH_STATE_ANIM_INFO.get(state);
-                @SuppressWarnings("unchecked")
-                List<Object> frames = (List<Object>) VH_ANIM_FRAMES.get(animInfo);
-                if (frames == null || frames.isEmpty()) {
-                    continue;
-                }
-                boolean interpolate = (boolean) VH_ANIM_INTERPOLATE.get(animInfo);
-                int frameIdx = (int) VH_STATE_FRAME.get(state);
-                int subFrame = (int) VH_STATE_SUB_FRAME.get(state);
-                if (frameIdx < 0 || frameIdx >= frames.size()) {
-                    return;
-                }
-                @SuppressWarnings("unchecked")
-                Int2ObjectMap<GpuTextureView> texMap =
-                    (Int2ObjectMap<GpuTextureView>) VH_STATE_FRAME_TEXTURES.get(state);
-                if (texMap == null) {
-                    return;
-                }
-
-                Object curFrame = frames.get(frameIdx);
-                int curIndex = (int) VH_FRAME_INDEX.get(curFrame);
-                int curTime = (int) VH_FRAME_TIME.get(curFrame);
-                GpuTextureView viewA = texMap.get(curIndex);
-                if (!(viewA instanceof Dx12GpuTextureView dxViewA)
-                    || dxViewA.isClosed() || dxViewA.handle() == 0L) {
-                    return;
-                }
-                int slotA = this.dx12$resolveFrameSlot(dxViewA.handle());
-                if (slotA < 0) {
-                    return;
-                }
-
-                int slotB = slotA;
-                int flag = 0;
-                float blend = 0.0f;
-                if (interpolate) {
-                    int nextIdx = (frameIdx + 1) % frames.size();
-                    Object nextFrame = frames.get(nextIdx);
-                    int nextIndex = (int) VH_FRAME_INDEX.get(nextFrame);
-                    GpuTextureView viewB = texMap.get(nextIndex);
-                    if (!(viewB instanceof Dx12GpuTextureView dxViewB)
-                        || dxViewB.isClosed() || dxViewB.handle() == 0L) {
+            for (int pass = 0; pass < 2; pass++) {
+                boolean wantInterp = (pass == 0);
+                for (int i = 0; i < stateCount; i++) {
+                    SpriteContents.AnimationState state = states.get(i);
+                    if (state == null || !state.needsToDraw()) {
+                        continue;
+                    }
+                    if (!cachedValid[i]) {
                         return;
                     }
-                    slotB = this.dx12$resolveFrameSlot(dxViewB.handle());
-                    if (slotB < 0) {
+                    if (cachedInterp[i] != wantInterp) {
+                        continue;
+                    }
+                    if (animFilter != null && cachedIds[i] != null && !animFilter.test(cachedIds[i])) {
+                        continue;
+                    }
+                    Object animInfo = VH_STATE_ANIM_INFO.get(state);
+                    @SuppressWarnings("unchecked")
+                    List<Object> frames = (List<Object>) VH_ANIM_FRAMES.get(animInfo);
+                    if (frames == null || frames.isEmpty()) {
+                        continue;
+                    }
+                    boolean interpolate = wantInterp;
+                    int frameIdx = (int) VH_STATE_FRAME.get(state);
+                    int subFrame = (int) VH_STATE_SUB_FRAME.get(state);
+                    if (frameIdx < 0 || frameIdx >= frames.size()) {
                         return;
                     }
-                    flag = 1;
-                    blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
-                }
+                    @SuppressWarnings("unchecked")
+                    Int2ObjectMap<GpuTextureView> texMap =
+                        (Int2ObjectMap<GpuTextureView>) VH_STATE_FRAME_TEXTURES.get(state);
+                    if (texMap == null) {
+                        return;
+                    }
 
-                srcA[outIdx] = slotA;
-                srcB[outIdx] = slotB;
-                dX[outIdx] = cachedX[i];
-                dY[outIdx] = cachedY[i];
-                dW[outIdx] = cachedW[i];
-                dH[outIdx] = cachedH[i];
-                dPad[outIdx] = cachedPad[i];
-                flg[outIdx] = flag;
-                bl[outIdx] = blend;
-                outIdx++;
+                    Object curFrame = frames.get(frameIdx);
+                    int curIndex = (int) VH_FRAME_INDEX.get(curFrame);
+                    int curTime = (int) VH_FRAME_TIME.get(curFrame);
+                    GpuTextureView viewA = texMap.get(curIndex);
+                    if (!(viewA instanceof Dx12GpuTextureView dxViewA)
+                        || dxViewA.isClosed() || dxViewA.handle() == 0L) {
+                        return;
+                    }
+                    int slotA = this.dx12$resolveFrameSlot(dxViewA.handle());
+                    if (slotA < 0) {
+                        return;
+                    }
+
+                    int slotB = slotA;
+                    int flag = 0;
+                    float blend = 0.0f;
+                    if (interpolate) {
+                        int nextIdx = (frameIdx + 1) % frames.size();
+                        Object nextFrame = frames.get(nextIdx);
+                        int nextIndex = (int) VH_FRAME_INDEX.get(nextFrame);
+                        GpuTextureView viewB = texMap.get(nextIndex);
+                        if (!(viewB instanceof Dx12GpuTextureView dxViewB)
+                            || dxViewB.isClosed() || dxViewB.handle() == 0L) {
+                            return;
+                        }
+                        slotB = this.dx12$resolveFrameSlot(dxViewB.handle());
+                        if (slotB < 0) {
+                            return;
+                        }
+                        flag = 1;
+                        blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
+                    }
+
+                    srcA[outIdx] = slotA;
+                    srcB[outIdx] = slotB;
+                    dX[outIdx] = cachedX[i];
+                    dY[outIdx] = cachedY[i];
+                    dW[outIdx] = cachedW[i];
+                    dH[outIdx] = cachedH[i];
+                    dPad[outIdx] = cachedPad[i];
+                    flg[outIdx] = flag;
+                    bl[outIdx] = blend;
+                    outIdx++;
+                }
             }
 
             if (outIdx == 0) {

@@ -25,11 +25,11 @@ class UploadSizingAndEmaTest {
     void sizerGrowsToNextPowerOfTwoOnSpike() {
         UboRingSizer sizer = new UboRingSizer();
         long afterSmallSpike = sizer.recordFrameUsage(UboRingSizer.MIN_CAPACITY + 1L);
-        assertEquals(512L * 1024L, afterSmallSpike);
+        assertEquals(4L * 1024L * 1024L, afterSmallSpike);
         assertEquals(0, sizer.lowUsageFrames());
 
-        long afterBigSpike = sizer.recordFrameUsage(1_500_000L);
-        assertEquals(2L * 1024L * 1024L, afterBigSpike);
+        long afterBigSpike = sizer.recordFrameUsage(6_000_000L);
+        assertEquals(8L * 1024L * 1024L, afterBigSpike);
         assertEquals(0, sizer.lowUsageFrames());
     }
 
@@ -61,10 +61,10 @@ class UploadSizingAndEmaTest {
         }
         assertEquals(0, sizer.lowUsageFrames());
 
-        // A sizer already below 2MB (e.g. 1MB) also never shrinks.
+        // A sizer initialized below MIN_CAPACITY (2MB) clamps to MIN_CAPACITY and never shrinks.
         UboRingSizer smallSizer = new UboRingSizer(1024L * 1024L);
         for (int i = 0; i < UboRingSizer.SHRINK_HYSTERESIS_FRAMES * 2; i++) {
-            assertEquals(1024L * 1024L, smallSizer.recordFrameUsage(0L));
+            assertEquals(UboRingSizer.MIN_CAPACITY, smallSizer.recordFrameUsage(0L));
         }
     }
 

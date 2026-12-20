@@ -3,6 +3,7 @@
 #include "dx12_gpu_weather.h"
 
 #include "dx12_device.h"
+#include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
 
 #include <d3dcompiler.h>
@@ -24,7 +25,7 @@ namespace {
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxBatchesPerFrame = 16;
 static constexpr UINT kDescStride = 4;  // t0=columns, t1=weatherTex, t2=lightmap, slot3=spare
 static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 192
@@ -157,6 +158,10 @@ struct State {
     UINT frameCbvCursor[kFrameSlots] = {};
     UINT activeFrameCbvSlot[kFrameSlots] = {};
     uint32_t lastFrameFlags = 0;
+
+    // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
+    uint64_t cachedWeatherCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> rootSig;
     // [hasDepth: 0,1][revZ: 0,1]
@@ -305,7 +310,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
     samplers[0].RegisterSpace = 0;
@@ -316,7 +325,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].RegisterSpace = 0;
@@ -400,7 +413,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
             }
 
-            static const char kWeatherRsId[] = "gpu_weather_v1";
+            static const char kWeatherRsId[] = "gpu_weather_v2";
             const uint32_t weatherVariant = static_cast<uint32_t>((hd << 1) | rz);
             const psocache::Key128 weatherKey = psocache::computeGraphicsPsoKey(
                 gpsd, kWeatherRsId, sizeof(kWeatherRsId) - 1, weatherVariant);
@@ -434,6 +447,10 @@ void shutdownLocked() {
         gState.columnCursor[s] = 0;
         gState.frameCbvCursor[s] = 0;
         gState.activeFrameCbvSlot[s] = 0;
+        for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
+            gState.cachedWeatherCpu[s][b] = 0;
+            gState.cachedLightmapCpu[s][b] = 0;
+        }
     }
 
     for (int hd = 0; hd < 2; ++hd) {
@@ -684,22 +701,34 @@ bool renderColumns(CommandContext* ctx,
         dev->CreateShaderResourceView(gState.columnBuf[slot].Get(), &colSrv,
             descCpu(base + kDescColumns));
 
-        // t1: weather Texture2D (rain.png / snow.png)
-        if (weatherTex && weatherTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescWeatherTex), weatherTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescWeatherTex));
+        // t1: weather Texture2D (rain.png / snow.png), cached per slot/batch
+        const uint64_t weatherKey = (weatherTex && weatherTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(weatherTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedWeatherCpu[slot][batchIdx] != weatherKey) {
+            if (weatherKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescWeatherTex), weatherTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescWeatherTex));
+            }
+            gState.cachedWeatherCpu[slot][batchIdx] = weatherKey;
         }
 
-        // t2: lightmap Texture2D
-        if (lightmapTex && lightmapTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescLightmap));
+        // t2: lightmap Texture2D, cached per slot/batch
+        const uint64_t lightmapKey = (lightmapTex && lightmapTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(lightmapTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedLightmapCpu[slot][batchIdx] != lightmapKey) {
+            if (lightmapKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescLightmap));
+            }
+            gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;
         }
 
         int hdIdx = hasDepth ? 1 : 0;
@@ -712,10 +741,21 @@ bool renderColumns(CommandContext* ctx,
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording
+    // Lock-free command recording: targeted invalidation (shared drawHeap, IA VB/IB, and OM targets stay intact).
     ensureDrawHeapBound(ctx);
-    invalidateCommandStateCaches(ctx);
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
 
     list->SetGraphicsRootSignature(rootSig);
     list->SetPipelineState(pso);

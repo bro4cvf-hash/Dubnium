@@ -1,5 +1,6 @@
 package com.xgdt.dx12.cull;
 
+import com.xgdt.dx12.config.Dx12Config;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientChunkCache;
@@ -28,6 +29,8 @@ import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.objects.ObjectIterator;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicIntegerArray;
+import java.util.concurrent.atomic.AtomicLongArray;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantLock;
 
@@ -138,7 +141,18 @@ public final class OcclusionCuller {
     private static long frameNowMs;
     private static long lastFrameNowNs;
     private static long lastCamUpdateMs;
+    private static long lastProfitFrameNs;
     private static int cameraCheckSkip;
+
+    /** Opt-in self-disabling profit gate (gated by {@link Dx12Config#isOcclusionProfitGate()}). */
+    private static final GpuWaitMeter PROFIT_GATE = new GpuWaitMeter();
+
+    /** Lightweight O(1) epoch-stamped section-visited pre-filter (direct-mapped, zero alloc, lock-free). */
+    private static final int VISITED_SLOTS = 1 << 14; // 16384 slots
+    private static final int VISITED_MASK = VISITED_SLOTS - 1;
+    private static final AtomicLongArray VISITED_KEYS = new AtomicLongArray(VISITED_SLOTS);
+    private static final AtomicIntegerArray VISITED_EPOCHS = new AtomicIntegerArray(VISITED_SLOTS);
+    private static volatile int visitedEpoch = 1;
     private static volatile Thread workerThread;
     private static final AtomicBoolean WORKER_STARTED = new AtomicBoolean(false);
     private static final AtomicBoolean WORK_PENDING = new AtomicBoolean(false);
@@ -209,10 +223,71 @@ public final class OcclusionCuller {
             return;
         }
         long now = System.currentTimeMillis();
+        long nowNs = System.nanoTime();
         frameNowMs = now;
-        lastFrameNowNs = System.nanoTime();
+        lastFrameNowNs = nowNs;
+        advanceVisitedEpoch();
+        if (Dx12Config.getInstance().isOcclusionProfitGate()) {
+            long prev = lastProfitFrameNs;
+            lastProfitFrameNs = nowNs;
+            if (prev != 0L) {
+                PROFIT_GATE.recordFrame(nowNs - prev, 0L, nowNs);
+            }
+        }
         updateCameraWithTime(mc, now);
         cameraCheckSkip = 63;
+    }
+
+    /**
+     * Feeds a measured frame duration and GPU wait time into the optional occlusion profit gate.
+     * Safe to ignore when {@link Dx12Config#isOcclusionProfitGate()} is disabled.
+     */
+    public static void recordGpuWait(long frameTimeNs, long gpuWaitNs) {
+        if (Dx12Config.getInstance().isOcclusionProfitGate()) {
+            PROFIT_GATE.recordFrame(frameTimeNs, gpuWaitNs, System.nanoTime());
+        }
+    }
+
+    /**
+     * O(1) lock-free hook for the terrain visibility graph to mark a chunk section as visited
+     * in the current frame epoch as a fast pre-filter before raycasting.
+     *
+     * @param sectionKey packed section coordinate key
+     * @return {@code true} if the slot was not already marked with {@code sectionKey} this epoch
+     */
+    public static boolean markSectionVisited(long sectionKey) {
+        int epoch = visitedEpoch;
+        int slot = mixSectionSlot(sectionKey);
+        boolean wasNew = VISITED_EPOCHS.get(slot) != epoch || VISITED_KEYS.get(slot) != sectionKey;
+        VISITED_KEYS.set(slot, sectionKey);
+        VISITED_EPOCHS.set(slot, epoch);
+        return wasNew;
+    }
+
+    /**
+     * O(1) lock-free query for whether {@code sectionKey} was marked visited in the current epoch.
+     */
+    public static boolean isSectionVisited(long sectionKey) {
+        int epoch = visitedEpoch;
+        int slot = mixSectionSlot(sectionKey);
+        return VISITED_EPOCHS.get(slot) == epoch && VISITED_KEYS.get(slot) == sectionKey;
+    }
+
+    private static int mixSectionSlot(long key) {
+        long h = key ^ (key >>> 32);
+        h *= 0x9E3779B97F4A7C15L;
+        return (int) (h >>> 32) & VISITED_MASK;
+    }
+
+    private static void advanceVisitedEpoch() {
+        int next = visitedEpoch + 1;
+        if (next == 0) {
+            for (int i = 0; i < VISITED_SLOTS; i++) {
+                VISITED_EPOCHS.set(i, 0);
+            }
+            next = 1;
+        }
+        visitedEpoch = next;
     }
 
     private static void maybeUpdateCamera(Minecraft mc) {
@@ -278,6 +353,9 @@ public final class OcclusionCuller {
      */
     public static boolean isEntityCulled(Entity entity) {
         if (entity == null || entity.isRemoved()) {
+            return false;
+        }
+        if (Dx12Config.getInstance().isOcclusionProfitGate() && !PROFIT_GATE.cullingPays()) {
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -361,6 +439,9 @@ public final class OcclusionCuller {
      */
     public static boolean isBlockEntityCulled(BlockEntity be, BlockEntityRenderer<?, ?> renderer) {
         if (be == null || renderer == null || be.isRemoved() || renderer.shouldRenderOffScreen()) {
+            return false;
+        }
+        if (Dx12Config.getInstance().isOcclusionProfitGate() && !PROFIT_GATE.cullingPays()) {
             return false;
         }
         Minecraft mc = Minecraft.getInstance();
@@ -477,6 +558,9 @@ public final class OcclusionCuller {
             workerLastCamX = Double.NaN;
             workerLastCamY = Double.NaN;
             workerLastCamZ = Double.NaN;
+            lastProfitFrameNs = 0L;
+            PROFIT_GATE.reset();
+            advanceVisitedEpoch();
         }
     }
 

@@ -756,6 +756,29 @@ public final class Dx12Native {
     /** 返回一行 XeSS 状态文案（供视频设置「图形增强」页显示）。 */
     public static native String dx12GetXessStatus();
 
+    /**
+     * Reflex AntiLag low-latency configuration push.
+     *
+     * @param mode     0=Off, 1=On, 2=On+Boost
+     * @param backend  0=Auto (prefer native NVIDIA Reflex), 1=Force Software
+     * @param offsetUs manual alignment offset in microseconds (-2000..+2000)
+     * @param fpsLimit current max framerate (0 or >=260 = unlimited)
+     */
+    public static native void dx12ReflexSetConfig(int mode, int backend,
+        int offsetUs, int fpsLimit);
+
+    /** Frame-start sleep (runs before input polling & simulation). */
+    public static native void dx12ReflexBeginFrame(int fpsLimit);
+
+    /** Emit a Reflex latency marker (NV_LATENCY_MARKER_TYPE ordinal). */
+    public static native void dx12ReflexMarker(int markerType);
+
+    /** Single-line Reflex status string for Video Settings UI. */
+    public static native String dx12ReflexGetStatus();
+
+    /** True when Reflex low-latency mode is currently enabled. */
+    public static native boolean dx12ReflexIsActive();
+
     /** Present the current back buffer (vsync follows the configured mode). */
     public static native void dx12PresentSurface(long surface);
 

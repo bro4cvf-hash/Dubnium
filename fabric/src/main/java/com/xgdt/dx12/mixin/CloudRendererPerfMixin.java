@@ -17,6 +17,23 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * checks, UBO mapping, {@code Vector4f} allocation, dynamic uniform writes, and render
  * pass creation when clouds are disabled, fully transparent, or strictly beyond the
  * configured cloud render distance.
+ *
+ * <p>Wave 4D inspection of MC 26.2 {@code CloudRenderer#render} bytecode:
+ * <ul>
+ *   <li>MC 26.2 issues a <em>single</em> {@code drawIndexed(6 * quadCount, 1, 0, 0, 0)} call
+ *       into {@code cloudsTarget} (falling back to {@code mainRenderTarget} when null).</li>
+ *   <li>{@code RenderPipelines.CLOUDS} (fancy) and {@code RenderPipelines.FLAT_CLOUDS} both
+ *       derive from {@code CLOUDS_SNIPPET}, which pairs
+ *       {@code ColorTargetState(BlendFunction.TRANSLUCENT)} with
+ *       {@code DepthStencilState.DEFAULT} (depth test + depth write enabled). Fancy clouds
+ *       keep back-face culling enabled; flat clouds set {@code withCull(false)}.</li>
+ *   <li>MC 26.2 does <strong>not</strong> perform a depth-only prepass for fancy clouds.
+ *       Issuing a second draw with {@code RenderPipelines.CLOUDS} would double-blend and
+ *       corrupt transparency, so {@link com.xgdt.dx12.config.Dx12Config#isFancyCloudPrepass()}
+ *       is intentionally not wired to a duplicate draw here; a true prepass requires a
+ *       dedicated depth-only ({@code writeColor = false}) + color ({@code EQUAL} depth test,
+ *       {@code writeDepth = false}) pipeline pair.</li>
+ * </ul>
  */
 @Mixin(CloudRenderer.class)
 public class CloudRendererPerfMixin {

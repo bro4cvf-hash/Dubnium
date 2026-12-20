@@ -9,6 +9,7 @@
 #include "dx12_gpu_entities.h"
 #include "dx12_gpu_items.h"
 #include "dx12_gpu_terrain.h"
+#include "dx12_pending_ranges.h"
 
 namespace dx12mc::frame_graph {
 
@@ -43,6 +44,7 @@ bool runPrologue(CommandContext* ctx, const FramePrologueParams& params) {
     const auto start = std::chrono::steady_clock::now();
 
     // Bind the shared draw heap once; never swap heaps between engines.
+    // Each engine owns its conservative per-slot PendingRanges upload tracker flushed here.
     ensureDrawHeapBound(ctx);
 
     if (doTerrain) {

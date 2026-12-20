@@ -45,7 +45,22 @@ public final class Dx12RenderProf {
         }
     }
 
-    private static final int INTERVAL = 300;
+    private static final long REPORT_INTERVAL_NS = 2_000_000_000L;
+    private static final boolean STACK_SAMPLE_ENABLED = resolveStackSampleEnabled();
+
+    private static boolean resolveStackSampleEnabled() {
+        String prop = System.getProperty("dx12.stackSample");
+        if (prop != null) {
+            String trimmed = prop.trim();
+            return "1".equals(trimmed) || Boolean.parseBoolean(trimmed);
+        }
+        String env = System.getenv("DX12_STACK_SAMPLE");
+        if (env == null) {
+            return false;
+        }
+        String trimmed = env.trim();
+        return "1".equals(trimmed) || "true".equalsIgnoreCase(trimmed);
+    }
 
     /** Minecraft.renderFrame 全程（含 extract/render/present）。 */
     public static final int FRAME = 0;
@@ -93,8 +108,13 @@ public final class Dx12RenderProf {
     public static final int ANIM_TEXTURES = 21;
     public static final int GUI_PREPARE = 22;
     public static final int WEATHER = 23;
+    // ---- P54：命令录制/异步等待/PSO编译/客户端 tick 细分 ----
+    public static final int BEGIN_CMD = 24;
+    public static final int ASYNC_JOIN = 25;
+    public static final int PSO_COMPILE = 26;
+    public static final int CLIENT_TICK = 27;
 
-    private static final int N = 24;
+    private static final int N = 28;
     private static final long[] cur = new long[N];
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
@@ -123,7 +143,15 @@ public final class Dx12RenderProf {
 
     private static final long[] acc = new long[N];
     private static final long[] mark = new long[N];
+    private static final long[] snapAcc = new long[N];
+    private static final long[] snapGpu = new long[WAVE_COUNT];
+    private static final long[] snapFallback = new long[WAVE_COUNT];
+    private static final long[] snapBytes = new long[WAVE_COUNT];
+    private static long snapIntervalNs;
+    private static int snapFrames;
+    private static volatile int reportWriteSeq;
     private static long lastFrameStartNs;
+    private static long lastReportNs;
     private static long accIntervalNs;
     private static int frames;
     private static boolean samplerStarted;
@@ -154,6 +182,19 @@ public final class Dx12RenderProf {
             if (SPIKE_TRACE) {
                 cur[stage] += dt;
             }
+        }
+    }
+
+    /** Records an already-measured stage duration (nanoseconds) without re-reading System.nanoTime(). */
+    public static void recordStageNs(int stage, long dtNs) {
+        if (dtNs <= 0L) {
+            return;
+        }
+        if (ENABLED) {
+            acc[stage] += dtNs;
+        }
+        if (SPIKE_TRACE) {
+            cur[stage] += dtNs;
         }
     }
 
@@ -199,10 +240,13 @@ public final class Dx12RenderProf {
         if (!ENABLED) {
             return;
         }
-        if (!samplerStarted) {
+        if (!samplerStarted && STACK_SAMPLE_ENABLED) {
             samplerStarted = true;
             Dx12StackSampler.attach();
             Dx12StackSampler.start();
+        }
+        if (!spikeThreadStarted) {
+            startSpikeThread();
         }
         if (lastFrameStartNs != 0L) {
             accIntervalNs += now - lastFrameStartNs;
@@ -210,78 +254,66 @@ public final class Dx12RenderProf {
         lastFrameStartNs = now;
     }
 
-    /** 帧尾：每 INTERVAL 帧输出一次均值并清零。 */
+    /** 帧尾：每 REPORT_INTERVAL_NS（2.0s）做一次零分配快照，由后台 MIN_PRIORITY 线程输出。 */
     public static void frameEnd() {
         if (!ENABLED) {
             return;
         }
-        if (++frames % INTERVAL != 0) {
+        ++frames;
+        long now = System.nanoTime();
+        if (lastReportNs == 0L) {
+            lastReportNs = now;
             return;
         }
-        double inv = 1.0 / INTERVAL;
-        System.err.println("[dx12-java] P50 render n=" + INTERVAL
-            + " frameInterval=" + ms(accIntervalNs * inv) + "ms"
-            + " frame=" + ms(acc[FRAME] * inv) + "ms"
-            + " extract=" + ms(acc[EXTRACT] * inv) + "ms"
-            + " render=" + ms(acc[RENDER] * inv) + "ms"
-            + "[world=" + ms(acc[WORLD] * inv) + " gui=" + ms(acc[GUI] * inv) + "]ms"
-            + " blit=" + ms(acc[BLIT] * inv) + "ms"
-            + " present=" + ms(acc[PRESENT] * inv) + "ms");
-        System.err.println("[dx12-java] P51 world n=" + INTERVAL
-            + " submitFeatures=" + ms(acc[SUBMIT_FEATURES] * inv) + "ms"
-            + " prepareChunks=" + ms(acc[PREPARE_CHUNKS] * inv) + "ms"
-            + " renderGroup=" + ms(acc[RENDER_GROUP] * inv) + "ms"
-            + " compileSections=" + ms(acc[COMPILE_SECTIONS] * inv) + "ms"
-            + " uploadTerrain=" + ms(acc[UPLOAD_TERRAIN] * inv) + "ms"
-            + " occlusion=" + ms(acc[OCCLUSION] * inv) + "ms");
-        System.err.println("[dx12-java] P52 world2 n=" + INTERVAL
-            + " prepareFeatures=" + ms(acc[PREPARE_FEATURES] * inv) + "ms"
-            + " execFrameGraph=" + ms(acc[EXECUTE_FRAMEGRAPH] * inv) + "ms"
-            + " [execFeaturesSolid=" + ms(acc[EXEC_FEATURES] * inv) + "ms]"
-            + " " + gcStats());
-        StringBuilder p53 = new StringBuilder(256);
-        p53.append("[dx12-java] P53 waves n=").append(INTERVAL)
-            .append(" be=").append(ms(acc[BLOCK_ENTITIES] * inv)).append("ms")
-            .append(" transSort=").append(ms(acc[TRANSLUCENT_SORT] * inv)).append("ms")
-            .append(" transRender=").append(ms(acc[TRANSLUCENT_RENDER] * inv)).append("ms")
-            .append(" pt=").append(ms(acc[PARTICLES] * inv)).append("ms")
-            .append(" items=").append(ms(acc[ITEMS] * inv)).append("ms")
-            .append(" animTex=").append(ms(acc[ANIM_TEXTURES] * inv)).append("ms")
-            .append(" guiPrep=").append(ms(acc[GUI_PREPARE] * inv)).append("ms")
-            .append(" weather=").append(ms(acc[WEATHER] * inv)).append("ms");
-        for (int i = 0; i < WAVE_COUNT; i++) {
-            long g = gpuCount[i];
-            long f = fallbackCount[i];
-            long b = uploadBytes[i];
-            if (g != 0L || f != 0L || b != 0L) {
-                p53.append(' ').append(WAVE_NAMES[i])
-                    .append("[gpu=").append(String.format(java.util.Locale.ROOT, "%.1f", g * inv))
-                    .append(" fb=").append(String.format(java.util.Locale.ROOT, "%.1f", f * inv))
-                    .append(" B=").append(String.format(java.util.Locale.ROOT, "%.0f", b * inv))
-                    .append(']');
-            }
+        if (now - lastReportNs < REPORT_INTERVAL_NS) {
+            return;
         }
-        System.err.println(p53.toString());
-        System.err.println(Dx12StackSampler.report(10));
-        System.err.flush();
+        lastReportNs = now;
+        System.arraycopy(acc, 0, snapAcc, 0, N);
+        System.arraycopy(gpuCount, 0, snapGpu, 0, WAVE_COUNT);
+        System.arraycopy(fallbackCount, 0, snapFallback, 0, WAVE_COUNT);
+        System.arraycopy(uploadBytes, 0, snapBytes, 0, WAVE_COUNT);
+        snapIntervalNs = accIntervalNs;
+        snapFrames = frames;
+        reportWriteSeq = reportWriteSeq + 1;
+
         java.util.Arrays.fill(acc, 0L);
         java.util.Arrays.fill(gpuCount, 0L);
         java.util.Arrays.fill(fallbackCount, 0L);
         java.util.Arrays.fill(uploadBytes, 0L);
         accIntervalNs = 0L;
+        frames = 0;
     }
 
     private static void startSpikeThread() {
         spikeThreadStarted = true;
         Thread t = new Thread(() -> {
             int readSeq = spikeWriteSeq;
+            int readReportSeq = reportWriteSeq;
             long prevGcCount = -1L;
             long prevGcTimeMs = -1L;
+            long[] localAcc = new long[N];
+            long[] localGpu = new long[WAVE_COUNT];
+            long[] localFallback = new long[WAVE_COUNT];
+            long[] localBytes = new long[WAVE_COUNT];
             while (true) {
                 try {
                     Thread.sleep(500L);
                 } catch (InterruptedException ignored) {
                     return;
+                }
+                int rSeq = reportWriteSeq;
+                if (rSeq != readReportSeq) {
+                    readReportSeq = rSeq;
+                    System.arraycopy(snapAcc, 0, localAcc, 0, N);
+                    System.arraycopy(snapGpu, 0, localGpu, 0, WAVE_COUNT);
+                    System.arraycopy(snapFallback, 0, localFallback, 0, WAVE_COUNT);
+                    System.arraycopy(snapBytes, 0, localBytes, 0, WAVE_COUNT);
+                    long localIntervalNs = snapIntervalNs;
+                    int n = snapFrames;
+                    if (n > 0) {
+                        printSummary(n, localIntervalNs, localAcc, localGpu, localFallback, localBytes);
+                    }
                 }
                 int w = spikeWriteSeq;
                 if (w == readSeq) {
@@ -334,6 +366,10 @@ public final class Dx12RenderProf {
                     + " fg=" + ms(st[EXECUTE_FRAMEGRAPH]) + "ms"
                     + " feat=" + ms(st[EXEC_FEATURES]) + "ms"
                     + " anim=" + ms(st[ANIM_TEXTURES]) + "ms"
+                    + " bCmd=" + ms(st[BEGIN_CMD]) + "ms"
+                    + " aJoin=" + ms(st[ASYNC_JOIN]) + "ms"
+                    + " pso=" + ms(st[PSO_COMPILE]) + "ms"
+                    + " tick=" + ms(st[CLIENT_TICK]) + "ms"
                     + " gc500=" + dGcC + "/" + dGcMs + "ms");
                 readSeq = w;
             }
@@ -341,6 +377,61 @@ public final class Dx12RenderProf {
         t.setDaemon(true);
         t.setPriority(Thread.MIN_PRIORITY);
         t.start();
+    }
+
+    private static void printSummary(int n, long intervalNs, long[] localAcc,
+            long[] localGpu, long[] localFallback, long[] localBytes) {
+        double inv = 1.0 / n;
+        System.err.println("[dx12-java] P50 render n=" + n
+            + " frameInterval=" + ms(intervalNs * inv) + "ms"
+            + " frame=" + ms(localAcc[FRAME] * inv) + "ms"
+            + " extract=" + ms(localAcc[EXTRACT] * inv) + "ms"
+            + " render=" + ms(localAcc[RENDER] * inv) + "ms"
+            + "[world=" + ms(localAcc[WORLD] * inv) + " gui=" + ms(localAcc[GUI] * inv) + "]ms"
+            + " blit=" + ms(localAcc[BLIT] * inv) + "ms"
+            + " present=" + ms(localAcc[PRESENT] * inv) + "ms"
+            + " bCmd=" + ms(localAcc[BEGIN_CMD] * inv) + "ms"
+            + " aJoin=" + ms(localAcc[ASYNC_JOIN] * inv) + "ms"
+            + " pso=" + ms(localAcc[PSO_COMPILE] * inv) + "ms"
+            + " tick=" + ms(localAcc[CLIENT_TICK] * inv) + "ms");
+        System.err.println("[dx12-java] P51 world n=" + n
+            + " submitFeatures=" + ms(localAcc[SUBMIT_FEATURES] * inv) + "ms"
+            + " prepareChunks=" + ms(localAcc[PREPARE_CHUNKS] * inv) + "ms"
+            + " renderGroup=" + ms(localAcc[RENDER_GROUP] * inv) + "ms"
+            + " compileSections=" + ms(localAcc[COMPILE_SECTIONS] * inv) + "ms"
+            + " uploadTerrain=" + ms(localAcc[UPLOAD_TERRAIN] * inv) + "ms"
+            + " occlusion=" + ms(localAcc[OCCLUSION] * inv) + "ms");
+        System.err.println("[dx12-java] P52 world2 n=" + n
+            + " prepareFeatures=" + ms(localAcc[PREPARE_FEATURES] * inv) + "ms"
+            + " execFrameGraph=" + ms(localAcc[EXECUTE_FRAMEGRAPH] * inv) + "ms"
+            + " [execFeaturesSolid=" + ms(localAcc[EXEC_FEATURES] * inv) + "ms]"
+            + " " + gcStats(n));
+        StringBuilder p53 = new StringBuilder(256);
+        p53.append("[dx12-java] P53 waves n=").append(n)
+            .append(" be=").append(ms(localAcc[BLOCK_ENTITIES] * inv)).append("ms")
+            .append(" transSort=").append(ms(localAcc[TRANSLUCENT_SORT] * inv)).append("ms")
+            .append(" transRender=").append(ms(localAcc[TRANSLUCENT_RENDER] * inv)).append("ms")
+            .append(" pt=").append(ms(localAcc[PARTICLES] * inv)).append("ms")
+            .append(" items=").append(ms(localAcc[ITEMS] * inv)).append("ms")
+            .append(" animTex=").append(ms(localAcc[ANIM_TEXTURES] * inv)).append("ms")
+            .append(" guiPrep=").append(ms(localAcc[GUI_PREPARE] * inv)).append("ms")
+            .append(" weather=").append(ms(localAcc[WEATHER] * inv)).append("ms");
+        for (int i = 0; i < WAVE_COUNT; i++) {
+            long g = localGpu[i];
+            long f = localFallback[i];
+            long b = localBytes[i];
+            if (g != 0L || f != 0L || b != 0L) {
+                p53.append(' ').append(WAVE_NAMES[i])
+                    .append("[gpu=").append(String.format(java.util.Locale.ROOT, "%.1f", g * inv))
+                    .append(" fb=").append(String.format(java.util.Locale.ROOT, "%.1f", f * inv))
+                    .append(" B=").append(String.format(java.util.Locale.ROOT, "%.0f", b * inv))
+                    .append(']');
+            }
+        }
+        System.err.println(p53.toString());
+        if (STACK_SAMPLE_ENABLED) {
+            System.err.println(Dx12StackSampler.report(10));
+        }
     }
 
     private static String ms(double ns) {
@@ -351,7 +442,7 @@ public final class Dx12RenderProf {
     private static long gcCountBase = -1L;
     private static long gcTimeBase = -1L;
 
-    private static String gcStats() {
+    private static String gcStats(int n) {
         long count = 0L;
         long time = 0L;
         for (java.lang.management.GarbageCollectorMXBean gc
@@ -375,6 +466,6 @@ public final class Dx12RenderProf {
         gcTimeBase = time;
         long usedMb = (Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) >> 20;
         return String.format(java.util.Locale.ROOT,
-            "gc(per%dF)=%d/%.1fms heap=%dMB", INTERVAL, dc, (double) dt, usedMb);
+            "gc(per%dF)=%d/%.1fms heap=%dMB", n, dc, (double) dt, usedMb);
     }
 }

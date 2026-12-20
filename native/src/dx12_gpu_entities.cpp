@@ -4,6 +4,7 @@
 #include "dx12_gpu_entities.h"
 
 #include "dx12_device.h"
+#include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
 
 #include <d3dcompiler.h>
@@ -29,7 +30,7 @@ namespace {
 // ---------------------------------------------------------------------------
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kStagingSlotBytes = 8 * 1024 * 1024;  // 8 MB per upload ring slot
 static constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB pooled overflow cap
 static constexpr UINT kBindlessSkinCount = kMaxBindlessSkins;  // 4096 [0..4095]
@@ -280,13 +281,22 @@ float4 shadeEntityColor(float4 col, VSOut i) {
     return col;
 }
 
+float4 sampleEntityPoint(uint skinIdx, float2 uv) {
+    uint texW = 0, texH = 0;
+    gSkinTex[NonUniformResourceIndex(skinIdx)].GetDimensions(texW, texH);
+    if (texW == 0u || texH == 0u) return float4(1, 0, 1, 1);
+    int2 coord = int2(floor(uv * float2(texW, texH)));
+    coord = clamp(coord, int2(0, 0), int2(int(texW) - 1, int(texH) - 1));
+    return gSkinTex[NonUniformResourceIndex(skinIdx)].Load(int3(coord, 0));
+}
+
 float4 PSMainOpaque(VSOut i) : SV_TARGET {
-    float4 tex = gSkinTex[NonUniformResourceIndex(i.skinIndex)].Sample(gPointSampler, i.uv);
+    float4 tex = sampleEntityPoint(i.skinIndex, i.uv);
     return shadeEntityColor(tex * i.tint, i);
 }
 
 float4 PSMainCutout(VSOut i) : SV_TARGET {
-    float4 tex = gSkinTex[NonUniformResourceIndex(i.skinIndex)].Sample(gPointSampler, i.uv);
+    float4 tex = sampleEntityPoint(i.skinIndex, i.uv);
     float4 col = tex * i.tint;
 
     if ((i.flags & kInstCutout) != 0u && col.a < alphaCutoff) {
@@ -519,6 +529,10 @@ struct State {
 
     // Shared drawHeap slice (4096 bindless skins + per-slot/pass frame blocks)
     D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrvDesc{};
+    // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
+    uint64_t cachedLightmapCpu[kFrameSlots][kMaxFramePasses] = {};
+    uint64_t cachedShadowTexCpu[kFrameSlots][kMaxFramePasses] = {};
+    PendingRanges pendingUploadRanges[kFrameSlots];
 
     // Bindless skin table tracking
     std::vector<SkinSlot> skins;
@@ -706,6 +720,10 @@ void reclaimRangeFreesLocked(std::vector<FreeBlock>& freeList,
 }
 
 void reclaimDeferredFreesLocked() {
+    if (gState.vertDeferredFrees.empty() && gState.idxDeferredFrees.empty() &&
+        gState.deferredSkinFrees.empty()) {
+        return;
+    }
     DeviceContext& dc = deviceContextForJni();
     if (!dc.queueFence || !dc.device) return;
     uint64_t completed = dc.queueFence->GetCompletedValue();
@@ -988,24 +1006,42 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
+    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
+    samplers[0].RegisterSpace = 0;
     samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
+    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
+    samplers[1].RegisterSpace = 0;
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     samplers[2].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samplers[2].MipLODBias = 0.0f;
+    samplers[2].MaxAnisotropy = 1;
+    samplers[2].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[2].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[2].MinLOD = 0.0f;
     samplers[2].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[2].ShaderRegister = 2;
+    samplers[2].RegisterSpace = 0;
     samplers[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
@@ -1134,7 +1170,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthEnable = FALSE;
                 }
 
-                static const char kEntRsId[] = "gpu_entities_v1";
+                static const char kEntRsId[] = "gpu_entities_v3";
                 const uint32_t entVariant = static_cast<uint32_t>((pass << 2) | (hasDepth << 1) | revZ);
                 const psocache::Key128 entKey = psocache::computeGraphicsPsoKey(
                     gpsd, kEntRsId, sizeof(kEntRsId) - 1, entVariant);
@@ -1196,7 +1232,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthEnable = FALSE;
             }
 
-            static const char kShdRsId[] = "gpu_entities_shadow_v1";
+            static const char kShdRsId[] = "gpu_entities_shadow_v2";
             const uint32_t shdVariant = static_cast<uint32_t>((hasDepth << 1) | revZ);
             const psocache::Key128 shdKey = psocache::computeGraphicsPsoKey(
                 gpsd, kShdRsId, sizeof(kShdRsId) - 1, shdVariant);
@@ -1457,6 +1493,11 @@ void shutdown() {
         gState.frameUniformCursor[s] = 0;
         gState.activeFrameCbvSlot[s] = 0;
         gState.frameDescCursor[s] = 0;
+        gState.pendingUploadRanges[s].clear();
+        for (UINT p = 0; p < kMaxFramePasses; ++p) {
+            gState.cachedLightmapCpu[s][p] = 0;
+            gState.cachedShadowTexCpu[s][p] = 0;
+        }
     }
 
     gState.vertFreeList.clear();
@@ -1557,11 +1598,14 @@ bool uploadMesh(const void* vertData, size_t vertByteAvail, int dstVertexOffset,
         uint64_t srcOff = 0;
         if (!stageBytesLocked(vertData, need, 16, src, srcOff)) return false;
 
+        const uint64_t vDstOff = static_cast<uint64_t>(dstVertexOffset) * sizeof(GpuEntityVertex);
+        gState.pendingUploadRanges[gState.activeUploadSlot % kFrameSlots].add(
+            reinterpret_cast<uintptr_t>(gState.vertexArena.Get()), vDstOff, vDstOff + need);
         gState.pendingCopies.push_back({
             src,
             srcOff,
             gState.vertexArena.Get(),
-            static_cast<uint64_t>(dstVertexOffset) * sizeof(GpuEntityVertex),
+            vDstOff,
             static_cast<uint64_t>(need)
         });
     }
@@ -1579,11 +1623,14 @@ bool uploadMesh(const void* vertData, size_t vertByteAvail, int dstVertexOffset,
         uint64_t srcOff = 0;
         if (!stageBytesLocked(idxData, need, 16, src, srcOff)) return false;
 
+        const uint64_t iDstOff = static_cast<uint64_t>(dstIndexOffset) * sizeof(uint32_t);
+        gState.pendingUploadRanges[gState.activeUploadSlot % kFrameSlots].add(
+            reinterpret_cast<uintptr_t>(gState.indexArena.Get()), iDstOff, iDstOff + need);
         gState.pendingCopies.push_back({
             src,
             srcOff,
             gState.indexArena.Get(),
-            static_cast<uint64_t>(dstIndexOffset) * sizeof(uint32_t),
+            iDstOff,
             static_cast<uint64_t>(need)
         });
     }
@@ -1675,6 +1722,7 @@ void flushMeshUploads(CommandContext* ctx) {
         list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
     }
     gState.pendingCopies.clear();
+    gState.pendingUploadRanges[gState.activeUploadSlot % kFrameSlots].clear();
 
     flushBarriers(kVertexArenaReadState, kIndexArenaReadState, true);
 
@@ -1924,13 +1972,20 @@ void renderParts(CommandContext* ctx, int passMode,
         }
 
         // 3. Populate a disjoint per-pass descriptor block so earlier passes keep their lightmap SRV.
+        // Cache CPU handle per (slot, passIdx) to skip redundant CopyDescriptorsSimple.
         UINT base = frameDescBase(slot, passIdx);
-        if (lightmapView && lightmapView->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapView->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescLightmap));
+        const uint64_t lightmapKey = (lightmapView && lightmapView->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(lightmapView->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedLightmapCpu[slot][passIdx] != lightmapKey) {
+            if (lightmapKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapView->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescLightmap));
+            }
+            gState.cachedLightmapCpu[slot][passIdx] = lightmapKey;
         }
 
         // 4. Transition arenas once to combined read states (batched; zero barriers between nPull and nLarge).
@@ -2073,8 +2128,24 @@ void renderParts(CommandContext* ctx, int passMode,
             indirectRing, indirectByteOffset, nullptr, 0);
     }
 
-    invalidateCommandStateCaches(ctx);
+    // Targeted invalidation: shared drawHeap, OM targets, and unused VB slots stay intact.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
+    if (nLarge > 0) {
+        ctx->vbCacheValid[0] = false;
+        ctx->ibCacheValid = false;
+    }
 }
 
 void renderShadows(CommandContext* ctx,
@@ -2134,12 +2205,18 @@ void renderShadows(CommandContext* ctx,
             D3D12_RESOURCE_STATE_INDEX_BUFFER);
 
         UINT base = frameDescBase(slot, passIdx);
-        if (shadowTexView && shadowTexView->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescShadowTex), shadowTexView->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescShadowTex));
+        const uint64_t shadowTexKey = (shadowTexView && shadowTexView->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(shadowTexView->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedShadowTexCpu[slot][passIdx] != shadowTexKey) {
+            if (shadowTexKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescShadowTex), shadowTexView->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescShadowTex));
+            }
+            gState.cachedShadowTexCpu[slot][passIdx] = shadowTexKey;
         }
 
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
@@ -2178,8 +2255,21 @@ void renderShadows(CommandContext* ctx,
 
     list->DrawIndexedInstanced(kShadowQuadIndexCount, static_cast<UINT>(count), 0, 0, 0);
 
-    invalidateCommandStateCaches(ctx);
+    // Targeted invalidation: shared drawHeap, OM targets, and VB slots stay intact.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    ctx->ibCacheValid = false;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
 }
 
 int getActiveSkinCount() {

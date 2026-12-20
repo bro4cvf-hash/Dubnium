@@ -58,6 +58,8 @@ public class ParticlePerfMixin {
     private ParticleGroup<?>[] dx12$groupCache;
     @Unique
     private int dx12$groupCacheSize = -1;
+    @Unique
+    private int dx12$rngState = 0x6D2B79F5;
 
     @Inject(method = "tick", at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12$skipEmptyTick(CallbackInfo ci) {
@@ -93,40 +95,66 @@ public class ParticlePerfMixin {
             this.dx12$groupCacheSize = groupCount;
         }
         int total = 0;
-        boolean distChecked = false;
-        double distSq = 0.0;
         for (int i = 0; i < groupCount; i++) {
             total += groups[i].size();
-            if (total <= DX12_SOFT_CAP) {
-                continue;
-            }
-            if (!distChecked) {
-                Minecraft mc = Minecraft.getInstance();
-                if (mc == null || mc.gameRenderer == null) {
-                    return;
-                }
-                Camera camera = mc.gameRenderer.mainCamera();
-                if (camera == null || !camera.isInitialized()) {
-                    return;
-                }
-                Vec3 camPos = camera.position();
-                double dx = x - camPos.x;
-                double dy = y - camPos.y;
-                double dz = z - camPos.z;
-                distSq = dx * dx + dy * dy + dz * dz;
-                if (distSq <= DX12_HARD_DIST_SQ) {
-                    return;
-                }
-                if (distSq > DX12_SOFT_DIST_SQ) {
-                    cir.setReturnValue(null);
-                    return;
-                }
-                distChecked = true;
-            }
-            if (total > DX12_HARD_CAP) {
-                cir.setReturnValue(null);
-                return;
-            }
         }
+        // Fast accept when comfortably below the soft-cap reservoir band (cap - cap / 4).
+        if (total <= DX12_SOFT_CAP - (DX12_SOFT_CAP >>> 2)) {
+            return;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || mc.gameRenderer == null) {
+            return;
+        }
+        Camera camera = mc.gameRenderer.mainCamera();
+        if (camera == null || !camera.isInitialized()) {
+            return;
+        }
+        Vec3 camPos = camera.position();
+        double dx = x - camPos.x;
+        double dy = y - camPos.y;
+        double dz = z - camPos.z;
+        double distSq = dx * dx + dy * dy + dz * dz;
+        if (distSq <= DX12_HARD_DIST_SQ) {
+            return;
+        }
+        int cap = (distSq > DX12_SOFT_DIST_SQ) ? DX12_SOFT_CAP : DX12_HARD_CAP;
+        int rng = dx12$nextXorShift32(this.dx12$rngState);
+        this.dx12$rngState = rng;
+        if (!dx12$acceptReservoir(total, cap, rng)) {
+            cir.setReturnValue(null);
+        }
+    }
+
+    @Unique
+    private static int dx12$nextXorShift32(int state) {
+        int x = state != 0 ? state : 0x9E3779B9;
+        x ^= x << 13;
+        x ^= x >>> 17;
+        x ^= x << 5;
+        return x;
+    }
+
+    /**
+     * Polydium {@code ParticleReservoir}-style probabilistic acceptance:
+     * accept always when {@code free >= cap / 4}, reject when {@code free <= 0},
+     * else accept with probability {@code (free / band)^2} where {@code band = cap / 4}.
+     */
+    @Unique
+    private static boolean dx12$acceptReservoir(int active, int cap, int rngState) {
+        if (cap <= 0) {
+            return false;
+        }
+        int free = cap - active;
+        if (free <= 0) {
+            return false;
+        }
+        int band = cap >>> 2;
+        if (band <= 0 || free >= band) {
+            return true;
+        }
+        float u = (rngState >>> 8) * (1.0f / (1 << 24));
+        float ratio = (float) free / (float) band;
+        return u < ratio * ratio;
     }
 }

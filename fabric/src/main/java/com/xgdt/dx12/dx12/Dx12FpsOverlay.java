@@ -8,15 +8,39 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 /**
  * Lightweight HUD overlay displaying average FPS, 1% low, and 0.1% low.
  *
- * <p>Uses a fixed-size circular frame-time buffer with zero per-frame allocations
- * and refreshes the sorted percentile readout at 4 Hz (every 250 ms).
+ * <p>Uses a fixed-size circular frame-time ring paired with an O(1) log-scale
+ * histogram (740 buckets spanning 0..2000 ms) for zero per-frame allocations
+ * and sub-microsecond 4 Hz percentile updates.
  */
 public final class Dx12FpsOverlay {
     private static final int CAPACITY = 32768;
+    private static final int CAPACITY_MASK = CAPACITY - 1;
     private static final long FPS_WINDOW_NS = 1_000_000_000L;
     private static final long LOW_WINDOW_NS = 10_000_000_000L;
     private static final long MAX_SAMPLE_NS = 2_000_000_000L;
     private static final long UPDATE_INTERVAL_NS = 250_000_000L;
+
+    // 740 fixed buckets:
+    //   [0..199]   : 0..2 ms at 10 us resolution (200 buckets)
+    //   [200..379] : 2..20 ms at 100 us resolution (180 buckets)
+    //   [380..559] : 20..200 ms at 1 ms resolution (180 buckets)
+    //   [560..739] : 200..2000 ms at 10 ms resolution (180 buckets)
+    private static final int BUCKET_COUNT = 740;
+    private static final long[] ringDtNs = new long[CAPACITY];
+    private static final short[] ringBucket = new short[CAPACITY];
+    private static final long[] bucketSumNs = new long[BUCKET_COUNT];
+    private static final int[] bucketCount = new int[BUCKET_COUNT];
+
+    private static int head;
+    private static int tail;
+    private static int sampleCount;
+    private static long windowSumNs;
+
+    private static int fpsTail;
+    private static int fpsCount;
+    private static long fpsSumNs;
+
+    private static volatile long lastRecordedNowNs;
 
     private static final int BG_COLOR = 0x900A0E14;
     private static final int LABEL_COLOR = 0xFF9AA4AF;
@@ -29,16 +53,13 @@ public final class Dx12FpsOverlay {
     private static final String LBL_LOW_1 = "  1% Low ";
     private static final String LBL_LOW_01 = "  0.1% Low ";
 
-    private static final int TOP_K = Math.max(1, (int) Math.round(CAPACITY * 0.01));
-    private static final long[] frameTimesNs = new long[CAPACITY];
-    private static final long[] topSlowest = new long[TOP_K];
-    private static int writeIndex;
-    private static int sampleCount;
-
     private static boolean configSynced;
     public static volatile boolean enabled = true;
 
     private static long lastUpdateNs;
+    private static int lastFps = -1;
+    private static int lastLow1 = -1;
+    private static int lastLow01 = -1;
     private static String fpsText = "--";
     private static String low1Text = "--";
     private static String low01Text = "--";
@@ -50,6 +71,9 @@ public final class Dx12FpsOverlay {
     private static int cachedLblFpsW;
     private static int cachedLblLow1W;
     private static int cachedLblLow01W;
+    private static int cachedValFpsW;
+    private static int cachedValLow1W;
+    private static int cachedValLow01W;
     private static int cachedBgWidth;
     private static int cachedOffValFps;
     private static int cachedOffLblLow1;
@@ -59,15 +83,80 @@ public final class Dx12FpsOverlay {
 
     private Dx12FpsOverlay() {}
 
-    /** Records one frame interval (nanoseconds) from the render thread. */
+    private static int bucketForNs(long dtNs) {
+        if (dtNs < 2_000_000L) {
+            return (int) (dtNs / 10_000L);
+        }
+        if (dtNs < 20_000_000L) {
+            return 200 + (int) ((dtNs - 2_000_000L) / 100_000L);
+        }
+        if (dtNs < 200_000_000L) {
+            return 380 + (int) ((dtNs - 20_000_000L) / 1_000_000L);
+        }
+        int b = 560 + (int) ((dtNs - 200_000_000L) / 10_000_000L);
+        return b >= BUCKET_COUNT ? BUCKET_COUNT - 1 : b;
+    }
+
+    /** Records one frame interval (nanoseconds) from the render thread in amortized O(1). */
     public static void recordFrame(long dtNs, long nowNs) {
         if (dtNs <= 0L || dtNs > MAX_SAMPLE_NS) {
             return;
         }
-        frameTimesNs[writeIndex] = dtNs;
-        writeIndex = (writeIndex + 1) % CAPACITY;
-        if (sampleCount < CAPACITY) {
-            sampleCount++;
+        lastRecordedNowNs = nowNs;
+
+        if (sampleCount == CAPACITY) {
+            long oldDt = ringDtNs[tail];
+            int oldB = ringBucket[tail] & 0xFFFF;
+            bucketCount[oldB]--;
+            bucketSumNs[oldB] -= oldDt;
+            windowSumNs -= oldDt;
+            tail = (tail + 1) & CAPACITY_MASK;
+            sampleCount--;
+            if (fpsCount > sampleCount) {
+                fpsSumNs -= oldDt;
+                fpsTail = (fpsTail + 1) & CAPACITY_MASK;
+                fpsCount--;
+            }
+        }
+
+        int b = bucketForNs(dtNs);
+        ringDtNs[head] = dtNs;
+        ringBucket[head] = (short) b;
+        head = (head + 1) & CAPACITY_MASK;
+        sampleCount++;
+        windowSumNs += dtNs;
+        bucketCount[b]++;
+        bucketSumNs[b] += dtNs;
+
+        fpsSumNs += dtNs;
+        fpsCount++;
+
+        while (sampleCount > 1 && windowSumNs > LOW_WINDOW_NS) {
+            long oldDt = ringDtNs[tail];
+            if (windowSumNs - oldDt < LOW_WINDOW_NS) {
+                break;
+            }
+            int oldB = ringBucket[tail] & 0xFFFF;
+            bucketCount[oldB]--;
+            bucketSumNs[oldB] -= oldDt;
+            windowSumNs -= oldDt;
+            tail = (tail + 1) & CAPACITY_MASK;
+            sampleCount--;
+            if (fpsCount > sampleCount) {
+                fpsSumNs -= oldDt;
+                fpsTail = (fpsTail + 1) & CAPACITY_MASK;
+                fpsCount--;
+            }
+        }
+
+        while (fpsCount > 1 && fpsSumNs > FPS_WINDOW_NS) {
+            long oldDt = ringDtNs[fpsTail];
+            if (fpsSumNs - oldDt < FPS_WINDOW_NS) {
+                break;
+            }
+            fpsSumNs -= oldDt;
+            fpsTail = (fpsTail + 1) & CAPACITY_MASK;
+            fpsCount--;
         }
     }
 
@@ -87,7 +176,8 @@ public final class Dx12FpsOverlay {
         }
 
         Font font = minecraft.font;
-        long now = System.nanoTime();
+        long cachedNow = lastRecordedNowNs;
+        long now = cachedNow > 0L ? cachedNow : System.nanoTime();
         if (lastUpdateNs == 0L || now - lastUpdateNs >= UPDATE_INTERVAL_NS || cachedBgWidth == 0) {
             lastUpdateNs = now;
             recomputeAndLayout(font);
@@ -113,103 +203,109 @@ public final class Dx12FpsOverlay {
     }
 
     private static void recomputeAndLayout(Font font) {
+        int fps = -1;
+        int low1 = -1;
+        int low01 = -1;
+
         int available = sampleCount;
-        if (available <= 0) {
-            fpsText = "--";
-            low1Text = "--";
-            low01Text = "--";
-            fpsColor = COLOR_UNKNOWN;
-            low1Color = COLOR_UNKNOWN;
-            low01Color = COLOR_UNKNOWN;
-        } else {
-            long fpsSumNs = 0L;
-            int fpsFrames = 0;
-            long lowSumNs = 0L;
-            int lowFrames = 0;
+        if (available > 0) {
+            if (fpsCount > 0 && fpsSumNs > 0L) {
+                fps = Math.max(0, (int) Math.round(fpsCount * 1_000_000_000.0 / fpsSumNs));
+            }
 
-            int topCount = 0;
-            int idx = writeIndex;
-            for (int i = 0; i < available; i++) {
-                idx = (idx - 1 + CAPACITY) % CAPACITY;
-                long dt = frameTimesNs[idx];
-                if (fpsSumNs < FPS_WINDOW_NS) {
-                    fpsSumNs += dt;
-                    fpsFrames++;
+            int worst1 = Math.max(1, (int) Math.round(available * 0.01));
+            int worst01 = Math.max(1, (int) Math.round(available * 0.001));
+            int rem1 = worst1;
+            int rem01 = worst01;
+            long sum1 = 0L;
+            long sum01 = 0L;
+
+            for (int b = BUCKET_COUNT - 1; b >= 0; b--) {
+                int c = bucketCount[b];
+                if (c == 0) {
+                    continue;
                 }
-                if (lowSumNs < LOW_WINDOW_NS) {
-                    lowSumNs += dt;
-                    lowFrames++;
-                    if (topCount < TOP_K || dt > topSlowest[TOP_K - 1]) {
-                        int pos = topCount < TOP_K ? topCount++ : TOP_K - 1;
-                        while (pos > 0 && topSlowest[pos - 1] < dt) {
-                            topSlowest[pos] = topSlowest[pos - 1];
-                            pos--;
-                        }
-                        topSlowest[pos] = dt;
+                long s = bucketSumNs[b];
+                if (rem01 > 0) {
+                    if (c <= rem01) {
+                        sum01 += s;
+                        rem01 -= c;
+                    } else {
+                        sum01 += (s * rem01) / c;
+                        rem01 = 0;
                     }
-                } else {
-                    break;
+                }
+                if (rem1 > 0) {
+                    if (c <= rem1) {
+                        sum1 += s;
+                        rem1 -= c;
+                        if (rem1 == 0) {
+                            break;
+                        }
+                    } else {
+                        sum1 += (s * rem1) / c;
+                        break;
+                    }
                 }
             }
 
-            if (fpsFrames > 0 && fpsSumNs > 0L) {
-                int fps = Math.max(0, (int) Math.round(fpsFrames * 1_000_000_000.0 / fpsSumNs));
-                fpsText = Integer.toString(fps);
-                fpsColor = colorForFps(fps);
-            } else {
-                fpsText = "--";
-                fpsColor = COLOR_UNKNOWN;
-            }
-
-            if (lowFrames > 0) {
-                int low1 = averageSlowestFps(lowFrames, topCount, 0.01);
-                int low01 = averageSlowestFps(lowFrames, topCount, 0.001);
-                low1Text = Integer.toString(low1);
-                low01Text = Integer.toString(low01);
-                low1Color = colorForFps(low1);
-                low01Color = colorForFps(low01);
-            } else {
-                low1Text = "--";
-                low01Text = "--";
-                low1Color = COLOR_UNKNOWN;
-                low01Color = COLOR_UNKNOWN;
-            }
+            low1 = sum1 <= 0L ? 0 : Math.max(0, (int) Math.round(worst1 * 1_000_000_000.0 / sum1));
+            low01 = sum01 <= 0L ? 0 : Math.max(0, (int) Math.round(worst01 * 1_000_000_000.0 / sum01));
         }
 
-        if (cachedFontRef != font) {
+        boolean fontChanged = (cachedFontRef != font);
+        if (fontChanged) {
             cachedFontRef = font;
             cachedLblFpsW = font.width(LBL_FPS);
             cachedLblLow1W = font.width(LBL_LOW_1);
             cachedLblLow01W = font.width(LBL_LOW_01);
         }
 
-        int off = cachedLblFpsW;
-        cachedOffValFps = off;
-        off += font.width(fpsText);
-        cachedOffLblLow1 = off;
-        off += cachedLblLow1W;
-        cachedOffValLow1 = off;
-        off += font.width(low1Text);
-        cachedOffLblLow01 = off;
-        off += cachedLblLow01W;
-        cachedOffValLow01 = off;
-        off += font.width(low01Text);
-        cachedBgWidth = off + 10;
-    }
+        boolean layoutDirty = fontChanged || cachedBgWidth == 0;
+        if (fps != lastFps) {
+            lastFps = fps;
+            fpsText = fps < 0 ? "--" : Integer.toString(fps);
+            fpsColor = fps < 0 ? COLOR_UNKNOWN : colorForFps(fps);
+            cachedValFpsW = font.width(fpsText);
+            layoutDirty = true;
+        } else if (fontChanged) {
+            cachedValFpsW = font.width(fpsText);
+        }
 
-    private static int averageSlowestFps(int totalCount, int availableTop, double fraction) {
-        int worstCount = Math.max(1, (int) Math.round(totalCount * fraction));
-        if (worstCount > availableTop) {
-            worstCount = availableTop;
+        if (low1 != lastLow1) {
+            lastLow1 = low1;
+            low1Text = low1 < 0 ? "--" : Integer.toString(low1);
+            low1Color = low1 < 0 ? COLOR_UNKNOWN : colorForFps(low1);
+            cachedValLow1W = font.width(low1Text);
+            layoutDirty = true;
+        } else if (fontChanged) {
+            cachedValLow1W = font.width(low1Text);
         }
-        long worstSumNs = 0L;
-        for (int i = 0; i < worstCount; i++) {
-            worstSumNs += topSlowest[i];
+
+        if (low01 != lastLow01) {
+            lastLow01 = low01;
+            low01Text = low01 < 0 ? "--" : Integer.toString(low01);
+            low01Color = low01 < 0 ? COLOR_UNKNOWN : colorForFps(low01);
+            cachedValLow01W = font.width(low01Text);
+            layoutDirty = true;
+        } else if (fontChanged) {
+            cachedValLow01W = font.width(low01Text);
         }
-        if (worstSumNs <= 0L) {
-            return 0;
+
+        if (layoutDirty) {
+            int off = cachedLblFpsW;
+            cachedOffValFps = off;
+            off += cachedValFpsW;
+            cachedOffLblLow1 = off;
+            off += cachedLblLow1W;
+            cachedOffValLow1 = off;
+            off += cachedValLow1W;
+            cachedOffLblLow01 = off;
+            off += cachedLblLow01W;
+            cachedOffValLow01 = off;
+            off += cachedValLow01W;
+            cachedBgWidth = off + 10;
         }
-        return Math.max(0, (int) Math.round(worstCount * 1_000_000_000.0 / worstSumNs));
     }
 
     private static int colorForFps(int fps) {

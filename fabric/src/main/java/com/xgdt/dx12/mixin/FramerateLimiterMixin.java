@@ -1,5 +1,6 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.dx12.Dx12Backend;
 import java.util.concurrent.locks.LockSupport;
 import net.minecraft.client.FramerateLimiter;
 import org.spongepowered.asm.mixin.Mixin;
@@ -31,6 +32,13 @@ public abstract class FramerateLimiterMixin {
 
     @Inject(method = "limitDisplayFPS", at = @At("HEAD"), cancellable = true, remap = false)
     private static void dx12$preciseLimit(int framerateLimit, CallbackInfo ci) {
+        if (Dx12Backend.isReflexActive()) {
+            // Reflex owns frame-start FPS pacing; cancel end-of-frame sleep to avoid double-pacing.
+            dx12$lastTargetNs = 0L;
+            dx12$lastLimit = framerateLimit;
+            ci.cancel();
+            return;
+        }
         if (!ENABLED) {
             return;
         }

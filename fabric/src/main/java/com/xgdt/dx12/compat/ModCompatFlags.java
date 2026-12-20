@@ -1,0 +1,72 @@
+package com.xgdt.dx12.compat;
+
+import java.util.concurrent.ConcurrentHashMap;
+import net.fabricmc.loader.api.FabricLoader;
+
+/**
+ * Lazy cached mod presence checks for DirectXmod third-party compatibility hooks (Wave 6A).
+ *
+ * <p>Falls back safely to {@code false} when Fabric Loader is unavailable (for example in
+ * pure-Java unit tests).
+ */
+public final class ModCompatFlags {
+
+    public static final String MOD_SCALABLE_LUX = "scalablelux";
+    public static final String MOD_LAMB_DYN_LIGHTS = "lambdynlights";
+    public static final String MOD_PARTICLE_CORE = "particle_core";
+    public static final String MOD_XAERO_MINIMAP = "xaerominimap";
+    public static final String MOD_XAERO_WORLD_MAP = "xaeroworldmap";
+    public static final String MOD_SKIN_LAYERS_3D = "skinlayers3d";
+
+    private static final ConcurrentHashMap<String, Boolean> CACHE = new ConcurrentHashMap<>();
+
+    private ModCompatFlags() {
+    }
+
+    public static boolean isModLoaded(String modId) {
+        if (modId == null || modId.isEmpty()) {
+            return false;
+        }
+        return CACHE.computeIfAbsent(modId, ModCompatFlags::queryFabricLoader);
+    }
+
+    private static boolean queryFabricLoader(String modId) {
+        try {
+            return FabricLoader.getInstance().isModLoaded(modId);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public static boolean isScalableLuxLoaded() {
+        return isModLoaded(MOD_SCALABLE_LUX);
+    }
+
+    public static boolean isLambDynLightsLoaded() {
+        return isModLoaded(MOD_LAMB_DYN_LIGHTS);
+    }
+
+    public static boolean isParticleCoreLoaded() {
+        return isModLoaded(MOD_PARTICLE_CORE);
+    }
+
+    public static boolean isXaeroMinimapLoaded() {
+        return isModLoaded(MOD_XAERO_MINIMAP);
+    }
+
+    public static boolean isXaeroWorldMapLoaded() {
+        return isModLoaded(MOD_XAERO_WORLD_MAP);
+    }
+
+    public static boolean isXaeroLoaded() {
+        return isXaeroMinimapLoaded() || isXaeroWorldMapLoaded();
+    }
+
+    public static boolean isSkinLayers3dLoaded() {
+        return isModLoaded(MOD_SKIN_LAYERS_3D);
+    }
+
+    public static void resetForTest() {
+        CACHE.clear();
+    }
+}

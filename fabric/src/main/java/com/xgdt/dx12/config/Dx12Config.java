@@ -58,6 +58,99 @@ public class Dx12Config {
     private static final String KEY_FAST_PARTICLE_EXTRACT = "fastParticleExtract";
     /** GUI 物品图章节流（默认开启）。 */
     private static final String KEY_GUI_ITEM_STAMP_THROTTLE = "guiItemStampThrottle";
+    /** Reflex AntiLag 低延迟模式：0 = 关闭，1 = 开启，2 = 开启 + 增强。 */
+    private static final String KEY_REFLEX_MODE = "reflex_mode";
+    /** Reflex 后端：0 = 自动（优先原生 NVIDIA Reflex），1 = 强制软件调度。 */
+    private static final String KEY_REFLEX_BACKEND = "reflex_backend";
+    /** 软件调度手动对齐偏移（微秒，-2000..+2000）。 */
+    private static final String KEY_REFLEX_OFFSET_US = "reflex_offset_us";
+
+    // Wave 0A: Perf / Engine toggles
+    private static final String KEY_GUI_ITEM_GLINT_SPLIT = "guiItemGlintSplit";
+    private static final String KEY_TEXT_EFFECT_MERGE = "textEffectMerge";
+    private static final String KEY_DEBUG_CHART_MERGE = "debugChartMerge";
+    private static final String KEY_FONT_ANTI_THRASH = "fontAntiThrash";
+    private static final String KEY_ENTITY_RENDERER_CACHE = "entityRendererCache";
+    private static final String KEY_BE_LIGHT_CACHE = "beLightCache";
+    private static final String KEY_ENTITY_SHADOW_CACHE = "entityShadowCache";
+    private static final String KEY_CULL_BOX_MEMO = "cullBoxMemo";
+    private static final String KEY_ENTITY_STATE_REUSE = "entityStateReuse";
+    private static final String KEY_SUBMIT_POSE_POOL = "submitPosePool";
+    private static final String KEY_IDLE_BE_TICKS = "idleBeTicks";
+    private static final String KEY_OUTLINE_SCISSOR = "outlineScissor";
+    private static final String KEY_SPRITE_MIP_RELEASE = "spriteMipRelease";
+    private static final String KEY_BLOCK_STATE_CACHE_BATCH = "blockStateCacheBatch";
+    private static final String KEY_ZIP_PACK_INDEX = "zipPackIndex";
+    private static final String KEY_VECTOR_INTERNER = "vectorInterner";
+    private static final String KEY_ENCLOSED_FLUID_CULL = "enclosedFluidCull";
+    private static final String KEY_PANE_CAP_CULL = "paneCapCull";
+    private static final String KEY_FULL_CUBE_SHAPE_CANON = "fullCubeShapeCanon";
+    private static final String KEY_CUBE_MODEL_SHARED_VERTS = "cubeModelSharedVerts";
+    private static final String KEY_WEATHER_FAR_PLANE_CAP = "weatherFarPlaneCap";
+    private static final String KEY_BUFFER_GEOMETRIC_GROWTH = "bufferGeometricGrowth";
+    private static final String KEY_OPAQUE_BATCH_PIPELINE_SORT = "opaqueBatchPipelineSort";
+    private static final String KEY_RENDER_TYPE_HASH_LOOKUP = "renderTypeHashLookup";
+    private static final String KEY_PARTICLE_CORNER_CACHE = "particleCornerCache";
+    private static final String KEY_PARTICLE_LIGHT_CACHE = "particleLightCache";
+    private static final String KEY_PARTICLE_AIR_COLLISION = "particleAirCollision";
+    private static final String KEY_PARTICLE_PARALLEL_EXTRACT = "particleParallelExtract";
+    private static final String KEY_DEFERRED_SKY = "deferredSky";
+    private static final String KEY_FANCY_CLOUD_PREPASS = "fancyCloudPrepass";
+    private static final String KEY_VIS_SET_LONG = "visSetLong";
+    private static final String KEY_FRUSTUM_OCTREE_CACHE = "frustumOctreeCache";
+    private static final String KEY_NEAREST_PLANE_QUAD_SORT = "nearestPlaneQuadSort";
+    private static final String KEY_ZERO_VANILLA_BUILDER_POOL = "zeroVanillaBuilderPool";
+    private static final String KEY_TEXTURE_TICK_DEFER = "textureTickDefer";
+    private static final String KEY_ANIMATED_SPRITE_ORDER = "animatedSpriteOrder";
+    private static final String KEY_CLIENT_LIGHT_BUDGET = "clientLightBudget";
+    private static final String KEY_OCCLUSION_PROFIT_GATE = "occlusionProfitGate";
+    private static final String KEY_BACKGROUND_VERTEX_COPY = "backgroundVertexCopy";
+    private static final String KEY_RECYCLE_POLLING_SKIP = "recyclePollingSkip";
+    private static final String KEY_TERRAIN_RGSS = "terrainRgss";
+    private static final String KEY_TERRAIN_FADE_IN = "terrainFadeIn";
+    private static final String KEY_MOD_COMPAT_XAERO = "modCompatXaero";
+    private static final String KEY_MOD_COMPAT_SKIN_LAYERS = "modCompatSkinLayers";
+    private static final String KEY_MOD_COMPAT_SCALABLE_LUX = "modCompatScalableLux";
+    private static final String KEY_MOD_COMPAT_LAMB_DYN_LIGHTS = "modCompatLambDynLights";
+    private static final String KEY_MOD_COMPAT_PARTICLE_CORE = "modCompatParticleCore";
+
+    // Wave 0A: Clean Extra visual toggles
+    private static final String KEY_ANIM_WATER_STILL = "animWaterStill";
+    private static final String KEY_ANIM_WATER_FLOW = "animWaterFlow";
+    private static final String KEY_ANIM_LAVA_STILL = "animLavaStill";
+    private static final String KEY_ANIM_LAVA_FLOW = "animLavaFlow";
+    private static final String KEY_ANIM_FIRE = "animFire";
+    private static final String KEY_ANIM_PORTAL = "animPortal";
+    private static final String KEY_ANIM_SCULK = "animSculk";
+    private static final String KEY_ANIM_BLOCKS_MASTER = "animBlocksMaster";
+    private static final String KEY_PARTICLES_MASTER = "particlesMaster";
+    private static final String KEY_PARTICLE_BLOCK_BREAK = "particleBlockBreak";
+    private static final String KEY_PARTICLE_BLOCK_BREAKING = "particleBlockBreaking";
+    private static final String KEY_PARTICLE_RAIN_SPLASH = "particleRainSplash";
+    private static final String KEY_FOG_MASTER = "fogMaster";
+    private static final String KEY_FOG_OVERWORLD = "fogOverworld";
+    private static final String KEY_FOG_NETHER = "fogNether";
+    private static final String KEY_FOG_END = "fogEnd";
+    private static final String KEY_FOG_WATER = "fogWater";
+    private static final String KEY_FOG_LAVA = "fogLava";
+    private static final String KEY_FOG_POWDER_SNOW = "fogPowderSnow";
+    private static final String KEY_RENDER_ITEM_FRAME = "renderItemFrame";
+    private static final String KEY_RENDER_ARMOR_STAND = "renderArmorStand";
+    private static final String KEY_RENDER_PAINTING = "renderPainting";
+    private static final String KEY_RENDER_PISTON = "renderPiston";
+    private static final String KEY_RENDER_BEACON_BEAM = "renderBeaconBeam";
+    private static final String KEY_BEACON_BEAM_MAX_HEIGHT = "beaconBeamMaxHeight";
+    private static final String KEY_RENDER_PLAYER_NAME_TAG = "renderPlayerNameTag";
+    private static final String KEY_RENDER_ARMOR_STAND_NAME_TAG = "renderArmorStandNameTag";
+    private static final String KEY_RENDER_ITEM_FRAME_NAME_TAG = "renderItemFrameNameTag";
+    private static final String KEY_SKY_SUN = "skySun";
+    private static final String KEY_SKY_MOON = "skyMoon";
+    private static final String KEY_SKY_STARS = "skyStars";
+    private static final String KEY_SKY_GRADIENT = "skyGradient";
+    private static final String KEY_RENDER_RAIN_SNOW = "renderRainSnow";
+    private static final String KEY_BIOME_COLORS = "biomeColors";
+    private static final String KEY_INSTANT_SNEAK = "instantSneak";
+    private static final String KEY_PREVENT_POST_SHADERS = "preventPostShaders";
 
     /** LOD 距离滑块的下限（区块）。 */
     public static final int LOD_DISTANCE_MIN = 32;
@@ -125,6 +218,96 @@ public class Dx12Config {
     private boolean staticBeCache = true;
     private boolean fastParticleExtract = true;
     private boolean guiItemStampThrottle = true;
+    private int reflexMode = 0;
+    private int reflexBackend = 0;
+    private int reflexOffsetUs = 0;
+
+    // Wave 0A: Perf / Engine toggles
+    private volatile boolean guiItemGlintSplit = true;
+    private volatile boolean textEffectMerge = true;
+    private volatile boolean debugChartMerge = true;
+    private volatile boolean fontAntiThrash = true;
+    private volatile boolean entityRendererCache = true;
+    private volatile boolean beLightCache = true;
+    private volatile boolean entityShadowCache = true;
+    private volatile boolean cullBoxMemo = true;
+    private volatile boolean entityStateReuse = true;
+    private volatile boolean submitPosePool = true;
+    private volatile boolean idleBeTicks = true;
+    private volatile boolean outlineScissor = true;
+    private volatile boolean spriteMipRelease = true;
+    private volatile boolean blockStateCacheBatch = true;
+    private volatile boolean zipPackIndex = true;
+    private volatile boolean vectorInterner = true;
+    private volatile boolean enclosedFluidCull = true;
+    private volatile boolean paneCapCull = true;
+    private volatile boolean fullCubeShapeCanon = true;
+    private volatile boolean cubeModelSharedVerts = true;
+    private volatile boolean weatherFarPlaneCap = true;
+    private volatile boolean bufferGeometricGrowth = true;
+    private volatile boolean opaqueBatchPipelineSort = true;
+    private volatile boolean renderTypeHashLookup = true;
+    private volatile boolean particleCornerCache = true;
+    private volatile boolean particleLightCache = true;
+    private volatile boolean particleAirCollision = true;
+    private volatile boolean particleParallelExtract = true;
+    private volatile boolean deferredSky = true;
+    private volatile boolean fancyCloudPrepass = true;
+    private volatile boolean visSetLong = true;
+    private volatile boolean frustumOctreeCache = true;
+    private volatile boolean nearestPlaneQuadSort = true;
+    private volatile boolean zeroVanillaBuilderPool = true;
+    private volatile boolean textureTickDefer = true;
+    private volatile boolean animatedSpriteOrder = true;
+    private volatile boolean clientLightBudget = true;
+    private volatile boolean occlusionProfitGate = false;
+    private volatile boolean backgroundVertexCopy = true;
+    private volatile boolean recyclePollingSkip = true;
+    private volatile boolean terrainRgss = false;
+    private volatile boolean terrainFadeIn = true;
+    private volatile boolean modCompatXaero = true;
+    private volatile boolean modCompatSkinLayers = true;
+    private volatile boolean modCompatScalableLux = true;
+    private volatile boolean modCompatLambDynLights = true;
+    private volatile boolean modCompatParticleCore = true;
+
+    // Wave 0A: Clean Extra visual toggles
+    private volatile boolean animWaterStill = true;
+    private volatile boolean animWaterFlow = true;
+    private volatile boolean animLavaStill = true;
+    private volatile boolean animLavaFlow = true;
+    private volatile boolean animFire = true;
+    private volatile boolean animPortal = true;
+    private volatile boolean animSculk = true;
+    private volatile boolean animBlocksMaster = true;
+    private volatile boolean particlesMaster = true;
+    private volatile boolean particleBlockBreak = true;
+    private volatile boolean particleBlockBreaking = true;
+    private volatile boolean particleRainSplash = true;
+    private volatile boolean fogMaster = true;
+    private volatile boolean fogOverworld = true;
+    private volatile boolean fogNether = true;
+    private volatile boolean fogEnd = true;
+    private volatile boolean fogWater = true;
+    private volatile boolean fogLava = true;
+    private volatile boolean fogPowderSnow = true;
+    private volatile boolean renderItemFrame = true;
+    private volatile boolean renderArmorStand = true;
+    private volatile boolean renderPainting = true;
+    private volatile boolean renderPiston = true;
+    private volatile boolean renderBeaconBeam = true;
+    private volatile int beaconBeamMaxHeight = 256;
+    private volatile boolean renderPlayerNameTag = true;
+    private volatile boolean renderArmorStandNameTag = true;
+    private volatile boolean renderItemFrameNameTag = true;
+    private volatile boolean skySun = true;
+    private volatile boolean skyMoon = true;
+    private volatile boolean skyStars = true;
+    private volatile boolean skyGradient = true;
+    private volatile boolean renderRainSnow = true;
+    private volatile boolean biomeColors = true;
+    private volatile boolean instantSneak = false;
+    private volatile boolean preventPostShaders = false;
 
     private Dx12Config() {
         configPath = Path.of(System.getProperty("user.dir"), FILE_NAME);
@@ -396,6 +579,696 @@ public class Dx12Config {
         save();
     }
 
+    public int getReflexMode() { return reflexMode; }
+
+    public void setReflexMode(int mode) {
+        this.reflexMode = Math.max(0, Math.min(2, mode));
+        props.setProperty(KEY_REFLEX_MODE, String.valueOf(this.reflexMode));
+        save();
+    }
+
+    public int getReflexBackend() { return reflexBackend; }
+
+    public void setReflexBackend(int backend) {
+        this.reflexBackend = backend == 1 ? 1 : 0;
+        props.setProperty(KEY_REFLEX_BACKEND, String.valueOf(this.reflexBackend));
+        save();
+    }
+
+    public int getReflexOffsetUs() { return reflexOffsetUs; }
+
+    public void setReflexOffsetUs(int offsetUs) {
+        this.reflexOffsetUs = Math.max(-2000, Math.min(2000, offsetUs));
+        props.setProperty(KEY_REFLEX_OFFSET_US, String.valueOf(this.reflexOffsetUs));
+        save();
+    }
+
+    // Wave 0A: Perf / Engine toggles
+    public boolean isGuiItemGlintSplit() { return guiItemGlintSplit; }
+
+    public void setGuiItemGlintSplit(boolean enabled) {
+        this.guiItemGlintSplit = enabled;
+        props.setProperty(KEY_GUI_ITEM_GLINT_SPLIT, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isTextEffectMerge() { return textEffectMerge; }
+
+    public void setTextEffectMerge(boolean enabled) {
+        this.textEffectMerge = enabled;
+        props.setProperty(KEY_TEXT_EFFECT_MERGE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isDebugChartMerge() { return debugChartMerge; }
+
+    public void setDebugChartMerge(boolean enabled) {
+        this.debugChartMerge = enabled;
+        props.setProperty(KEY_DEBUG_CHART_MERGE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFontAntiThrash() { return fontAntiThrash; }
+
+    public void setFontAntiThrash(boolean enabled) {
+        this.fontAntiThrash = enabled;
+        props.setProperty(KEY_FONT_ANTI_THRASH, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isEntityRendererCache() { return entityRendererCache; }
+
+    public void setEntityRendererCache(boolean enabled) {
+        this.entityRendererCache = enabled;
+        props.setProperty(KEY_ENTITY_RENDERER_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isBeLightCache() { return beLightCache; }
+
+    public void setBeLightCache(boolean enabled) {
+        this.beLightCache = enabled;
+        props.setProperty(KEY_BE_LIGHT_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isEntityShadowCache() { return entityShadowCache; }
+
+    public void setEntityShadowCache(boolean enabled) {
+        this.entityShadowCache = enabled;
+        props.setProperty(KEY_ENTITY_SHADOW_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isCullBoxMemo() { return cullBoxMemo; }
+
+    public void setCullBoxMemo(boolean enabled) {
+        this.cullBoxMemo = enabled;
+        props.setProperty(KEY_CULL_BOX_MEMO, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isEntityStateReuse() { return entityStateReuse; }
+
+    public void setEntityStateReuse(boolean enabled) {
+        this.entityStateReuse = enabled;
+        props.setProperty(KEY_ENTITY_STATE_REUSE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSubmitPosePool() { return submitPosePool; }
+
+    public void setSubmitPosePool(boolean enabled) {
+        this.submitPosePool = enabled;
+        props.setProperty(KEY_SUBMIT_POSE_POOL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isIdleBeTicks() { return idleBeTicks; }
+
+    public void setIdleBeTicks(boolean enabled) {
+        this.idleBeTicks = enabled;
+        props.setProperty(KEY_IDLE_BE_TICKS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isOutlineScissor() { return outlineScissor; }
+
+    public void setOutlineScissor(boolean enabled) {
+        this.outlineScissor = enabled;
+        props.setProperty(KEY_OUTLINE_SCISSOR, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSpriteMipRelease() { return spriteMipRelease; }
+
+    public void setSpriteMipRelease(boolean enabled) {
+        this.spriteMipRelease = enabled;
+        props.setProperty(KEY_SPRITE_MIP_RELEASE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isBlockStateCacheBatch() { return blockStateCacheBatch; }
+
+    public void setBlockStateCacheBatch(boolean enabled) {
+        this.blockStateCacheBatch = enabled;
+        props.setProperty(KEY_BLOCK_STATE_CACHE_BATCH, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isZipPackIndex() { return zipPackIndex; }
+
+    public void setZipPackIndex(boolean enabled) {
+        this.zipPackIndex = enabled;
+        props.setProperty(KEY_ZIP_PACK_INDEX, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isVectorInterner() { return vectorInterner; }
+
+    public void setVectorInterner(boolean enabled) {
+        this.vectorInterner = enabled;
+        props.setProperty(KEY_VECTOR_INTERNER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isEnclosedFluidCull() { return enclosedFluidCull; }
+
+    public void setEnclosedFluidCull(boolean enabled) {
+        this.enclosedFluidCull = enabled;
+        props.setProperty(KEY_ENCLOSED_FLUID_CULL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isPaneCapCull() { return paneCapCull; }
+
+    public void setPaneCapCull(boolean enabled) {
+        this.paneCapCull = enabled;
+        props.setProperty(KEY_PANE_CAP_CULL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFullCubeShapeCanon() { return fullCubeShapeCanon; }
+
+    public void setFullCubeShapeCanon(boolean enabled) {
+        this.fullCubeShapeCanon = enabled;
+        props.setProperty(KEY_FULL_CUBE_SHAPE_CANON, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isCubeModelSharedVerts() { return cubeModelSharedVerts; }
+
+    public void setCubeModelSharedVerts(boolean enabled) {
+        this.cubeModelSharedVerts = enabled;
+        props.setProperty(KEY_CUBE_MODEL_SHARED_VERTS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isWeatherFarPlaneCap() { return weatherFarPlaneCap; }
+
+    public void setWeatherFarPlaneCap(boolean enabled) {
+        this.weatherFarPlaneCap = enabled;
+        props.setProperty(KEY_WEATHER_FAR_PLANE_CAP, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isBufferGeometricGrowth() { return bufferGeometricGrowth; }
+
+    public void setBufferGeometricGrowth(boolean enabled) {
+        this.bufferGeometricGrowth = enabled;
+        props.setProperty(KEY_BUFFER_GEOMETRIC_GROWTH, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isOpaqueBatchPipelineSort() { return opaqueBatchPipelineSort; }
+
+    public void setOpaqueBatchPipelineSort(boolean enabled) {
+        this.opaqueBatchPipelineSort = enabled;
+        props.setProperty(KEY_OPAQUE_BATCH_PIPELINE_SORT, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderTypeHashLookup() { return renderTypeHashLookup; }
+
+    public void setRenderTypeHashLookup(boolean enabled) {
+        this.renderTypeHashLookup = enabled;
+        props.setProperty(KEY_RENDER_TYPE_HASH_LOOKUP, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleCornerCache() { return particleCornerCache; }
+
+    public void setParticleCornerCache(boolean enabled) {
+        this.particleCornerCache = enabled;
+        props.setProperty(KEY_PARTICLE_CORNER_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleLightCache() { return particleLightCache; }
+
+    public void setParticleLightCache(boolean enabled) {
+        this.particleLightCache = enabled;
+        props.setProperty(KEY_PARTICLE_LIGHT_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleAirCollision() { return particleAirCollision; }
+
+    public void setParticleAirCollision(boolean enabled) {
+        this.particleAirCollision = enabled;
+        props.setProperty(KEY_PARTICLE_AIR_COLLISION, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleParallelExtract() { return particleParallelExtract; }
+
+    public void setParticleParallelExtract(boolean enabled) {
+        this.particleParallelExtract = enabled;
+        props.setProperty(KEY_PARTICLE_PARALLEL_EXTRACT, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isDeferredSky() { return deferredSky; }
+
+    public void setDeferredSky(boolean enabled) {
+        this.deferredSky = enabled;
+        props.setProperty(KEY_DEFERRED_SKY, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFancyCloudPrepass() { return fancyCloudPrepass; }
+
+    public void setFancyCloudPrepass(boolean enabled) {
+        this.fancyCloudPrepass = enabled;
+        props.setProperty(KEY_FANCY_CLOUD_PREPASS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isVisSetLong() { return visSetLong; }
+
+    public void setVisSetLong(boolean enabled) {
+        this.visSetLong = enabled;
+        props.setProperty(KEY_VIS_SET_LONG, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFrustumOctreeCache() { return frustumOctreeCache; }
+
+    public void setFrustumOctreeCache(boolean enabled) {
+        this.frustumOctreeCache = enabled;
+        props.setProperty(KEY_FRUSTUM_OCTREE_CACHE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isNearestPlaneQuadSort() { return nearestPlaneQuadSort; }
+
+    public void setNearestPlaneQuadSort(boolean enabled) {
+        this.nearestPlaneQuadSort = enabled;
+        props.setProperty(KEY_NEAREST_PLANE_QUAD_SORT, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isZeroVanillaBuilderPool() { return zeroVanillaBuilderPool; }
+
+    public void setZeroVanillaBuilderPool(boolean enabled) {
+        this.zeroVanillaBuilderPool = enabled;
+        props.setProperty(KEY_ZERO_VANILLA_BUILDER_POOL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isTextureTickDefer() { return textureTickDefer; }
+
+    public void setTextureTickDefer(boolean enabled) {
+        this.textureTickDefer = enabled;
+        props.setProperty(KEY_TEXTURE_TICK_DEFER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimatedSpriteOrder() { return animatedSpriteOrder; }
+
+    public void setAnimatedSpriteOrder(boolean enabled) {
+        this.animatedSpriteOrder = enabled;
+        props.setProperty(KEY_ANIMATED_SPRITE_ORDER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isClientLightBudget() { return clientLightBudget; }
+
+    public void setClientLightBudget(boolean enabled) {
+        this.clientLightBudget = enabled;
+        props.setProperty(KEY_CLIENT_LIGHT_BUDGET, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isOcclusionProfitGate() { return occlusionProfitGate; }
+
+    public void setOcclusionProfitGate(boolean enabled) {
+        this.occlusionProfitGate = enabled;
+        props.setProperty(KEY_OCCLUSION_PROFIT_GATE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isBackgroundVertexCopy() { return backgroundVertexCopy; }
+
+    public void setBackgroundVertexCopy(boolean enabled) {
+        this.backgroundVertexCopy = enabled;
+        props.setProperty(KEY_BACKGROUND_VERTEX_COPY, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRecyclePollingSkip() { return recyclePollingSkip; }
+
+    public void setRecyclePollingSkip(boolean enabled) {
+        this.recyclePollingSkip = enabled;
+        props.setProperty(KEY_RECYCLE_POLLING_SKIP, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isTerrainRgss() { return terrainRgss; }
+
+    public void setTerrainRgss(boolean enabled) {
+        this.terrainRgss = enabled;
+        props.setProperty(KEY_TERRAIN_RGSS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isTerrainFadeIn() { return terrainFadeIn; }
+
+    public void setTerrainFadeIn(boolean enabled) {
+        this.terrainFadeIn = enabled;
+        props.setProperty(KEY_TERRAIN_FADE_IN, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isModCompatXaero() { return modCompatXaero; }
+
+    public void setModCompatXaero(boolean enabled) {
+        this.modCompatXaero = enabled;
+        props.setProperty(KEY_MOD_COMPAT_XAERO, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isModCompatSkinLayers() { return modCompatSkinLayers; }
+
+    public void setModCompatSkinLayers(boolean enabled) {
+        this.modCompatSkinLayers = enabled;
+        props.setProperty(KEY_MOD_COMPAT_SKIN_LAYERS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isModCompatScalableLux() { return modCompatScalableLux; }
+
+    public void setModCompatScalableLux(boolean enabled) {
+        this.modCompatScalableLux = enabled;
+        props.setProperty(KEY_MOD_COMPAT_SCALABLE_LUX, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isModCompatLambDynLights() { return modCompatLambDynLights; }
+
+    public void setModCompatLambDynLights(boolean enabled) {
+        this.modCompatLambDynLights = enabled;
+        props.setProperty(KEY_MOD_COMPAT_LAMB_DYN_LIGHTS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isModCompatParticleCore() { return modCompatParticleCore; }
+
+    public void setModCompatParticleCore(boolean enabled) {
+        this.modCompatParticleCore = enabled;
+        props.setProperty(KEY_MOD_COMPAT_PARTICLE_CORE, String.valueOf(enabled));
+        save();
+    }
+
+    // Wave 0A: Clean Extra visual toggles
+    public boolean isAnimWaterStill() { return animWaterStill; }
+
+    public void setAnimWaterStill(boolean enabled) {
+        this.animWaterStill = enabled;
+        props.setProperty(KEY_ANIM_WATER_STILL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimWaterFlow() { return animWaterFlow; }
+
+    public void setAnimWaterFlow(boolean enabled) {
+        this.animWaterFlow = enabled;
+        props.setProperty(KEY_ANIM_WATER_FLOW, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimLavaStill() { return animLavaStill; }
+
+    public void setAnimLavaStill(boolean enabled) {
+        this.animLavaStill = enabled;
+        props.setProperty(KEY_ANIM_LAVA_STILL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimLavaFlow() { return animLavaFlow; }
+
+    public void setAnimLavaFlow(boolean enabled) {
+        this.animLavaFlow = enabled;
+        props.setProperty(KEY_ANIM_LAVA_FLOW, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimFire() { return animFire; }
+
+    public void setAnimFire(boolean enabled) {
+        this.animFire = enabled;
+        props.setProperty(KEY_ANIM_FIRE, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimPortal() { return animPortal; }
+
+    public void setAnimPortal(boolean enabled) {
+        this.animPortal = enabled;
+        props.setProperty(KEY_ANIM_PORTAL, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimSculk() { return animSculk; }
+
+    public void setAnimSculk(boolean enabled) {
+        this.animSculk = enabled;
+        props.setProperty(KEY_ANIM_SCULK, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isAnimBlocksMaster() { return animBlocksMaster; }
+
+    public void setAnimBlocksMaster(boolean enabled) {
+        this.animBlocksMaster = enabled;
+        props.setProperty(KEY_ANIM_BLOCKS_MASTER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticlesMaster() { return particlesMaster; }
+
+    public void setParticlesMaster(boolean enabled) {
+        this.particlesMaster = enabled;
+        props.setProperty(KEY_PARTICLES_MASTER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleBlockBreak() { return particleBlockBreak; }
+
+    public void setParticleBlockBreak(boolean enabled) {
+        this.particleBlockBreak = enabled;
+        props.setProperty(KEY_PARTICLE_BLOCK_BREAK, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleBlockBreaking() { return particleBlockBreaking; }
+
+    public void setParticleBlockBreaking(boolean enabled) {
+        this.particleBlockBreaking = enabled;
+        props.setProperty(KEY_PARTICLE_BLOCK_BREAKING, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isParticleRainSplash() { return particleRainSplash; }
+
+    public void setParticleRainSplash(boolean enabled) {
+        this.particleRainSplash = enabled;
+        props.setProperty(KEY_PARTICLE_RAIN_SPLASH, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogMaster() { return fogMaster; }
+
+    public void setFogMaster(boolean enabled) {
+        this.fogMaster = enabled;
+        props.setProperty(KEY_FOG_MASTER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogOverworld() { return fogOverworld; }
+
+    public void setFogOverworld(boolean enabled) {
+        this.fogOverworld = enabled;
+        props.setProperty(KEY_FOG_OVERWORLD, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogNether() { return fogNether; }
+
+    public void setFogNether(boolean enabled) {
+        this.fogNether = enabled;
+        props.setProperty(KEY_FOG_NETHER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogEnd() { return fogEnd; }
+
+    public void setFogEnd(boolean enabled) {
+        this.fogEnd = enabled;
+        props.setProperty(KEY_FOG_END, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogWater() { return fogWater; }
+
+    public void setFogWater(boolean enabled) {
+        this.fogWater = enabled;
+        props.setProperty(KEY_FOG_WATER, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogLava() { return fogLava; }
+
+    public void setFogLava(boolean enabled) {
+        this.fogLava = enabled;
+        props.setProperty(KEY_FOG_LAVA, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isFogPowderSnow() { return fogPowderSnow; }
+
+    public void setFogPowderSnow(boolean enabled) {
+        this.fogPowderSnow = enabled;
+        props.setProperty(KEY_FOG_POWDER_SNOW, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderItemFrame() { return renderItemFrame; }
+
+    public void setRenderItemFrame(boolean enabled) {
+        this.renderItemFrame = enabled;
+        props.setProperty(KEY_RENDER_ITEM_FRAME, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderArmorStand() { return renderArmorStand; }
+
+    public void setRenderArmorStand(boolean enabled) {
+        this.renderArmorStand = enabled;
+        props.setProperty(KEY_RENDER_ARMOR_STAND, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderPainting() { return renderPainting; }
+
+    public void setRenderPainting(boolean enabled) {
+        this.renderPainting = enabled;
+        props.setProperty(KEY_RENDER_PAINTING, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderPiston() { return renderPiston; }
+
+    public void setRenderPiston(boolean enabled) {
+        this.renderPiston = enabled;
+        props.setProperty(KEY_RENDER_PISTON, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderBeaconBeam() { return renderBeaconBeam; }
+
+    public void setRenderBeaconBeam(boolean enabled) {
+        this.renderBeaconBeam = enabled;
+        props.setProperty(KEY_RENDER_BEACON_BEAM, String.valueOf(enabled));
+        save();
+    }
+
+    public int getBeaconBeamMaxHeight() { return beaconBeamMaxHeight; }
+
+    public void setBeaconBeamMaxHeight(int height) {
+        this.beaconBeamMaxHeight = clamp(height, 32, 512);
+        props.setProperty(KEY_BEACON_BEAM_MAX_HEIGHT, String.valueOf(this.beaconBeamMaxHeight));
+        save();
+    }
+
+    public boolean isRenderPlayerNameTag() { return renderPlayerNameTag; }
+
+    public void setRenderPlayerNameTag(boolean enabled) {
+        this.renderPlayerNameTag = enabled;
+        props.setProperty(KEY_RENDER_PLAYER_NAME_TAG, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderArmorStandNameTag() { return renderArmorStandNameTag; }
+
+    public void setRenderArmorStandNameTag(boolean enabled) {
+        this.renderArmorStandNameTag = enabled;
+        props.setProperty(KEY_RENDER_ARMOR_STAND_NAME_TAG, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderItemFrameNameTag() { return renderItemFrameNameTag; }
+
+    public void setRenderItemFrameNameTag(boolean enabled) {
+        this.renderItemFrameNameTag = enabled;
+        props.setProperty(KEY_RENDER_ITEM_FRAME_NAME_TAG, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSkySun() { return skySun; }
+
+    public void setSkySun(boolean enabled) {
+        this.skySun = enabled;
+        props.setProperty(KEY_SKY_SUN, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSkyMoon() { return skyMoon; }
+
+    public void setSkyMoon(boolean enabled) {
+        this.skyMoon = enabled;
+        props.setProperty(KEY_SKY_MOON, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSkyStars() { return skyStars; }
+
+    public void setSkyStars(boolean enabled) {
+        this.skyStars = enabled;
+        props.setProperty(KEY_SKY_STARS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isSkyGradient() { return skyGradient; }
+
+    public void setSkyGradient(boolean enabled) {
+        this.skyGradient = enabled;
+        props.setProperty(KEY_SKY_GRADIENT, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isRenderRainSnow() { return renderRainSnow; }
+
+    public void setRenderRainSnow(boolean enabled) {
+        this.renderRainSnow = enabled;
+        props.setProperty(KEY_RENDER_RAIN_SNOW, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isBiomeColors() { return biomeColors; }
+
+    public void setBiomeColors(boolean enabled) {
+        this.biomeColors = enabled;
+        props.setProperty(KEY_BIOME_COLORS, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isInstantSneak() { return instantSneak; }
+
+    public void setInstantSneak(boolean enabled) {
+        this.instantSneak = enabled;
+        props.setProperty(KEY_INSTANT_SNEAK, String.valueOf(enabled));
+        save();
+    }
+
+    public boolean isPreventPostShaders() { return preventPostShaders; }
+
+    public void setPreventPostShaders(boolean enabled) {
+        this.preventPostShaders = enabled;
+        props.setProperty(KEY_PREVENT_POST_SHADERS, String.valueOf(enabled));
+        save();
+    }
+
     /** LOD 是否应当生效（开关打开即生效，实际可见性由视距差决定）。 */
     public boolean isLodActive() {
         return this.lodEnabled == 1;
@@ -493,6 +1366,96 @@ public class Dx12Config {
                 staticBeCache = loadBoolWithSysProp(KEY_STATIC_BE_CACHE, true);
                 fastParticleExtract = loadBoolWithSysProp(KEY_FAST_PARTICLE_EXTRACT, true);
                 guiItemStampThrottle = loadBoolWithSysProp(KEY_GUI_ITEM_STAMP_THROTTLE, true);
+                reflexMode = Math.max(0, Math.min(2,
+                    parseInt(props.getProperty(KEY_REFLEX_MODE, "0"), 0)));
+                reflexBackend = parseInt(props.getProperty(KEY_REFLEX_BACKEND, "0"), 0) == 1 ? 1 : 0;
+                reflexOffsetUs = Math.max(-2000, Math.min(2000,
+                    parseInt(props.getProperty(KEY_REFLEX_OFFSET_US, "0"), 0)));
+                // Wave 0A: Perf / Engine toggles
+                guiItemGlintSplit = loadBoolWithSysProp(KEY_GUI_ITEM_GLINT_SPLIT, true);
+                textEffectMerge = loadBoolWithSysProp(KEY_TEXT_EFFECT_MERGE, true);
+                debugChartMerge = loadBoolWithSysProp(KEY_DEBUG_CHART_MERGE, true);
+                fontAntiThrash = loadBoolWithSysProp(KEY_FONT_ANTI_THRASH, true);
+                entityRendererCache = loadBoolWithSysProp(KEY_ENTITY_RENDERER_CACHE, true);
+                beLightCache = loadBoolWithSysProp(KEY_BE_LIGHT_CACHE, true);
+                entityShadowCache = loadBoolWithSysProp(KEY_ENTITY_SHADOW_CACHE, true);
+                cullBoxMemo = loadBoolWithSysProp(KEY_CULL_BOX_MEMO, true);
+                entityStateReuse = loadBoolWithSysProp(KEY_ENTITY_STATE_REUSE, true);
+                submitPosePool = loadBoolWithSysProp(KEY_SUBMIT_POSE_POOL, true);
+                idleBeTicks = loadBoolWithSysProp(KEY_IDLE_BE_TICKS, true);
+                outlineScissor = loadBoolWithSysProp(KEY_OUTLINE_SCISSOR, true);
+                spriteMipRelease = loadBoolWithSysProp(KEY_SPRITE_MIP_RELEASE, true);
+                blockStateCacheBatch = loadBoolWithSysProp(KEY_BLOCK_STATE_CACHE_BATCH, true);
+                zipPackIndex = loadBoolWithSysProp(KEY_ZIP_PACK_INDEX, true);
+                vectorInterner = loadBoolWithSysProp(KEY_VECTOR_INTERNER, true);
+                enclosedFluidCull = loadBoolWithSysProp(KEY_ENCLOSED_FLUID_CULL, true);
+                paneCapCull = loadBoolWithSysProp(KEY_PANE_CAP_CULL, true);
+                fullCubeShapeCanon = loadBoolWithSysProp(KEY_FULL_CUBE_SHAPE_CANON, true);
+                cubeModelSharedVerts = loadBoolWithSysProp(KEY_CUBE_MODEL_SHARED_VERTS, true);
+                weatherFarPlaneCap = loadBoolWithSysProp(KEY_WEATHER_FAR_PLANE_CAP, true);
+                bufferGeometricGrowth = loadBoolWithSysProp(KEY_BUFFER_GEOMETRIC_GROWTH, true);
+                opaqueBatchPipelineSort = loadBoolWithSysProp(KEY_OPAQUE_BATCH_PIPELINE_SORT, true);
+                renderTypeHashLookup = loadBoolWithSysProp(KEY_RENDER_TYPE_HASH_LOOKUP, true);
+                particleCornerCache = loadBoolWithSysProp(KEY_PARTICLE_CORNER_CACHE, true);
+                particleLightCache = loadBoolWithSysProp(KEY_PARTICLE_LIGHT_CACHE, true);
+                particleAirCollision = loadBoolWithSysProp(KEY_PARTICLE_AIR_COLLISION, true);
+                particleParallelExtract = loadBoolWithSysProp(KEY_PARTICLE_PARALLEL_EXTRACT, true);
+                deferredSky = loadBoolWithSysProp(KEY_DEFERRED_SKY, true);
+                fancyCloudPrepass = loadBoolWithSysProp(KEY_FANCY_CLOUD_PREPASS, true);
+                visSetLong = loadBoolWithSysProp(KEY_VIS_SET_LONG, true);
+                frustumOctreeCache = loadBoolWithSysProp(KEY_FRUSTUM_OCTREE_CACHE, true);
+                nearestPlaneQuadSort = loadBoolWithSysProp(KEY_NEAREST_PLANE_QUAD_SORT, true);
+                zeroVanillaBuilderPool = loadBoolWithSysProp(KEY_ZERO_VANILLA_BUILDER_POOL, true);
+                textureTickDefer = loadBoolWithSysProp(KEY_TEXTURE_TICK_DEFER, true);
+                animatedSpriteOrder = loadBoolWithSysProp(KEY_ANIMATED_SPRITE_ORDER, true);
+                clientLightBudget = loadBoolWithSysProp(KEY_CLIENT_LIGHT_BUDGET, true);
+                occlusionProfitGate = loadBoolWithSysProp(KEY_OCCLUSION_PROFIT_GATE, false);
+                backgroundVertexCopy = loadBoolWithSysProp(KEY_BACKGROUND_VERTEX_COPY, true);
+                recyclePollingSkip = loadBoolWithSysProp(KEY_RECYCLE_POLLING_SKIP, true);
+                terrainRgss = loadBoolWithSysProp(KEY_TERRAIN_RGSS, false);
+                terrainFadeIn = loadBoolWithSysProp(KEY_TERRAIN_FADE_IN, true);
+                modCompatXaero = loadBoolWithSysProp(KEY_MOD_COMPAT_XAERO, true);
+                modCompatSkinLayers = loadBoolWithSysProp(KEY_MOD_COMPAT_SKIN_LAYERS, true);
+                modCompatScalableLux = loadBoolWithSysProp(KEY_MOD_COMPAT_SCALABLE_LUX, true);
+                modCompatLambDynLights = loadBoolWithSysProp(KEY_MOD_COMPAT_LAMB_DYN_LIGHTS, true);
+                modCompatParticleCore = loadBoolWithSysProp(KEY_MOD_COMPAT_PARTICLE_CORE, true);
+                // Wave 0A: Clean Extra visual toggles
+                animWaterStill = loadBoolWithSysProp(KEY_ANIM_WATER_STILL, true);
+                animWaterFlow = loadBoolWithSysProp(KEY_ANIM_WATER_FLOW, true);
+                animLavaStill = loadBoolWithSysProp(KEY_ANIM_LAVA_STILL, true);
+                animLavaFlow = loadBoolWithSysProp(KEY_ANIM_LAVA_FLOW, true);
+                animFire = loadBoolWithSysProp(KEY_ANIM_FIRE, true);
+                animPortal = loadBoolWithSysProp(KEY_ANIM_PORTAL, true);
+                animSculk = loadBoolWithSysProp(KEY_ANIM_SCULK, true);
+                animBlocksMaster = loadBoolWithSysProp(KEY_ANIM_BLOCKS_MASTER, true);
+                particlesMaster = loadBoolWithSysProp(KEY_PARTICLES_MASTER, true);
+                particleBlockBreak = loadBoolWithSysProp(KEY_PARTICLE_BLOCK_BREAK, true);
+                particleBlockBreaking = loadBoolWithSysProp(KEY_PARTICLE_BLOCK_BREAKING, true);
+                particleRainSplash = loadBoolWithSysProp(KEY_PARTICLE_RAIN_SPLASH, true);
+                fogMaster = loadBoolWithSysProp(KEY_FOG_MASTER, true);
+                fogOverworld = loadBoolWithSysProp(KEY_FOG_OVERWORLD, true);
+                fogNether = loadBoolWithSysProp(KEY_FOG_NETHER, true);
+                fogEnd = loadBoolWithSysProp(KEY_FOG_END, true);
+                fogWater = loadBoolWithSysProp(KEY_FOG_WATER, true);
+                fogLava = loadBoolWithSysProp(KEY_FOG_LAVA, true);
+                fogPowderSnow = loadBoolWithSysProp(KEY_FOG_POWDER_SNOW, true);
+                renderItemFrame = loadBoolWithSysProp(KEY_RENDER_ITEM_FRAME, true);
+                renderArmorStand = loadBoolWithSysProp(KEY_RENDER_ARMOR_STAND, true);
+                renderPainting = loadBoolWithSysProp(KEY_RENDER_PAINTING, true);
+                renderPiston = loadBoolWithSysProp(KEY_RENDER_PISTON, true);
+                renderBeaconBeam = loadBoolWithSysProp(KEY_RENDER_BEACON_BEAM, true);
+                beaconBeamMaxHeight = loadIntWithSysProp(KEY_BEACON_BEAM_MAX_HEIGHT, 256, 32, 512);
+                renderPlayerNameTag = loadBoolWithSysProp(KEY_RENDER_PLAYER_NAME_TAG, true);
+                renderArmorStandNameTag = loadBoolWithSysProp(KEY_RENDER_ARMOR_STAND_NAME_TAG, true);
+                renderItemFrameNameTag = loadBoolWithSysProp(KEY_RENDER_ITEM_FRAME_NAME_TAG, true);
+                skySun = loadBoolWithSysProp(KEY_SKY_SUN, true);
+                skyMoon = loadBoolWithSysProp(KEY_SKY_MOON, true);
+                skyStars = loadBoolWithSysProp(KEY_SKY_STARS, true);
+                skyGradient = loadBoolWithSysProp(KEY_SKY_GRADIENT, true);
+                renderRainSnow = loadBoolWithSysProp(KEY_RENDER_RAIN_SNOW, true);
+                biomeColors = loadBoolWithSysProp(KEY_BIOME_COLORS, true);
+                instantSneak = loadBoolWithSysProp(KEY_INSTANT_SNEAK, false);
+                preventPostShaders = loadBoolWithSysProp(KEY_PREVENT_POST_SHADERS, false);
                 com.xgdt.dx12.dx12.Dx12RenderProf.ENABLED =
                     com.xgdt.dx12.dx12.Dx12Native.PROF || prof == 1;
                 com.xgdt.dx12.dx12.Dx12FpsOverlay.enabled = showFps == 1;
@@ -532,6 +1495,94 @@ public class Dx12Config {
                 props.setProperty(KEY_STATIC_BE_CACHE, String.valueOf(staticBeCache));
                 props.setProperty(KEY_FAST_PARTICLE_EXTRACT, String.valueOf(fastParticleExtract));
                 props.setProperty(KEY_GUI_ITEM_STAMP_THROTTLE, String.valueOf(guiItemStampThrottle));
+                props.setProperty(KEY_REFLEX_MODE, String.valueOf(reflexMode));
+                props.setProperty(KEY_REFLEX_BACKEND, String.valueOf(reflexBackend));
+                props.setProperty(KEY_REFLEX_OFFSET_US, String.valueOf(reflexOffsetUs));
+                // Wave 0A: Perf / Engine toggles
+                props.setProperty(KEY_GUI_ITEM_GLINT_SPLIT, String.valueOf(guiItemGlintSplit));
+                props.setProperty(KEY_TEXT_EFFECT_MERGE, String.valueOf(textEffectMerge));
+                props.setProperty(KEY_DEBUG_CHART_MERGE, String.valueOf(debugChartMerge));
+                props.setProperty(KEY_FONT_ANTI_THRASH, String.valueOf(fontAntiThrash));
+                props.setProperty(KEY_ENTITY_RENDERER_CACHE, String.valueOf(entityRendererCache));
+                props.setProperty(KEY_BE_LIGHT_CACHE, String.valueOf(beLightCache));
+                props.setProperty(KEY_ENTITY_SHADOW_CACHE, String.valueOf(entityShadowCache));
+                props.setProperty(KEY_CULL_BOX_MEMO, String.valueOf(cullBoxMemo));
+                props.setProperty(KEY_ENTITY_STATE_REUSE, String.valueOf(entityStateReuse));
+                props.setProperty(KEY_SUBMIT_POSE_POOL, String.valueOf(submitPosePool));
+                props.setProperty(KEY_IDLE_BE_TICKS, String.valueOf(idleBeTicks));
+                props.setProperty(KEY_OUTLINE_SCISSOR, String.valueOf(outlineScissor));
+                props.setProperty(KEY_SPRITE_MIP_RELEASE, String.valueOf(spriteMipRelease));
+                props.setProperty(KEY_BLOCK_STATE_CACHE_BATCH, String.valueOf(blockStateCacheBatch));
+                props.setProperty(KEY_ZIP_PACK_INDEX, String.valueOf(zipPackIndex));
+                props.setProperty(KEY_VECTOR_INTERNER, String.valueOf(vectorInterner));
+                props.setProperty(KEY_ENCLOSED_FLUID_CULL, String.valueOf(enclosedFluidCull));
+                props.setProperty(KEY_PANE_CAP_CULL, String.valueOf(paneCapCull));
+                props.setProperty(KEY_FULL_CUBE_SHAPE_CANON, String.valueOf(fullCubeShapeCanon));
+                props.setProperty(KEY_CUBE_MODEL_SHARED_VERTS, String.valueOf(cubeModelSharedVerts));
+                props.setProperty(KEY_WEATHER_FAR_PLANE_CAP, String.valueOf(weatherFarPlaneCap));
+                props.setProperty(KEY_BUFFER_GEOMETRIC_GROWTH, String.valueOf(bufferGeometricGrowth));
+                props.setProperty(KEY_OPAQUE_BATCH_PIPELINE_SORT, String.valueOf(opaqueBatchPipelineSort));
+                props.setProperty(KEY_RENDER_TYPE_HASH_LOOKUP, String.valueOf(renderTypeHashLookup));
+                props.setProperty(KEY_PARTICLE_CORNER_CACHE, String.valueOf(particleCornerCache));
+                props.setProperty(KEY_PARTICLE_LIGHT_CACHE, String.valueOf(particleLightCache));
+                props.setProperty(KEY_PARTICLE_AIR_COLLISION, String.valueOf(particleAirCollision));
+                props.setProperty(KEY_PARTICLE_PARALLEL_EXTRACT, String.valueOf(particleParallelExtract));
+                props.setProperty(KEY_DEFERRED_SKY, String.valueOf(deferredSky));
+                props.setProperty(KEY_FANCY_CLOUD_PREPASS, String.valueOf(fancyCloudPrepass));
+                props.setProperty(KEY_VIS_SET_LONG, String.valueOf(visSetLong));
+                props.setProperty(KEY_FRUSTUM_OCTREE_CACHE, String.valueOf(frustumOctreeCache));
+                props.setProperty(KEY_NEAREST_PLANE_QUAD_SORT, String.valueOf(nearestPlaneQuadSort));
+                props.setProperty(KEY_ZERO_VANILLA_BUILDER_POOL, String.valueOf(zeroVanillaBuilderPool));
+                props.setProperty(KEY_TEXTURE_TICK_DEFER, String.valueOf(textureTickDefer));
+                props.setProperty(KEY_ANIMATED_SPRITE_ORDER, String.valueOf(animatedSpriteOrder));
+                props.setProperty(KEY_CLIENT_LIGHT_BUDGET, String.valueOf(clientLightBudget));
+                props.setProperty(KEY_OCCLUSION_PROFIT_GATE, String.valueOf(occlusionProfitGate));
+                props.setProperty(KEY_BACKGROUND_VERTEX_COPY, String.valueOf(backgroundVertexCopy));
+                props.setProperty(KEY_RECYCLE_POLLING_SKIP, String.valueOf(recyclePollingSkip));
+                props.setProperty(KEY_TERRAIN_RGSS, String.valueOf(terrainRgss));
+                props.setProperty(KEY_TERRAIN_FADE_IN, String.valueOf(terrainFadeIn));
+                props.setProperty(KEY_MOD_COMPAT_XAERO, String.valueOf(modCompatXaero));
+                props.setProperty(KEY_MOD_COMPAT_SKIN_LAYERS, String.valueOf(modCompatSkinLayers));
+                props.setProperty(KEY_MOD_COMPAT_SCALABLE_LUX, String.valueOf(modCompatScalableLux));
+                props.setProperty(KEY_MOD_COMPAT_LAMB_DYN_LIGHTS, String.valueOf(modCompatLambDynLights));
+                props.setProperty(KEY_MOD_COMPAT_PARTICLE_CORE, String.valueOf(modCompatParticleCore));
+                // Wave 0A: Clean Extra visual toggles
+                props.setProperty(KEY_ANIM_WATER_STILL, String.valueOf(animWaterStill));
+                props.setProperty(KEY_ANIM_WATER_FLOW, String.valueOf(animWaterFlow));
+                props.setProperty(KEY_ANIM_LAVA_STILL, String.valueOf(animLavaStill));
+                props.setProperty(KEY_ANIM_LAVA_FLOW, String.valueOf(animLavaFlow));
+                props.setProperty(KEY_ANIM_FIRE, String.valueOf(animFire));
+                props.setProperty(KEY_ANIM_PORTAL, String.valueOf(animPortal));
+                props.setProperty(KEY_ANIM_SCULK, String.valueOf(animSculk));
+                props.setProperty(KEY_ANIM_BLOCKS_MASTER, String.valueOf(animBlocksMaster));
+                props.setProperty(KEY_PARTICLES_MASTER, String.valueOf(particlesMaster));
+                props.setProperty(KEY_PARTICLE_BLOCK_BREAK, String.valueOf(particleBlockBreak));
+                props.setProperty(KEY_PARTICLE_BLOCK_BREAKING, String.valueOf(particleBlockBreaking));
+                props.setProperty(KEY_PARTICLE_RAIN_SPLASH, String.valueOf(particleRainSplash));
+                props.setProperty(KEY_FOG_MASTER, String.valueOf(fogMaster));
+                props.setProperty(KEY_FOG_OVERWORLD, String.valueOf(fogOverworld));
+                props.setProperty(KEY_FOG_NETHER, String.valueOf(fogNether));
+                props.setProperty(KEY_FOG_END, String.valueOf(fogEnd));
+                props.setProperty(KEY_FOG_WATER, String.valueOf(fogWater));
+                props.setProperty(KEY_FOG_LAVA, String.valueOf(fogLava));
+                props.setProperty(KEY_FOG_POWDER_SNOW, String.valueOf(fogPowderSnow));
+                props.setProperty(KEY_RENDER_ITEM_FRAME, String.valueOf(renderItemFrame));
+                props.setProperty(KEY_RENDER_ARMOR_STAND, String.valueOf(renderArmorStand));
+                props.setProperty(KEY_RENDER_PAINTING, String.valueOf(renderPainting));
+                props.setProperty(KEY_RENDER_PISTON, String.valueOf(renderPiston));
+                props.setProperty(KEY_RENDER_BEACON_BEAM, String.valueOf(renderBeaconBeam));
+                props.setProperty(KEY_BEACON_BEAM_MAX_HEIGHT, String.valueOf(beaconBeamMaxHeight));
+                props.setProperty(KEY_RENDER_PLAYER_NAME_TAG, String.valueOf(renderPlayerNameTag));
+                props.setProperty(KEY_RENDER_ARMOR_STAND_NAME_TAG, String.valueOf(renderArmorStandNameTag));
+                props.setProperty(KEY_RENDER_ITEM_FRAME_NAME_TAG, String.valueOf(renderItemFrameNameTag));
+                props.setProperty(KEY_SKY_SUN, String.valueOf(skySun));
+                props.setProperty(KEY_SKY_MOON, String.valueOf(skyMoon));
+                props.setProperty(KEY_SKY_STARS, String.valueOf(skyStars));
+                props.setProperty(KEY_SKY_GRADIENT, String.valueOf(skyGradient));
+                props.setProperty(KEY_RENDER_RAIN_SNOW, String.valueOf(renderRainSnow));
+                props.setProperty(KEY_BIOME_COLORS, String.valueOf(biomeColors));
+                props.setProperty(KEY_INSTANT_SNEAK, String.valueOf(instantSneak));
+                props.setProperty(KEY_PREVENT_POST_SHADERS, String.valueOf(preventPostShaders));
                 cullLeavesCrossSpecies = loadBoolSysPropOverride(KEY_CULL_LEAVES_CROSS_SPECIES, cullLeavesCrossSpecies);
                 cullMangroveRoots = loadBoolSysPropOverride(KEY_CULL_MANGROVE_ROOTS, cullMangroveRoots);
                 tuneVanillaThreadPriorities = loadBoolSysPropOverride(KEY_TUNE_VANILLA_THREAD_PRIORITIES, tuneVanillaThreadPriorities);
@@ -539,6 +1590,89 @@ public class Dx12Config {
                 staticBeCache = loadBoolSysPropOverride(KEY_STATIC_BE_CACHE, staticBeCache);
                 fastParticleExtract = loadBoolSysPropOverride(KEY_FAST_PARTICLE_EXTRACT, fastParticleExtract);
                 guiItemStampThrottle = loadBoolSysPropOverride(KEY_GUI_ITEM_STAMP_THROTTLE, guiItemStampThrottle);
+                guiItemGlintSplit = loadBoolSysPropOverride(KEY_GUI_ITEM_GLINT_SPLIT, guiItemGlintSplit);
+                textEffectMerge = loadBoolSysPropOverride(KEY_TEXT_EFFECT_MERGE, textEffectMerge);
+                debugChartMerge = loadBoolSysPropOverride(KEY_DEBUG_CHART_MERGE, debugChartMerge);
+                fontAntiThrash = loadBoolSysPropOverride(KEY_FONT_ANTI_THRASH, fontAntiThrash);
+                entityRendererCache = loadBoolSysPropOverride(KEY_ENTITY_RENDERER_CACHE, entityRendererCache);
+                beLightCache = loadBoolSysPropOverride(KEY_BE_LIGHT_CACHE, beLightCache);
+                entityShadowCache = loadBoolSysPropOverride(KEY_ENTITY_SHADOW_CACHE, entityShadowCache);
+                cullBoxMemo = loadBoolSysPropOverride(KEY_CULL_BOX_MEMO, cullBoxMemo);
+                entityStateReuse = loadBoolSysPropOverride(KEY_ENTITY_STATE_REUSE, entityStateReuse);
+                submitPosePool = loadBoolSysPropOverride(KEY_SUBMIT_POSE_POOL, submitPosePool);
+                idleBeTicks = loadBoolSysPropOverride(KEY_IDLE_BE_TICKS, idleBeTicks);
+                outlineScissor = loadBoolSysPropOverride(KEY_OUTLINE_SCISSOR, outlineScissor);
+                spriteMipRelease = loadBoolSysPropOverride(KEY_SPRITE_MIP_RELEASE, spriteMipRelease);
+                blockStateCacheBatch = loadBoolSysPropOverride(KEY_BLOCK_STATE_CACHE_BATCH, blockStateCacheBatch);
+                zipPackIndex = loadBoolSysPropOverride(KEY_ZIP_PACK_INDEX, zipPackIndex);
+                vectorInterner = loadBoolSysPropOverride(KEY_VECTOR_INTERNER, vectorInterner);
+                enclosedFluidCull = loadBoolSysPropOverride(KEY_ENCLOSED_FLUID_CULL, enclosedFluidCull);
+                paneCapCull = loadBoolSysPropOverride(KEY_PANE_CAP_CULL, paneCapCull);
+                fullCubeShapeCanon = loadBoolSysPropOverride(KEY_FULL_CUBE_SHAPE_CANON, fullCubeShapeCanon);
+                cubeModelSharedVerts = loadBoolSysPropOverride(KEY_CUBE_MODEL_SHARED_VERTS, cubeModelSharedVerts);
+                weatherFarPlaneCap = loadBoolSysPropOverride(KEY_WEATHER_FAR_PLANE_CAP, weatherFarPlaneCap);
+                bufferGeometricGrowth = loadBoolSysPropOverride(KEY_BUFFER_GEOMETRIC_GROWTH, bufferGeometricGrowth);
+                opaqueBatchPipelineSort = loadBoolSysPropOverride(KEY_OPAQUE_BATCH_PIPELINE_SORT, opaqueBatchPipelineSort);
+                renderTypeHashLookup = loadBoolSysPropOverride(KEY_RENDER_TYPE_HASH_LOOKUP, renderTypeHashLookup);
+                particleCornerCache = loadBoolSysPropOverride(KEY_PARTICLE_CORNER_CACHE, particleCornerCache);
+                particleLightCache = loadBoolSysPropOverride(KEY_PARTICLE_LIGHT_CACHE, particleLightCache);
+                particleAirCollision = loadBoolSysPropOverride(KEY_PARTICLE_AIR_COLLISION, particleAirCollision);
+                particleParallelExtract = loadBoolSysPropOverride(KEY_PARTICLE_PARALLEL_EXTRACT, particleParallelExtract);
+                deferredSky = loadBoolSysPropOverride(KEY_DEFERRED_SKY, deferredSky);
+                fancyCloudPrepass = loadBoolSysPropOverride(KEY_FANCY_CLOUD_PREPASS, fancyCloudPrepass);
+                visSetLong = loadBoolSysPropOverride(KEY_VIS_SET_LONG, visSetLong);
+                frustumOctreeCache = loadBoolSysPropOverride(KEY_FRUSTUM_OCTREE_CACHE, frustumOctreeCache);
+                nearestPlaneQuadSort = loadBoolSysPropOverride(KEY_NEAREST_PLANE_QUAD_SORT, nearestPlaneQuadSort);
+                zeroVanillaBuilderPool = loadBoolSysPropOverride(KEY_ZERO_VANILLA_BUILDER_POOL, zeroVanillaBuilderPool);
+                textureTickDefer = loadBoolSysPropOverride(KEY_TEXTURE_TICK_DEFER, textureTickDefer);
+                animatedSpriteOrder = loadBoolSysPropOverride(KEY_ANIMATED_SPRITE_ORDER, animatedSpriteOrder);
+                clientLightBudget = loadBoolSysPropOverride(KEY_CLIENT_LIGHT_BUDGET, clientLightBudget);
+                occlusionProfitGate = loadBoolSysPropOverride(KEY_OCCLUSION_PROFIT_GATE, occlusionProfitGate);
+                backgroundVertexCopy = loadBoolSysPropOverride(KEY_BACKGROUND_VERTEX_COPY, backgroundVertexCopy);
+                recyclePollingSkip = loadBoolSysPropOverride(KEY_RECYCLE_POLLING_SKIP, recyclePollingSkip);
+                terrainRgss = loadBoolSysPropOverride(KEY_TERRAIN_RGSS, terrainRgss);
+                terrainFadeIn = loadBoolSysPropOverride(KEY_TERRAIN_FADE_IN, terrainFadeIn);
+                modCompatXaero = loadBoolSysPropOverride(KEY_MOD_COMPAT_XAERO, modCompatXaero);
+                modCompatSkinLayers = loadBoolSysPropOverride(KEY_MOD_COMPAT_SKIN_LAYERS, modCompatSkinLayers);
+                modCompatScalableLux = loadBoolSysPropOverride(KEY_MOD_COMPAT_SCALABLE_LUX, modCompatScalableLux);
+                modCompatLambDynLights = loadBoolSysPropOverride(KEY_MOD_COMPAT_LAMB_DYN_LIGHTS, modCompatLambDynLights);
+                modCompatParticleCore = loadBoolSysPropOverride(KEY_MOD_COMPAT_PARTICLE_CORE, modCompatParticleCore);
+                animWaterStill = loadBoolSysPropOverride(KEY_ANIM_WATER_STILL, animWaterStill);
+                animWaterFlow = loadBoolSysPropOverride(KEY_ANIM_WATER_FLOW, animWaterFlow);
+                animLavaStill = loadBoolSysPropOverride(KEY_ANIM_LAVA_STILL, animLavaStill);
+                animLavaFlow = loadBoolSysPropOverride(KEY_ANIM_LAVA_FLOW, animLavaFlow);
+                animFire = loadBoolSysPropOverride(KEY_ANIM_FIRE, animFire);
+                animPortal = loadBoolSysPropOverride(KEY_ANIM_PORTAL, animPortal);
+                animSculk = loadBoolSysPropOverride(KEY_ANIM_SCULK, animSculk);
+                animBlocksMaster = loadBoolSysPropOverride(KEY_ANIM_BLOCKS_MASTER, animBlocksMaster);
+                particlesMaster = loadBoolSysPropOverride(KEY_PARTICLES_MASTER, particlesMaster);
+                particleBlockBreak = loadBoolSysPropOverride(KEY_PARTICLE_BLOCK_BREAK, particleBlockBreak);
+                particleBlockBreaking = loadBoolSysPropOverride(KEY_PARTICLE_BLOCK_BREAKING, particleBlockBreaking);
+                particleRainSplash = loadBoolSysPropOverride(KEY_PARTICLE_RAIN_SPLASH, particleRainSplash);
+                fogMaster = loadBoolSysPropOverride(KEY_FOG_MASTER, fogMaster);
+                fogOverworld = loadBoolSysPropOverride(KEY_FOG_OVERWORLD, fogOverworld);
+                fogNether = loadBoolSysPropOverride(KEY_FOG_NETHER, fogNether);
+                fogEnd = loadBoolSysPropOverride(KEY_FOG_END, fogEnd);
+                fogWater = loadBoolSysPropOverride(KEY_FOG_WATER, fogWater);
+                fogLava = loadBoolSysPropOverride(KEY_FOG_LAVA, fogLava);
+                fogPowderSnow = loadBoolSysPropOverride(KEY_FOG_POWDER_SNOW, fogPowderSnow);
+                renderItemFrame = loadBoolSysPropOverride(KEY_RENDER_ITEM_FRAME, renderItemFrame);
+                renderArmorStand = loadBoolSysPropOverride(KEY_RENDER_ARMOR_STAND, renderArmorStand);
+                renderPainting = loadBoolSysPropOverride(KEY_RENDER_PAINTING, renderPainting);
+                renderPiston = loadBoolSysPropOverride(KEY_RENDER_PISTON, renderPiston);
+                renderBeaconBeam = loadBoolSysPropOverride(KEY_RENDER_BEACON_BEAM, renderBeaconBeam);
+                beaconBeamMaxHeight = loadIntSysPropOverride(KEY_BEACON_BEAM_MAX_HEIGHT, beaconBeamMaxHeight, 32, 512);
+                renderPlayerNameTag = loadBoolSysPropOverride(KEY_RENDER_PLAYER_NAME_TAG, renderPlayerNameTag);
+                renderArmorStandNameTag = loadBoolSysPropOverride(KEY_RENDER_ARMOR_STAND_NAME_TAG, renderArmorStandNameTag);
+                renderItemFrameNameTag = loadBoolSysPropOverride(KEY_RENDER_ITEM_FRAME_NAME_TAG, renderItemFrameNameTag);
+                skySun = loadBoolSysPropOverride(KEY_SKY_SUN, skySun);
+                skyMoon = loadBoolSysPropOverride(KEY_SKY_MOON, skyMoon);
+                skyStars = loadBoolSysPropOverride(KEY_SKY_STARS, skyStars);
+                skyGradient = loadBoolSysPropOverride(KEY_SKY_GRADIENT, skyGradient);
+                renderRainSnow = loadBoolSysPropOverride(KEY_RENDER_RAIN_SNOW, renderRainSnow);
+                biomeColors = loadBoolSysPropOverride(KEY_BIOME_COLORS, biomeColors);
+                instantSneak = loadBoolSysPropOverride(KEY_INSTANT_SNEAK, instantSneak);
+                preventPostShaders = loadBoolSysPropOverride(KEY_PREVENT_POST_SHADERS, preventPostShaders);
                 com.xgdt.dx12.dx12.Dx12FpsOverlay.enabled = showFps == 1;
                 save(); // save defaults
             }
@@ -560,6 +1694,23 @@ public class Dx12Config {
 
     private static int parseInt(String val, int def) {
         try { return Integer.parseInt(val); } catch (NumberFormatException e) { return def; }
+    }
+
+    private int loadIntWithSysProp(String key, int def, int min, int max) {
+        int val = clamp(parseInt(props.getProperty(key), def), min, max);
+        return loadIntSysPropOverride(key, val, min, max);
+    }
+
+    private static int loadIntSysPropOverride(String key, int fallback, int min, int max) {
+        String raw = System.getProperty("dx12." + key);
+        if (raw == null || raw.isBlank()) {
+            return fallback;
+        }
+        return clamp(parseInt(raw.trim(), fallback), min, max);
+    }
+
+    private static int clamp(int val, int min, int max) {
+        return Math.max(min, Math.min(max, val));
     }
 
     private boolean loadBoolWithSysProp(String key, boolean def) {

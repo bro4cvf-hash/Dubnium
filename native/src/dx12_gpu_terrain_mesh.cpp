@@ -3,6 +3,7 @@
 
 #include "dx12_gpu_terrain_mesh.h"
 
+#include "dx12_pso_cache.h"
 #include "gpu_terrain_mesh_dxil.h"
 
 #include <wrl/client.h>
@@ -126,16 +127,28 @@ bool createRootSignature(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
+    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
+    samplers[0].RegisterSpace = 0;
     samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
+    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
+    samplers[1].RegisterSpace = 0;
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
@@ -217,7 +230,14 @@ bool createPipelines(ID3D12Device2* dev2) {
                     streamDesc.SizeInBytes = sizeof(stream);
                     streamDesc.pPipelineStateSubobjectStream = &stream;
 
-                    HRESULT hr = dev2->CreatePipelineState(&streamDesc,
+                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_rs_v1";
+                    const uint32_t variantTag = static_cast<uint32_t>(
+                        (pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
+                    const psocache::Key128 psoKey = psocache::computePipelineStreamKey(
+                        streamDesc, kMeshRsId, std::char_traits<char>::length(kMeshRsId), variantTag);
+
+                    HRESULT hr = psocache::getOrCreatePipelineStream(
+                        dev2, psoKey, streamDesc,
                         IID_PPV_ARGS(&gState.pso[pass][hasDepth][revZ][flipY]));
                     if (FAILED(hr)) {
                         setErrHr("CreatePipelineState (mesh stream) failed", hr);

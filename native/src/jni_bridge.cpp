@@ -4,6 +4,7 @@
 #include <jni.h>
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 #include "dx12_device.h"
@@ -42,9 +43,10 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateDevice(
     }
     // P15: 读取 DX12_LOG_VERBOSE 环境变量控制日志级别
     const char* verbose = std::getenv("DX12_LOG_VERBOSE");
-    dx12mc::setLogLevel(verbose && *verbose ? 3 : 1);
+    const bool isVerbose = verbose && std::strcmp(verbose, "1") == 0;
+    dx12mc::setLogLevel(isVerbose ? 3 : 1);
     dx12mc::dbgLog("dx12: log level=%d (0=ERR 1=WARN 2=INFO 3=DEBUG), DX12_LOG_VERBOSE=%s",
-        verbose && *verbose ? 3 : 1, verbose ? verbose : "off");
+        isVerbose ? 3 : 1, verbose ? verbose : "off");
     auto& ctx = dx12mc::deviceContextForJni();
     int level = (int)ctx.featureLevel;
     char levelName[64];

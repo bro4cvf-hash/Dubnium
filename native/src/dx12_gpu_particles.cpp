@@ -4,6 +4,7 @@
 
 #include "dx12_device.h"
 #include "dx12_gpu_terrain.h"
+#include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
 
 #include <d3dcompiler.h>
@@ -27,7 +28,7 @@ namespace {
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxBatchesPerFrame = 16;
 static constexpr UINT kDescStride = 4;  // t0=instances, t1=atlas, t2=lightmap, slot3=spare
 static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 192
@@ -341,6 +342,10 @@ struct State {
     bool cullReady = false;
     ID3D12Resource* cachedHiZTex[kFrameSlots][kMaxBatchesPerFrame] = {};
     uint32_t cachedHiZMipCount[kFrameSlots][kMaxBatchesPerFrame] = {};
+    // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
+    uint64_t cachedAtlasCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    PendingRanges pendingIndirectRanges[kFrameSlots];
     ComPtr<ID3D12RootSignature> cullRootSig;
     ComPtr<ID3D12PipelineState> cullPso;
     ComPtr<ID3D12CommandSignature> cullCmdSig;
@@ -494,7 +499,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
     samplers[0].RegisterSpace = 0;
@@ -505,7 +514,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].RegisterSpace = 0;
@@ -601,7 +614,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                 }
 
-                static const char kPartRsId[] = "gpu_particles_v1";
+                static const char kPartRsId[] = "gpu_particles_v2";
                 const uint32_t partVariant = static_cast<uint32_t>((t << 2) | (hd << 1) | rz);
                 const psocache::Key128 partKey = psocache::computeGraphicsPsoKey(
                     gpsd, kPartRsId, sizeof(kPartRsId) - 1, partVariant);
@@ -817,9 +830,12 @@ void shutdownLocked() {
         gState.instanceCursor[s] = 0;
         gState.frameCbvCursor[s] = 0;
         gState.activeFrameCbvSlot[s] = 0;
+        gState.pendingIndirectRanges[s].clear();
         for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
             gState.cachedHiZTex[s][b] = nullptr;
             gState.cachedHiZMipCount[s][b] = 0;
+            gState.cachedAtlasCpu[s][b] = 0;
+            gState.cachedLightmapCpu[s][b] = 0;
         }
     }
 
@@ -996,6 +1012,7 @@ void beginFrame() {
     gState.frameCbvCursor[s] = 0;
     gState.activeFrameCbvSlot[s] = 0;
     gState.hasFrameUniforms = false;
+    gState.pendingIndirectRanges[s].clear();
     gState.lastCullDispatchCount.store(0, std::memory_order_relaxed);
 }
 
@@ -1127,22 +1144,34 @@ bool renderBatch(CommandContext* ctx,
             : gState.instanceBuf[slot].Get();
         dev->CreateShaderResourceView(drawInstRes, &instSrv, descCpu(base + kDescInstances));
 
-        // t1: atlas Texture2D
-        if (atlasTex && atlasTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescAtlas), atlasTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescAtlas));
+        // t1: atlas Texture2D (cached per slot/batch to skip redundant CopyDescriptorsSimple)
+        const uint64_t atlasKey = (atlasTex && atlasTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(atlasTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedAtlasCpu[slot][batchIdx] != atlasKey) {
+            if (atlasKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescAtlas), atlasTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescAtlas));
+            }
+            gState.cachedAtlasCpu[slot][batchIdx] = atlasKey;
         }
 
-        // t2: lightmap Texture2D
-        if (lightmapTex && lightmapTex->cpuHandle.ptr != 0) {
-            dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
-                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-        } else {
-            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-                descCpu(base + kDescLightmap));
+        // t2: lightmap Texture2D (cached per slot/batch to skip redundant CopyDescriptorsSimple)
+        const uint64_t lightmapKey = (lightmapTex && lightmapTex->cpuHandle.ptr != 0)
+            ? static_cast<uint64_t>(lightmapTex->cpuHandle.ptr)
+            : 1ull;
+        if (gState.cachedLightmapCpu[slot][batchIdx] != lightmapKey) {
+            if (lightmapKey != 1ull) {
+                dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            } else {
+                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                    descCpu(base + kDescLightmap));
+            }
+            gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;
         }
 
         if (doGpuCull) {
@@ -1184,6 +1213,12 @@ bool renderBatch(CommandContext* ctx,
             cullConsts[6] = 0u;
             cullConsts[7] = 0u;
 
+            // Track indirect-args copy range per slot (cleared after post-dispatch transition).
+            gState.pendingIndirectRanges[slot].add(
+                reinterpret_cast<uintptr_t>(indirectArgsBuf),
+                argsByteOffset,
+                argsByteOffset + sizeof(D3D12_DRAW_ARGUMENTS));
+
             // After this batch records, buffers end in NON_PIXEL_SHADER_RESOURCE / INDIRECT_ARGUMENT.
             gState.culledBufState[slot] = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
             gState.indirectArgsState[slot] = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
@@ -1201,9 +1236,20 @@ bool renderBatch(CommandContext* ctx,
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording
-    invalidateCommandStateCaches(ctx);
+    // Lock-free command recording: targeted invalidation (shared drawHeap, IA VB/IB, and OM targets stay intact).
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
 
     if (doGpuCull) {
         // Prepare indirect args ({6, 0, 0, 0}) and compacted instance buffer UAV.

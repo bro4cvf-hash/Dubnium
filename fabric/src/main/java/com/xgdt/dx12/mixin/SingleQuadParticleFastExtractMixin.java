@@ -38,6 +38,14 @@ public abstract class SingleQuadParticleFastExtractMixin extends Particle {
     private static final ThreadLocal<Quaternionf> DX12_SCRATCH_QUAT =
         ThreadLocal.withInitial(Quaternionf::new);
 
+    @Unique
+    private static final ThreadLocal<float[]> DX12_CORNER_CACHE =
+        ThreadLocal.withInitial(() -> new float[12]);
+
+    @Unique
+    private static final ThreadLocal<int[]> DX12_QUAT_BITS_CACHE =
+        ThreadLocal.withInitial(() -> new int[5]);
+
     @Shadow
     protected float rCol;
 
@@ -114,6 +122,10 @@ public abstract class SingleQuadParticleFastExtractMixin extends Particle {
             q.rotateZ(Mth.lerp(partialTick, this.oRoll, this.roll));
         }
 
+        if (Dx12Config.getInstance().isParticleCornerCache()) {
+            dx12$updateCornerCache(q.x, q.y, q.z, q.w, DX12_QUAT_BITS_CACHE.get(), DX12_CORNER_CACHE.get());
+        }
+
         boolean captured = GpuParticleManager.getInstance().captureFast(
             this.getLayer(),
             px, py, pz,
@@ -126,5 +138,73 @@ public abstract class SingleQuadParticleFastExtractMixin extends Particle {
         if (captured) {
             ci.cancel();
         }
+    }
+
+    /**
+     * Polydium-style 4-corner quaternion cache: compares raw IEEE-754 float bits of
+     * {@code (qx, qy, qz, qw)} against the last cached quaternion and reuses the pre-rotated
+     * unit quad corners {@code (±1, ±1, 0)} on a bit-exact hit (zero allocation).
+     *
+     * @return {@code true} on cache hit, {@code false} when corners were recomputed.
+     */
+    @Unique
+    private static boolean dx12$updateCornerCache(
+            float qx, float qy, float qz, float qw,
+            int[] quatBits, float[] corners) {
+        int bx = Float.floatToRawIntBits(qx);
+        int by = Float.floatToRawIntBits(qy);
+        int bz = Float.floatToRawIntBits(qz);
+        int bw = Float.floatToRawIntBits(qw);
+        if (quatBits[4] != 0
+                && quatBits[0] == bx
+                && quatBits[1] == by
+                && quatBits[2] == bz
+                && quatBits[3] == bw) {
+            return true;
+        }
+        float qx2 = qx + qx;
+        float qy2 = qy + qy;
+        float qz2 = qz + qz;
+        float qxx = qx * qx2;
+        float qyy = qy * qy2;
+        float qzz = qz * qz2;
+        float qxy = qx * qy2;
+        float qxz = qx * qz2;
+        float qyz = qy * qz2;
+        float qwx = qw * qx2;
+        float qwy = qw * qy2;
+        float qwz = qw * qz2;
+
+        float rx = 1.0f - (qyy + qzz);
+        float ry = qxy + qwz;
+        float rz = qxz - qwy;
+
+        float ux = qxy - qwz;
+        float uy = 1.0f - (qxx + qzz);
+        float uz = qyz + qwx;
+
+        // (-1, -1, 0)
+        corners[0] = -rx - ux;
+        corners[1] = -ry - uy;
+        corners[2] = -rz - uz;
+        // (-1, +1, 0)
+        corners[3] = -rx + ux;
+        corners[4] = -ry + uy;
+        corners[5] = -rz + uz;
+        // (+1, +1, 0)
+        corners[6] = rx + ux;
+        corners[7] = ry + uy;
+        corners[8] = rz + uz;
+        // (+1, -1, 0)
+        corners[9] = rx - ux;
+        corners[10] = ry - uy;
+        corners[11] = rz - uz;
+
+        quatBits[0] = bx;
+        quatBits[1] = by;
+        quatBits[2] = bz;
+        quatBits[3] = bw;
+        quatBits[4] = 1;
+        return false;
     }
 }

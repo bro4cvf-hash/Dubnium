@@ -665,20 +665,27 @@ public final class GpuEntityManager {
     }
 
     private final Object pendingSkinClosesLock = new Object();
+    private final java.util.concurrent.atomic.AtomicBoolean hasPendingSkinCloses =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     private it.unimi.dsi.fastutil.longs.LongArrayList pendingSkinCloses =
             new it.unimi.dsi.fastutil.longs.LongArrayList(16);
     private it.unimi.dsi.fastutil.longs.LongArrayList drainSkinCloses =
             new it.unimi.dsi.fastutil.longs.LongArrayList(16);
 
     private void drainPendingSkinCloses() {
+        if (!this.hasPendingSkinCloses.get()) {
+            return;
+        }
         it.unimi.dsi.fastutil.longs.LongArrayList swap;
         synchronized (this.pendingSkinClosesLock) {
             if (this.pendingSkinCloses.isEmpty()) {
+                this.hasPendingSkinCloses.set(false);
                 return;
             }
             swap = this.pendingSkinCloses;
             this.pendingSkinCloses = this.drainSkinCloses;
             this.drainSkinCloses = swap;
+            this.hasPendingSkinCloses.set(false);
         }
         try {
             for (int i = 0, n = swap.size(); i < n; i++) {
@@ -693,6 +700,7 @@ public final class GpuEntityManager {
         if (viewHandle != 0L && INSTANCE.initialized) {
             synchronized (INSTANCE.pendingSkinClosesLock) {
                 INSTANCE.pendingSkinCloses.add(viewHandle);
+                INSTANCE.hasPendingSkinCloses.set(true);
             }
         }
     }

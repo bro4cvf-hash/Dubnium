@@ -1,6 +1,10 @@
 package com.xgdt.dx12.gui;
 
+import java.util.List;
+import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Mth;
 
 /**
@@ -292,6 +296,120 @@ final class Dx12GlassUi {
         int g = (int) (((from >> 8) & 0xFF) + (((to >> 8) & 0xFF) - ((from >> 8) & 0xFF)) * f);
         int b = (int) ((from & 0xFF) + ((to & 0xFF) - (from & 0xFF)) * f);
         return (a << 24) | (r << 16) | (g << 8) | b;
+    }
+
+    // ------------------------------------------------------------------
+    // 性能影响评级 & 玻璃拟态 Tooltip
+    // ------------------------------------------------------------------
+
+    /** Sodium-Extra 风格的性能影响评级徽章：绿 / 黄 / 橙 / 红。 */
+    enum ImpactLevel {
+        LOW("低", "Low", 0xFF5CE67A, 0xFF1E7E34),
+        MEDIUM("中", "Medium", 0xFFFFDF5C, 0xFF9C7200),
+        HIGH("高", "High", 0xFFFF9A3D, 0xFFC75B12),
+        VERY_HIGH("极高", "Very High", 0xFFFF6666, 0xFFB71C1C);
+
+        private final String chineseLabel;
+        private final String englishLabel;
+        private final int darkColor;
+        private final int lightColor;
+
+        ImpactLevel(String chineseLabel, String englishLabel, int darkColor, int lightColor) {
+            this.chineseLabel = chineseLabel;
+            this.englishLabel = englishLabel;
+            this.darkColor = darkColor;
+            this.lightColor = lightColor;
+        }
+
+        String label(boolean chinese) {
+            return chinese ? this.chineseLabel : this.englishLabel;
+        }
+
+        int color(boolean isDark) {
+            return isDark ? this.darkColor : this.lightColor;
+        }
+    }
+
+    /**
+     * 绘制带柔和投影与可选性能影响徽章的玻璃拟态悬浮提示框，自动避开屏幕边缘。
+     */
+    static void drawTooltip(GuiGraphicsExtractor graphics, Font font, Component text,
+                            ImpactLevel impact, boolean chinese,
+                            int mouseX, int mouseY, int screenW, int screenH) {
+        int maxTextW = Math.min(260, Math.max(120, screenW - 24));
+        List<FormattedCharSequence> lines = font.split(text, maxTextW);
+        if (lines.isEmpty() && impact == null) {
+            return;
+        }
+        int padX = 10;
+        int padY = 8;
+        int lineGap = 2;
+        int lineStep = font.lineHeight + lineGap;
+
+        int boxTextW = 0;
+        for (FormattedCharSequence line : lines) {
+            boxTextW = Math.max(boxTextW, font.width(line));
+        }
+
+        String impactPrefix = null;
+        String impactBadge = null;
+        int badgeW = 0;
+        int impactRowH = 0;
+        if (impact != null) {
+            impactPrefix = chinese ? "性能影响：" : "Impact: ";
+            impactBadge = impact.label(chinese);
+            badgeW = font.width(impactBadge) + 10;
+            int impactW = font.width(impactPrefix) + badgeW;
+            boxTextW = Math.max(boxTextW, impactW);
+            impactRowH = (lines.isEmpty() ? 0 : 6) + Math.max(font.lineHeight, 12);
+        }
+
+        int boxW = boxTextW + padX * 2;
+        int textBlockH = lines.isEmpty() ? 0 : lines.size() * lineStep - lineGap;
+        int boxH = textBlockH + impactRowH + padY * 2;
+
+        int x = mouseX + 12;
+        int y = mouseY + 12;
+        if (x + boxW + 6 > screenW) {
+            x = mouseX - boxW - 10;
+        }
+        if (y + boxH + 6 > screenH) {
+            y = mouseY - boxH - 10;
+        }
+        x = Mth.clamp(x, 6, Math.max(6, screenW - boxW - 6));
+        y = Mth.clamp(y, 6, Math.max(6, screenH - boxH - 6));
+
+        int bg = dark ? 0xE810151C : 0xF2F7F9FC;
+        int border = dark ? 0x33FFFFFF : 0x24000000;
+        int radius = 10;
+
+        // 投影 + 外框微光 + 玻璃底色
+        roundedRect(graphics, x - 1, y + 3, boxW + 2, boxH, radius + 2, shadow());
+        roundedRect(graphics, x - 1, y - 1, boxW + 2, boxH + 2, radius + 1, border);
+        roundedRect(graphics, x, y, boxW, boxH, radius, bg);
+
+        int drawY = y + padY;
+        int bodyColor = text();
+        for (FormattedCharSequence line : lines) {
+            graphics.text(font, line, x + padX, drawY, bodyColor);
+            drawY += lineStep;
+        }
+
+        if (impact != null) {
+            if (!lines.isEmpty()) {
+                drawY += 4;
+            }
+            int badgeColor = impact.color(dark);
+            int prefixX = x + padX;
+            int prefixY = drawY + (12 - font.lineHeight) / 2 + 1;
+            graphics.text(font, impactPrefix, prefixX, prefixY, textDim());
+
+            int pillX = prefixX + font.width(impactPrefix);
+            int pillY = drawY;
+            int pillH = 12;
+            roundedRect(graphics, pillX, pillY, badgeW, pillH, 6, alphaMul(badgeColor, dark ? 0.22f : 0.16f));
+            graphics.text(font, impactBadge, pillX + 5, pillY + (pillH - font.lineHeight) / 2 + 1, badgeColor);
+        }
     }
 
     static float easeOutCubic(float t) {

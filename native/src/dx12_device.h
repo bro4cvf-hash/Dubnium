@@ -23,6 +23,7 @@
 
 #include "dx12_heap_pool.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <memory>
@@ -281,28 +282,28 @@ struct RtvDsvKeyHash {
     }
 };
 
+static constexpr UINT kCommandRingSize = 4;
+
 struct CommandContext {
-    ComPtr<ID3D12CommandAllocator> allocators[3];   // 三帧飞行，等待 value-2 后复用
-    // P55：command list 也改为 3 路 ring（此前只有单条 list，导致主线程必须等上一帧
-    // GPU 执行完才能 Reset 同一条 list → CPU 录制与 GPU 执行被完全串行化，
-    // 实测 GPU 仅 33%、CPU 仅 29% 却只跑到 ~680 FPS）。现在 list 与 allocator 一一
-    // 对应同一槽位，主线程录制帧 N 时用的是与帧 N-3 相同的槽位，只需等该槽位的 fence。
-    ComPtr<ID3D12GraphicsCommandList> commandLists[3];
+    ComPtr<ID3D12CommandAllocator> allocators[kCommandRingSize];   // 四帧飞行（匹配 kDrawHeapSections / kSurfaceBufferCount）
+    // P55：command list 与 allocator 一一对应同一槽位，改为 kCommandRingSize 路 ring
+    // 主线程录制帧 N 时用的是与帧 N-kCommandRingSize 相同的槽位，只需等该槽位的 fence。
+    ComPtr<ID3D12GraphicsCommandList> commandLists[kCommandRingSize];
     ComPtr<ID3D12Fence> fence;
     UINT64 fenceValue = 0;              // 最近一次 Signal 的值（从 1 开始递增）
     HANDLE fenceEvent = nullptr;        // SetEventOnCompletion 用
     int listOpen = 0;                   // command list 是否已 begin
     int inRenderPass = 0;               // 渲染 pass 是否打开
 
-    // P55：本帧使用的 ring 槽位（begin 时按 fenceValue%3 固定，submit 时据此记录 fence）。
+    // P55：本帧使用的 ring 槽位（begin 时按 fenceValue % kCommandRingSize 固定，submit 时据此记录 fence）。
     UINT currentListSlot = 0;
     // P55：各槽位最后一次提交的 per-list fence 值。begin 时等本槽位的值，
     // 保证该槽位的 list/allocator 不再被 GPU 引用后再 Reset。
-    UINT64 slotFence[3] = {0, 0, 0};
+    UINT64 slotFence[kCommandRingSize] = {};
     // Single-signal optimization: queueFence value corresponding to slotFence[i],
     // so beginCommandList / destroyCommandEncoder can wait on gCtx.queueFence
     // directly without issuing a second queue->Signal(ctx->fence, ...).
-    UINT64 slotQueueFence[3] = {0, 0, 0};
+    UINT64 slotQueueFence[kCommandRingSize] = {};
     // P55：指向 commandLists[currentListSlot] 的裸指针，供全部录制调用点直接使用
     // （保持原有 `ctx->commandList->Foo()` 写法不变）。由 beginCommandListWithWait 指向当前槽位。
     ID3D12GraphicsCommandList* commandList = nullptr;
@@ -358,8 +359,8 @@ struct CommandContext {
 
     // Wave 3A: persistent mapped ExecuteIndirect argument ring (UPLOAD heap, GENERIC_READ).
     static constexpr UINT kIndirectRingCapacity = 16384; // draws per slot (320 KB each)
-    ComPtr<ID3D12Resource> indirectRing[3];
-    D3D12_DRAW_INDEXED_ARGUMENTS* indirectRingPtr[3] = {nullptr, nullptr, nullptr};
+    ComPtr<ID3D12Resource> indirectRing[kCommandRingSize];
+    D3D12_DRAW_INDEXED_ARGUMENTS* indirectRingPtr[kCommandRingSize] = {};
     UINT indirectRingCursor = 0;
 
     // Wave 4A: persistent mapped ExecuteIndirect+CBV argument ring (UPLOAD heap, GENERIC_READ).
@@ -370,16 +371,16 @@ struct CommandContext {
     };
     static_assert(sizeof(IndirectCbvDrawArgs) == 32, "IndirectCbvDrawArgs must be 32 bytes");
     static constexpr UINT kIndirectCbvRingCapacity = 8192; // 256 KB per slot
-    ComPtr<ID3D12Resource> indirectCbvRing[3];
-    IndirectCbvDrawArgs* indirectCbvRingPtr[3] = {nullptr, nullptr, nullptr};
+    ComPtr<ID3D12Resource> indirectCbvRing[kCommandRingSize];
+    IndirectCbvDrawArgs* indirectCbvRingPtr[kCommandRingSize] = {};
     UINT indirectCbvRingCursor = 0;
 
     // Per-slot 256B-aligned upload scratch arena for non-aligned copyBufferToTexture.
-    ComPtr<ID3D12Resource> scratchUploadSlab[3];
-    UINT8* scratchUploadPtr[3] = {nullptr, nullptr, nullptr};
-    UINT64 scratchUploadSize[3] = {0, 0, 0};
-    UINT64 scratchUploadCursor[3] = {0, 0, 0};
-    std::vector<ComPtr<ID3D12Resource>> scratchUploadRetired[3];
+    ComPtr<ID3D12Resource> scratchUploadSlab[kCommandRingSize];
+    UINT8* scratchUploadPtr[kCommandRingSize] = {};
+    UINT64 scratchUploadSize[kCommandRingSize] = {};
+    UINT64 scratchUploadCursor[kCommandRingSize] = {};
+    std::vector<ComPtr<ID3D12Resource>> scratchUploadRetired[kCommandRingSize];
 
     // P6：当前绑定的管线，用于 setVertexBuffer 查找修正 stride
     Dx12Pipeline* currentPipeline = nullptr;
@@ -399,6 +400,8 @@ struct CommandContext {
     bool scissorCacheValid = false;
     D3D12_VIEWPORT viewportCache = {};
     bool viewportCacheValid = false;
+    D3D12_PRIMITIVE_TOPOLOGY topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    bool topologyCacheValid = false;
     // Cached OMSetRenderTargets binding (reset via invalidateCommandStateCaches).
     D3D12_CPU_DESCRIPTOR_HANDLE omRtvCache[8] = {};
     UINT omRtvCountCache = 0;
@@ -436,6 +439,8 @@ inline void invalidateCommandStateCaches(CommandContext* ctx) {
     ctx->ibCacheValid = false;
     ctx->scissorCacheValid = false;
     ctx->viewportCacheValid = false;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
     ctx->omTargetsCacheValid = false;
     ctx->omRtvCountCache = 0;
     ctx->omHasDsvCache = false;
@@ -921,7 +926,10 @@ struct Dx12Surface {
     UINT height = 1;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
     int presentMode = 2;               // 默认 FIFO
-    int currentImageIndex = -1;        // 最近 acquire 的 back buffer
+    int currentImageIndex = -1;        // 最近 acquire 的 back buffer（主线程拥有）
+    // asyncSendCommandsReady 在通知渲染线程前快照 currentImageIndex 到此处并清为 -1，
+    // 使 DX12_MAX_PRESENT_INFLIGHT=1 下主线程与渲染线程不再竞争 currentImageIndex。
+    std::atomic<int> pendingPresentIndex{-1};
     // P6 诊断：最近一次 blit 写入的 back buffer 下标。present 后 currentImageIndex
     // 被重置为 -1（防 ResizeBuffers 误判），而 readback 需要读"本帧已 blit 的
     // buffer"才能看到真实画面——用 GetCurrentBackBufferIndex() 兜底会读到下一帧
@@ -946,14 +954,15 @@ struct Dx12Surface {
     ComPtr<IDCompositionVisual> dcompVisual;
     std::vector<ComPtr<ID3D12Resource>> backBuffers;
     std::vector<D3D12_CPU_DESCRIPTOR_HANDLE> rtvHandles;  // 由 rtvHeap 分配
-    // P18：per-backbuffer fence 值。submitCommandList 记录本帧写入的 fence 值，
+    // P18：per-backbuffer fence 值。submitCommandList / renderThread 记录本帧写入的 fence 值，
     // acquireSurface 据此判断重用的 back buffer 是否仍被 GPU 使用。
-    std::vector<UINT64> surfaceFences;
+    // 定长原子数组避免多线程懒 resize 产生数据竞争。
+    std::array<std::atomic<UINT64>, kSurfaceBufferCount> surfaceFences{};
     // P33 fix：per-surface present fence。渲染线程每次 presentSurface() 后递增并
     // signal 此 fence，确保 Display Controller 完成 flip 后再销毁 surface。
     // IMMEDIATE 模式 + FLIP_DISCARD 下 deviceWaitIdle 不等待 display controller，
     // 此 fence 填补该空档，避免 backbuffer 被 DWM/显示器读取时释放导致 CORRUPTION。
-    std::vector<UINT64> surfacePresentFences;
+    std::array<std::atomic<UINT64>, kSurfaceBufferCount> surfacePresentFences{};
 };
 
 // P18：当前 active surface（单例，渲染线程访问）。submit 时写入 per-backbuffer fence。
@@ -993,7 +1002,9 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
     std::string& err);
 // Present(interval, flags)：FIFO=Present(1,0)；IMMEDIATE=Present(0,0)；
 // FIFO_RELAXED=Present(1,ALLOW_TEARING)。
-void presentSurface(Dx12Surface* s);
+// overrideImageIndex >= 0 时由异步渲染线程传入 snapshotted 的 back buffer 下标，
+// presentSurfaceInternal 不修改 s->currentImageIndex（由主线程独占）。
+void presentSurface(Dx12Surface* s, int overrideImageIndex = -1);
 // 帧生成专用：插值帧立刻上屏（syncInterval=0，允许 tearing 时带 ALLOW_TEARING），
 // 避免每个真实帧占用两个垂直同步周期导致帧率减半。
 void presentSurfaceInterpolated(Dx12Surface* s);
@@ -1035,17 +1046,17 @@ std::string runResourceSelfTest();
 std::string enumerateAdaptersJson();
 
 // ---------------------------------------------------------------------------
-// Shared drawHeap partitions for GPU-native engines (Wave 2 unification).
-// Total = 7,984 descriptors appended after kBlitSrvHeapBase + 8 (622,600),
-// yielding kDrawHeapSize = 630,584 (<< 1,000,000 D3D12 Tier-1 limit).
+// Shared drawHeap partitions for GPU-native engines (Wave 2 unification, 4-frame ring).
+// Total = 8,864 descriptors appended after kBlitSrvHeapBase + 8 (622,600),
+// yielding kDrawHeapSize = 631,464 (<< 1,000,000 D3D12 Tier-1 limit).
 // ---------------------------------------------------------------------------
-constexpr UINT kGpuTerrainDescCount   = 480;   // 3 * 160
-constexpr UINT kGpuEntitiesDescCount  = 4480;  // 4096 bindless skins + 384 frame
-constexpr UINT kGpuItemsDescCount     = 768;
-constexpr UINT kGpuParticlesDescCount = 192;   // 3 * 16 * 4
-constexpr UINT kGpuWeatherDescCount   = 192;   // 3 * 16 * 4
-constexpr UINT kGpuUiTextDescCount    = 752;   // 192 glyphs + 48 ui + 512 bindless UI
-constexpr UINT kGpuAnimTexDescCount   = 1120;  // 1024 bindless frames + 96 dyn
+constexpr UINT kGpuTerrainDescCount   = 640;   // 4 * 160
+constexpr UINT kGpuEntitiesDescCount  = 4608;  // 4096 bindless skins + 512 frame
+constexpr UINT kGpuItemsDescCount     = 1024;  // 4 * 32 * 8
+constexpr UINT kGpuParticlesDescCount = 256;   // 4 * 16 * 4
+constexpr UINT kGpuWeatherDescCount   = 256;   // 4 * 16 * 4
+constexpr UINT kGpuUiTextDescCount    = 832;   // 312 glyphs + 4 ui + 512 bindless UI (=828)
+constexpr UINT kGpuAnimTexDescCount   = 1152;  // 1024 bindless frames + 128 dyn
 constexpr UINT kGpuHeapTotalDescs     =
     kGpuTerrainDescCount + kGpuEntitiesDescCount + kGpuItemsDescCount +
     kGpuParticlesDescCount + kGpuWeatherDescCount + kGpuUiTextDescCount +
@@ -1063,5 +1074,7 @@ D3D12_CPU_DESCRIPTOR_HANDLE drawHeapCpuAt(UINT absSlot);
 D3D12_GPU_DESCRIPTOR_HANDLE drawHeapGpuAt(UINT absSlot);
 // Binds gCtx.drawHeap only if not already bound on ctx->commandList.
 bool ensureDrawHeapBound(CommandContext* ctx);
+
+std::string deviceStatusTextForLog();
 
 }  // namespace dx12mc

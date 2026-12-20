@@ -17,6 +17,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
@@ -119,11 +121,43 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private OptionInstance<Boolean> cullMangroveRootsOption;
     private OptionInstance<Boolean> tuneVanillaThreadPrioritiesOption;
     private OptionInstance<Boolean> staticBeCacheOption;
+    private OptionInstance<Integer> reflexModeOption;
+    private OptionInstance<Integer> reflexBackendOption;
+    private OptionInstance<Integer> reflexOffsetOption;
+
+    // Wave 7C: 依赖关系需要引用实例的父/子开关（其余项直接通过 helper 注册）。
+    private OptionInstance<Boolean> animBlocksMasterOption;
+    private OptionInstance<Boolean> animWaterStillOption;
+    private OptionInstance<Boolean> animWaterFlowOption;
+    private OptionInstance<Boolean> animLavaStillOption;
+    private OptionInstance<Boolean> animLavaFlowOption;
+    private OptionInstance<Boolean> animFireOption;
+    private OptionInstance<Boolean> animPortalOption;
+    private OptionInstance<Boolean> animSculkOption;
+
+    private OptionInstance<Boolean> particlesMasterOption;
+    private OptionInstance<Boolean> particleBlockBreakOption;
+    private OptionInstance<Boolean> particleBlockBreakingOption;
+    private OptionInstance<Boolean> particleRainSplashOption;
+
+    private OptionInstance<Boolean> fogMasterOption;
+    private OptionInstance<Boolean> fogOverworldOption;
+    private OptionInstance<Boolean> fogNetherOption;
+    private OptionInstance<Boolean> fogEndOption;
+    private OptionInstance<Boolean> fogWaterOption;
+    private OptionInstance<Boolean> fogLavaOption;
+    private OptionInstance<Boolean> fogPowderSnowOption;
+
+    private OptionInstance<Boolean> renderBeaconBeamOption;
+    private OptionInstance<Integer> beaconBeamMaxHeightOption;
 
     /** 原生侧 NGX 状态一行文案；null = 尚未读取。 */
     private String ngxStatus;
     /** 原生侧 XeSS 状态一行文案；null = 尚未读取。 */
     private String xessStatus;
+    /** 原生侧 Reflex 状态一行文案；显示页按 4Hz 刷新。 */
+    private String reflexStatus = "";
+    private long lastReflexStatusNs;
 
     private int scroll;
     private int maxScroll;
@@ -189,6 +223,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         this.draggingRow = null;
         this.ngxStatus = null;
         this.xessStatus = null;
+        this.lastReflexStatusNs = 0L;
         this.buildFullscreenResolutionOption();
         this.buildUpscalingOptions();
         this.buildRows();
@@ -398,6 +433,125 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         this.staticBeCacheOption = OptionInstance.createBoolean(
             "options.gl4dx12.static_be_cache", cfg.isStaticBeCache(),
             cfg::setStaticBeCache);
+        this.reflexModeOption = new OptionInstance<>(
+            "options.gl4dx12.reflex_mode", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal(this.reflexModeLabel(value))),
+            new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), cfg.getReflexMode(),
+            value -> {
+                cfg.setReflexMode(value);
+                Dx12Backend.pushReflexConfig();
+                this.lastReflexStatusNs = 0L;
+            });
+        this.reflexBackendOption = new OptionInstance<>(
+            "options.gl4dx12.reflex_backend", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal(this.reflexBackendLabel(value))),
+            new OptionInstance.Enum<>(List.of(0, 1), Codec.INT), cfg.getReflexBackend(),
+            value -> {
+                cfg.setReflexBackend(value);
+                Dx12Backend.pushReflexConfig();
+                this.lastReflexStatusNs = 0L;
+            });
+        this.reflexOffsetOption = new OptionInstance<>(
+            "options.gl4dx12.reflex_offset_us", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal((value > 0 ? "+" : "") + value + " us")),
+            new OptionInstance.IntRange(-2000, 2000), cfg.getReflexOffsetUs(),
+            value -> {
+                cfg.setReflexOffsetUs(value);
+                Dx12Backend.pushReflexConfig();
+                this.lastReflexStatusNs = 0L;
+            });
+
+        // ---- Wave 7C: Animations / Particles / Fog / Beacon dependencies ----
+        this.animBlocksMasterOption = boolOpt("options.gl4dx12.anim_blocks_master",
+            cfg::isAnimBlocksMaster, cfg::setAnimBlocksMaster);
+        this.animWaterStillOption = boolOpt("options.gl4dx12.anim_water_still",
+            cfg::isAnimWaterStill, cfg::setAnimWaterStill);
+        this.animWaterFlowOption = boolOpt("options.gl4dx12.anim_water_flow",
+            cfg::isAnimWaterFlow, cfg::setAnimWaterFlow);
+        this.animLavaStillOption = boolOpt("options.gl4dx12.anim_lava_still",
+            cfg::isAnimLavaStill, cfg::setAnimLavaStill);
+        this.animLavaFlowOption = boolOpt("options.gl4dx12.anim_lava_flow",
+            cfg::isAnimLavaFlow, cfg::setAnimLavaFlow);
+        this.animFireOption = boolOpt("options.gl4dx12.anim_fire",
+            cfg::isAnimFire, cfg::setAnimFire);
+        this.animPortalOption = boolOpt("options.gl4dx12.anim_portal",
+            cfg::isAnimPortal, cfg::setAnimPortal);
+        this.animSculkOption = boolOpt("options.gl4dx12.anim_sculk",
+            cfg::isAnimSculk, cfg::setAnimSculk);
+
+        this.particlesMasterOption = boolOpt("options.gl4dx12.particles_master",
+            cfg::isParticlesMaster, cfg::setParticlesMaster);
+        this.particleBlockBreakOption = boolOpt("options.gl4dx12.particle_block_break",
+            cfg::isParticleBlockBreak, cfg::setParticleBlockBreak);
+        this.particleBlockBreakingOption = boolOpt("options.gl4dx12.particle_block_breaking",
+            cfg::isParticleBlockBreaking, cfg::setParticleBlockBreaking);
+        this.particleRainSplashOption = boolOpt("options.gl4dx12.particle_rain_splash",
+            cfg::isParticleRainSplash, cfg::setParticleRainSplash);
+
+        this.fogMasterOption = boolOpt("options.gl4dx12.fog_master",
+            cfg::isFogMaster, cfg::setFogMaster);
+        this.fogOverworldOption = boolOpt("options.gl4dx12.fog_overworld",
+            cfg::isFogOverworld, cfg::setFogOverworld);
+        this.fogNetherOption = boolOpt("options.gl4dx12.fog_nether",
+            cfg::isFogNether, cfg::setFogNether);
+        this.fogEndOption = boolOpt("options.gl4dx12.fog_end",
+            cfg::isFogEnd, cfg::setFogEnd);
+        this.fogWaterOption = boolOpt("options.gl4dx12.fog_water",
+            cfg::isFogWater, cfg::setFogWater);
+        this.fogLavaOption = boolOpt("options.gl4dx12.fog_lava",
+            cfg::isFogLava, cfg::setFogLava);
+        this.fogPowderSnowOption = boolOpt("options.gl4dx12.fog_powder_snow",
+            cfg::isFogPowderSnow, cfg::setFogPowderSnow);
+
+        this.renderBeaconBeamOption = boolOpt("options.gl4dx12.render_beacon_beam",
+            cfg::isRenderBeaconBeam, cfg::setRenderBeaconBeam);
+        this.beaconBeamMaxHeightOption = new OptionInstance<>(
+            "options.gl4dx12.beacon_beam_max_height", OptionInstance.noTooltip(),
+            (caption, value) -> Options.genericValueLabel(caption,
+                Component.literal(this.isChinese() ? value + " 格" : value + " blocks")),
+            new OptionInstance.IntRange(32, 512), cfg.getBeaconBeamMaxHeight(),
+            cfg::setBeaconBeamMaxHeight);
+    }
+
+    private static OptionInstance<Boolean> boolOpt(String key,
+                                                   Supplier<Boolean> getter,
+                                                   Consumer<Boolean> setter) {
+        return OptionInstance.createBoolean(key, getter.get(), setter::accept);
+    }
+
+    private String reflexModeLabel(int mode) {
+        boolean chinese = this.isChinese();
+        return switch (mode) {
+            case 1 -> chinese ? "开启" : "On";
+            case 2 -> chinese ? "开启 + 增强" : "On + Boost";
+            default -> chinese ? "关闭" : "Off";
+        };
+    }
+
+    private String reflexBackendLabel(int backend) {
+        boolean chinese = this.isChinese();
+        if (backend == 1) {
+            return chinese ? "强制软件调度" : "Software";
+        }
+        return chinese ? "自动 (优先原生)" : "Auto (Native)";
+    }
+
+    private String reflexStatusLine() {
+        long now = System.nanoTime();
+        if (this.lastReflexStatusNs == 0L || now - this.lastReflexStatusNs >= 250_000_000L) {
+            this.lastReflexStatusNs = now;
+            String text = Dx12Backend.getReflexStatus();
+            this.reflexStatus = text == null ? "" : text;
+        }
+        return this.reflexStatus;
+    }
+
+    private boolean showsReflexStatusLine() {
+        return this.search.isEmpty() && this.category == Category.DISPLAY
+            && !this.reflexStatusLine().isEmpty();
     }
 
     private String lodEnabledLabel(int value) {
@@ -565,9 +719,138 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         for (OptionInstance<?> option : this.upscalingOptions()) {
             this.allRows.add(new Row(option, Category.UPSCALING));
         }
+        this.addOptimizationRows();
+        this.addAnimationRows();
+        this.addParticleRows();
+        this.addDetailRows();
         for (OptionInstance<?> option : this.preferenceOptions()) {
             this.allRows.add(new Row(option, Category.PREFERENCES));
         }
+    }
+
+    private void addRow(Category cat, OptionInstance<?> option, String key,
+                        Dx12GlassUi.ImpactLevel impact) {
+        this.allRows.add(new Row(option, cat, key + ".tooltip", impact));
+    }
+
+    private void addOptBool(String key, Supplier<Boolean> getter, Consumer<Boolean> setter,
+                            Dx12GlassUi.ImpactLevel impact) {
+        this.addRow(Category.OPTIMIZATIONS, boolOpt(key, getter, setter), key, impact);
+    }
+
+    private void addDetailBool(String key, Supplier<Boolean> getter, Consumer<Boolean> setter,
+                               Dx12GlassUi.ImpactLevel impact) {
+        this.addRow(Category.DETAILS, boolOpt(key, getter, setter), key, impact);
+    }
+
+    private void addOptimizationRows() {
+        Dx12Config cfg = Dx12Config.getInstance();
+        Dx12GlassUi.ImpactLevel low = Dx12GlassUi.ImpactLevel.LOW;
+        Dx12GlassUi.ImpactLevel med = Dx12GlassUi.ImpactLevel.MEDIUM;
+        Dx12GlassUi.ImpactLevel high = Dx12GlassUi.ImpactLevel.HIGH;
+
+        this.addOptBool("options.gl4dx12.terrain_rgss", cfg::isTerrainRgss, cfg::setTerrainRgss, low);
+        this.addOptBool("options.gl4dx12.terrain_fade_in", cfg::isTerrainFadeIn, cfg::setTerrainFadeIn, low);
+        this.addOptBool("options.gl4dx12.deferred_sky", cfg::isDeferredSky, cfg::setDeferredSky, med);
+        this.addOptBool("options.gl4dx12.nearest_plane_quad_sort", cfg::isNearestPlaneQuadSort, cfg::setNearestPlaneQuadSort, med);
+        this.addOptBool("options.gl4dx12.fancy_cloud_prepass", cfg::isFancyCloudPrepass, cfg::setFancyCloudPrepass, med);
+        this.addOptBool("options.gl4dx12.gui_item_glint_split", cfg::isGuiItemGlintSplit, cfg::setGuiItemGlintSplit, low);
+        this.addOptBool("options.gl4dx12.text_effect_merge", cfg::isTextEffectMerge, cfg::setTextEffectMerge, low);
+        this.addOptBool("options.gl4dx12.debug_chart_merge", cfg::isDebugChartMerge, cfg::setDebugChartMerge, low);
+        this.addOptBool("options.gl4dx12.font_anti_thrash", cfg::isFontAntiThrash, cfg::setFontAntiThrash, med);
+        this.addOptBool("options.gl4dx12.entity_renderer_cache", cfg::isEntityRendererCache, cfg::setEntityRendererCache, med);
+        this.addOptBool("options.gl4dx12.be_light_cache", cfg::isBeLightCache, cfg::setBeLightCache, med);
+        this.addOptBool("options.gl4dx12.entity_shadow_cache", cfg::isEntityShadowCache, cfg::setEntityShadowCache, med);
+        this.addOptBool("options.gl4dx12.cull_box_memo", cfg::isCullBoxMemo, cfg::setCullBoxMemo, med);
+        this.addOptBool("options.gl4dx12.entity_state_reuse", cfg::isEntityStateReuse, cfg::setEntityStateReuse, med);
+        this.addOptBool("options.gl4dx12.submit_pose_pool", cfg::isSubmitPosePool, cfg::setSubmitPosePool, low);
+        this.addOptBool("options.gl4dx12.idle_be_ticks", cfg::isIdleBeTicks, cfg::setIdleBeTicks, med);
+        this.addOptBool("options.gl4dx12.outline_scissor", cfg::isOutlineScissor, cfg::setOutlineScissor, low);
+        this.addOptBool("options.gl4dx12.sprite_mip_release", cfg::isSpriteMipRelease, cfg::setSpriteMipRelease, low);
+        this.addOptBool("options.gl4dx12.block_state_cache_batch", cfg::isBlockStateCacheBatch, cfg::setBlockStateCacheBatch, med);
+        this.addOptBool("options.gl4dx12.zip_pack_index", cfg::isZipPackIndex, cfg::setZipPackIndex, low);
+        this.addOptBool("options.gl4dx12.vector_interner", cfg::isVectorInterner, cfg::setVectorInterner, low);
+        this.addOptBool("options.gl4dx12.enclosed_fluid_cull", cfg::isEnclosedFluidCull, cfg::setEnclosedFluidCull, med);
+        this.addOptBool("options.gl4dx12.pane_cap_cull", cfg::isPaneCapCull, cfg::setPaneCapCull, low);
+        this.addOptBool("options.gl4dx12.full_cube_shape_canon", cfg::isFullCubeShapeCanon, cfg::setFullCubeShapeCanon, low);
+        this.addOptBool("options.gl4dx12.cube_model_shared_verts", cfg::isCubeModelSharedVerts, cfg::setCubeModelSharedVerts, low);
+        this.addOptBool("options.gl4dx12.weather_far_plane_cap", cfg::isWeatherFarPlaneCap, cfg::setWeatherFarPlaneCap, low);
+        this.addOptBool("options.gl4dx12.buffer_geometric_growth", cfg::isBufferGeometricGrowth, cfg::setBufferGeometricGrowth, low);
+        this.addOptBool("options.gl4dx12.opaque_batch_pipeline_sort", cfg::isOpaqueBatchPipelineSort, cfg::setOpaqueBatchPipelineSort, high);
+        this.addOptBool("options.gl4dx12.render_type_hash_lookup", cfg::isRenderTypeHashLookup, cfg::setRenderTypeHashLookup, low);
+        this.addOptBool("options.gl4dx12.particle_corner_cache", cfg::isParticleCornerCache, cfg::setParticleCornerCache, med);
+        this.addOptBool("options.gl4dx12.particle_light_cache", cfg::isParticleLightCache, cfg::setParticleLightCache, med);
+        this.addOptBool("options.gl4dx12.particle_air_collision", cfg::isParticleAirCollision, cfg::setParticleAirCollision, med);
+        this.addOptBool("options.gl4dx12.particle_parallel_extract", cfg::isParticleParallelExtract, cfg::setParticleParallelExtract, high);
+        this.addOptBool("options.gl4dx12.zero_vanilla_builder_pool", cfg::isZeroVanillaBuilderPool, cfg::setZeroVanillaBuilderPool, med);
+        this.addOptBool("options.gl4dx12.texture_tick_defer", cfg::isTextureTickDefer, cfg::setTextureTickDefer, med);
+        this.addOptBool("options.gl4dx12.animated_sprite_order", cfg::isAnimatedSpriteOrder, cfg::setAnimatedSpriteOrder, low);
+        this.addOptBool("options.gl4dx12.client_light_budget", cfg::isClientLightBudget, cfg::setClientLightBudget, med);
+        this.addOptBool("options.gl4dx12.occlusion_profit_gate", cfg::isOcclusionProfitGate, cfg::setOcclusionProfitGate, high);
+        this.addOptBool("options.gl4dx12.background_vertex_copy", cfg::isBackgroundVertexCopy, cfg::setBackgroundVertexCopy, med);
+        this.addOptBool("options.gl4dx12.recycle_polling_skip", cfg::isRecyclePollingSkip, cfg::setRecyclePollingSkip, low);
+        this.addOptBool("options.gl4dx12.mod_compat_xaero", cfg::isModCompatXaero, cfg::setModCompatXaero, low);
+        this.addOptBool("options.gl4dx12.mod_compat_skin_layers", cfg::isModCompatSkinLayers, cfg::setModCompatSkinLayers, low);
+        this.addOptBool("options.gl4dx12.mod_compat_scalable_lux", cfg::isModCompatScalableLux, cfg::setModCompatScalableLux, low);
+        this.addOptBool("options.gl4dx12.mod_compat_lamb_dyn_lights", cfg::isModCompatLambDynLights, cfg::setModCompatLambDynLights, low);
+        this.addOptBool("options.gl4dx12.mod_compat_particle_core", cfg::isModCompatParticleCore, cfg::setModCompatParticleCore, low);
+    }
+
+    private void addAnimationRows() {
+        Dx12GlassUi.ImpactLevel low = Dx12GlassUi.ImpactLevel.LOW;
+        Dx12GlassUi.ImpactLevel med = Dx12GlassUi.ImpactLevel.MEDIUM;
+
+        this.addRow(Category.ANIMATIONS, this.animBlocksMasterOption, "options.gl4dx12.anim_blocks_master", med);
+        this.addRow(Category.ANIMATIONS, this.animWaterStillOption, "options.gl4dx12.anim_water_still", med);
+        this.addRow(Category.ANIMATIONS, this.animWaterFlowOption, "options.gl4dx12.anim_water_flow", med);
+        this.addRow(Category.ANIMATIONS, this.animLavaStillOption, "options.gl4dx12.anim_lava_still", low);
+        this.addRow(Category.ANIMATIONS, this.animLavaFlowOption, "options.gl4dx12.anim_lava_flow", low);
+        this.addRow(Category.ANIMATIONS, this.animFireOption, "options.gl4dx12.anim_fire", low);
+        this.addRow(Category.ANIMATIONS, this.animPortalOption, "options.gl4dx12.anim_portal", low);
+        this.addRow(Category.ANIMATIONS, this.animSculkOption, "options.gl4dx12.anim_sculk", low);
+    }
+
+    private void addParticleRows() {
+        Dx12GlassUi.ImpactLevel low = Dx12GlassUi.ImpactLevel.LOW;
+        Dx12GlassUi.ImpactLevel med = Dx12GlassUi.ImpactLevel.MEDIUM;
+        Dx12GlassUi.ImpactLevel high = Dx12GlassUi.ImpactLevel.HIGH;
+
+        this.addRow(Category.PARTICLES, this.particlesMasterOption, "options.gl4dx12.particles_master", high);
+        this.addRow(Category.PARTICLES, this.particleBlockBreakOption, "options.gl4dx12.particle_block_break", med);
+        this.addRow(Category.PARTICLES, this.particleBlockBreakingOption, "options.gl4dx12.particle_block_breaking", low);
+        this.addRow(Category.PARTICLES, this.particleRainSplashOption, "options.gl4dx12.particle_rain_splash", med);
+    }
+
+    private void addDetailRows() {
+        Dx12Config cfg = Dx12Config.getInstance();
+        Dx12GlassUi.ImpactLevel low = Dx12GlassUi.ImpactLevel.LOW;
+        Dx12GlassUi.ImpactLevel med = Dx12GlassUi.ImpactLevel.MEDIUM;
+
+        this.addRow(Category.DETAILS, this.fogMasterOption, "options.gl4dx12.fog_master", med);
+        this.addRow(Category.DETAILS, this.fogOverworldOption, "options.gl4dx12.fog_overworld", low);
+        this.addRow(Category.DETAILS, this.fogNetherOption, "options.gl4dx12.fog_nether", low);
+        this.addRow(Category.DETAILS, this.fogEndOption, "options.gl4dx12.fog_end", low);
+        this.addRow(Category.DETAILS, this.fogWaterOption, "options.gl4dx12.fog_water", low);
+        this.addRow(Category.DETAILS, this.fogLavaOption, "options.gl4dx12.fog_lava", low);
+        this.addRow(Category.DETAILS, this.fogPowderSnowOption, "options.gl4dx12.fog_powder_snow", low);
+
+        this.addDetailBool("options.gl4dx12.render_item_frame", cfg::isRenderItemFrame, cfg::setRenderItemFrame, med);
+        this.addDetailBool("options.gl4dx12.render_armor_stand", cfg::isRenderArmorStand, cfg::setRenderArmorStand, med);
+        this.addDetailBool("options.gl4dx12.render_painting", cfg::isRenderPainting, cfg::setRenderPainting, low);
+        this.addDetailBool("options.gl4dx12.render_piston", cfg::isRenderPiston, cfg::setRenderPiston, med);
+        this.addRow(Category.DETAILS, this.renderBeaconBeamOption, "options.gl4dx12.render_beacon_beam", low);
+        this.addRow(Category.DETAILS, this.beaconBeamMaxHeightOption, "options.gl4dx12.beacon_beam_max_height", low);
+        this.addDetailBool("options.gl4dx12.render_player_name_tag", cfg::isRenderPlayerNameTag, cfg::setRenderPlayerNameTag, low);
+        this.addDetailBool("options.gl4dx12.render_armor_stand_name_tag", cfg::isRenderArmorStandNameTag, cfg::setRenderArmorStandNameTag, low);
+        this.addDetailBool("options.gl4dx12.render_item_frame_name_tag", cfg::isRenderItemFrameNameTag, cfg::setRenderItemFrameNameTag, low);
+        this.addDetailBool("options.gl4dx12.sky_sun", cfg::isSkySun, cfg::setSkySun, low);
+        this.addDetailBool("options.gl4dx12.sky_moon", cfg::isSkyMoon, cfg::setSkyMoon, low);
+        this.addDetailBool("options.gl4dx12.sky_stars", cfg::isSkyStars, cfg::setSkyStars, low);
+        this.addDetailBool("options.gl4dx12.sky_gradient", cfg::isSkyGradient, cfg::setSkyGradient, low);
+        this.addDetailBool("options.gl4dx12.render_rain_snow", cfg::isRenderRainSnow, cfg::setRenderRainSnow, med);
+        this.addDetailBool("options.gl4dx12.biome_colors", cfg::isBiomeColors, cfg::setBiomeColors, low);
+        this.addDetailBool("options.gl4dx12.instant_sneak", cfg::isInstantSneak, cfg::setInstantSneak, low);
+        this.addDetailBool("options.gl4dx12.prevent_post_shaders", cfg::isPreventPostShaders, cfg::setPreventPostShaders, med);
     }
 
     private List<OptionInstance<?>> upscalingOptions() {
@@ -582,6 +865,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private List<OptionInstance<?>> displayOptions() {
         Options o = this.options;
         return List.of(this.fullscreenResolution, o.framerateLimit(), o.enableVsync(),
+            this.reflexModeOption, this.reflexBackendOption, this.reflexOffsetOption,
             o.inactivityFpsLimit(), this.showFpsOption, o.guiScale(), o.fullscreen(),
             o.exclusiveFullscreen(), o.gamma(), o.preferredGraphicsBackend());
     }
@@ -647,6 +931,17 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         this.drawNav(graphics, mouseX, mouseY);
         this.drawContent(graphics, mouseX, mouseY);
         this.drawFooter(graphics, mouseX, mouseY);
+
+        // 悬浮提示与性能影响徽章：渲染在所有面板之上，拖拽滑块时隐藏。
+        if (this.draggingRow == null && !this.isSupportPage() && !this.isShaderPage()) {
+            Row hoveredRow = this.rowAt(mouseX, mouseY);
+            if (hoveredRow != null && hoveredRow.tooltipKey != null) {
+                Dx12GlassUi.drawTooltip(graphics, this.font,
+                    Component.translatable(hoveredRow.tooltipKey),
+                    hoveredRow.impact, this.isChinese(),
+                    mouseX, mouseY, this.width, this.height);
+            }
+        }
     }
 
     private void layout() {
@@ -814,6 +1109,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         if (this.showsXessStatusLine()) {
             top += 14;
         }
+        if (this.showsReflexStatusLine()) {
+            top += 14;
+        }
         return top;
     }
 
@@ -859,6 +1157,11 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         }
         if (this.showsXessStatusLine()) {
             graphics.text(this.font, Component.literal(this.xessStatusLine()),
+                titleX, statusY, TEXT_DIM);
+            statusY += 14;
+        }
+        if (this.showsReflexStatusLine()) {
+            graphics.text(this.font, Component.literal(this.reflexStatusLine()),
                 titleX, statusY, TEXT_DIM);
         }
 
@@ -1195,10 +1498,21 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             lerpColor(ROW_BG, ROW_BG_HOVER, hover));
 
         int textY = y + (ROW_HEIGHT - this.font.lineHeight) / 2;
-        graphics.text(this.font, row.label, x + CONTROL_RIGHT_PADDING, textY,
+        int labelX = x + CONTROL_RIGHT_PADDING;
+        graphics.text(this.font, row.label, labelX, textY,
             enabled ? TEXT : TEXT_MUTED);
 
         int controlRight = rowRight - CONTROL_RIGHT_PADDING;
+        if (row.impact != null) {
+            int dotX = labelX + this.font.width(row.label) + 7;
+            if (dotX + 6 < controlRight - 130) {
+                int dotY = y + ROW_HEIGHT / 2;
+                int dotColor = enabled
+                    ? row.impact.color(Dx12GlassUi.isDark())
+                    : alphaMul(row.impact.color(Dx12GlassUi.isDark()), 0.4f);
+                Dx12GlassUi.drawDisc(graphics, dotX, dotY, 2, dotColor);
+            }
+        }
         switch (row.kind) {
             case READONLY -> {
                 Component value = backendLabel();
@@ -1512,6 +1826,8 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         private final Category category;
         private final Kind kind;
         private final String label;
+        private final String tooltipKey;
+        private final Dx12GlassUi.ImpactLevel impact;
 
         private AbstractWidget probe;
         private Object probeValue;
@@ -1521,10 +1837,17 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         private final Dx12GlassUi.Anim switchAnim = new Dx12GlassUi.Anim();
 
         private Row(OptionInstance<?> option, Category category) {
+            this(option, category, null, null);
+        }
+
+        private Row(OptionInstance<?> option, Category category,
+                    String tooltipKey, Dx12GlassUi.ImpactLevel impact) {
             this.option = option;
             this.category = category;
             this.kind = this.classify();
             this.label = option.toString();
+            this.tooltipKey = tooltipKey;
+            this.impact = impact;
         }
 
         private Kind classify() {
@@ -1605,6 +1928,36 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
             if (this.option == Dx12VideoSettingsScreen.this.lodDistanceOption
                 || this.option == Dx12VideoSettingsScreen.this.lodQualityOption) {
                 return Dx12VideoSettingsScreen.this.lodEnabledOption.get() == 1;
+            }
+            if (this.option == Dx12VideoSettingsScreen.this.reflexBackendOption
+                || this.option == Dx12VideoSettingsScreen.this.reflexOffsetOption) {
+                return Dx12VideoSettingsScreen.this.reflexModeOption.get() != 0;
+            }
+            // Wave 7C 依赖：子开关随总开关灰化。
+            if (this.option == Dx12VideoSettingsScreen.this.animWaterStillOption
+                || this.option == Dx12VideoSettingsScreen.this.animWaterFlowOption
+                || this.option == Dx12VideoSettingsScreen.this.animLavaStillOption
+                || this.option == Dx12VideoSettingsScreen.this.animLavaFlowOption
+                || this.option == Dx12VideoSettingsScreen.this.animFireOption
+                || this.option == Dx12VideoSettingsScreen.this.animPortalOption
+                || this.option == Dx12VideoSettingsScreen.this.animSculkOption) {
+                return Boolean.TRUE.equals(Dx12VideoSettingsScreen.this.animBlocksMasterOption.get());
+            }
+            if (this.option == Dx12VideoSettingsScreen.this.particleBlockBreakOption
+                || this.option == Dx12VideoSettingsScreen.this.particleBlockBreakingOption
+                || this.option == Dx12VideoSettingsScreen.this.particleRainSplashOption) {
+                return Boolean.TRUE.equals(Dx12VideoSettingsScreen.this.particlesMasterOption.get());
+            }
+            if (this.option == Dx12VideoSettingsScreen.this.fogOverworldOption
+                || this.option == Dx12VideoSettingsScreen.this.fogNetherOption
+                || this.option == Dx12VideoSettingsScreen.this.fogEndOption
+                || this.option == Dx12VideoSettingsScreen.this.fogWaterOption
+                || this.option == Dx12VideoSettingsScreen.this.fogLavaOption
+                || this.option == Dx12VideoSettingsScreen.this.fogPowderSnowOption) {
+                return Boolean.TRUE.equals(Dx12VideoSettingsScreen.this.fogMasterOption.get());
+            }
+            if (this.option == Dx12VideoSettingsScreen.this.beaconBeamMaxHeightOption) {
+                return Boolean.TRUE.equals(Dx12VideoSettingsScreen.this.renderBeaconBeamOption.get());
             }
             return true;
         }
@@ -1687,6 +2040,10 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         DISPLAY("options.video.display.header", "显示", "Display"),
         QUALITY("options.video.quality.header", "质量", "Quality"),
         UPSCALING(null, "图形增强", "Graphics Enhancements"),
+        OPTIMIZATIONS("options.gl4dx12.category.optimizations", "优化", "Optimizations"),
+        ANIMATIONS("options.gl4dx12.category.animations", "动画", "Animations"),
+        PARTICLES("options.gl4dx12.category.particles", "粒子", "Particles"),
+        DETAILS("options.gl4dx12.category.details", "细节", "Details"),
         PREFERENCES("options.video.preferences.header", "偏好", "Preferences"),
         SHADERS(null, "光影", "Shaders"),
         DX_SUPPORT(null, "DX 支持", "DX Support");

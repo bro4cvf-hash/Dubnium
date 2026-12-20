@@ -2,8 +2,10 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import com.xgdt.dx12.dx12.DlssFrameCapture;
+import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12LodRenderer;
+import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.dx12.Dx12ShaderPackRenderer;
 import com.xgdt.dx12.dx12.OfflineRender;
 import net.minecraft.client.DeltaTracker;
@@ -49,6 +51,10 @@ public class GameRendererShaderPackMixin {
     @Inject(method = "render", at = @At("HEAD"), remap = false)
     private void dx12_dlssBeginFrame(DeltaTracker deltaTracker, boolean advanceGameTime,
                                      CallbackInfo ci) {
+        if (Dx12Backend.isReflexActive() && Dx12Native.isLoaded()) {
+            Dx12Native.dx12ReflexMarker(1); // SIMULATION_END
+            Dx12Native.dx12ReflexMarker(2); // RENDERSUBMIT_START
+        }
         DlssFrameCapture.beginFrame();
     }
 

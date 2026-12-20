@@ -38,7 +38,7 @@ static constexpr int kDefaultMaxVertices = 8 * 1024 * 1024;  // 8M vertices (128
 static constexpr int kDefaultMaxSections = 16384;
 static constexpr uint32_t kMaxQuadsPerSectionBucket = 65536;
 static constexpr uint32_t kSharedIndexCount = kMaxQuadsPerSectionBucket * 6;
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kHiZMipMax = 14;
 static constexpr UINT kMaxFrameUniformsPerSlot = 32;
 static constexpr UINT kMaxTransientPassTables = 24;
@@ -1243,6 +1243,7 @@ struct VSOut {
     float2 uv0 : TEXCOORD0;
     float2 uv2 : TEXCOORD1;
     float fogFactor : TEXCOORD2;
+    nointerpolation float fadeFactor : TEXCOORD3;
 };
 
 float4 unpackColor(uint c) {
@@ -1268,8 +1269,9 @@ VSOut main(uint4 raw : POSITION) {
     float3 relPos = float3(sec.secX - camSecX, sec.secY - camSecY, sec.secZ - camSecZ) * 16.0
         - float3(camFracX, camFracY, camFracZ) + localPos;
 
+    uint flags = asuint(flagsRaw);
     float4 clipPos = mul(float4(relPos, 1.0), viewProj);
-    if ((asuint(flagsRaw) & 2u) != 0u) {
+    if ((flags & 2u) != 0u) {
         clipPos.y = -clipPos.y;
     }
     o.pos = clipPos;
@@ -1281,6 +1283,7 @@ VSOut main(uint4 raw : POSITION) {
     o.fogFactor = (fogEnd > fogStart && fogColor.a > 0.0)
         ? saturate((viewDist - fogStart) / (fogEnd - fogStart)) * fogColor.a
         : 0.0;
+    o.fadeFactor = ((flags & 64u) != 0u) ? saturate(asfloat(sec._tPad0)) : 1.0;
     return o;
 }
 )";
@@ -1298,8 +1301,9 @@ VSOut main(uint3 raw0 : TEXCOORD0, float2 uv : TEXCOORD1) {
     float3 relPos = float3(sec.secX - camSecX, sec.secY - camSecY, sec.secZ - camSecZ) * 16.0
         - float3(camFracX, camFracY, camFracZ) + localPos;
 
+    uint flags = asuint(flagsRaw);
     float4 clipPos = mul(float4(relPos, 1.0), viewProj);
-    if ((asuint(flagsRaw) & 2u) != 0u) {
+    if ((flags & 2u) != 0u) {
         clipPos.y = -clipPos.y;
     }
     o.pos = clipPos;
@@ -1311,6 +1315,7 @@ VSOut main(uint3 raw0 : TEXCOORD0, float2 uv : TEXCOORD1) {
     o.fogFactor = (fogEnd > fogStart && fogColor.a > 0.0)
         ? saturate((viewDist - fogStart) / (fogEnd - fogStart)) * fogColor.a
         : 0.0;
+    o.fadeFactor = ((flags & 64u) != 0u) ? saturate(asfloat(sec._tPad0)) : 1.0;
     return o;
 }
 )";
@@ -1353,6 +1358,7 @@ struct VSOut {
     float2 uv0 : TEXCOORD0;
     float2 uv2 : TEXCOORD1;
     float fogFactor : TEXCOORD2;
+    nointerpolation float fadeFactor : TEXCOORD3;
 };
 
 float4 sampleNearest(Texture2D source, SamplerState samp, float2 uv) {
@@ -1370,13 +1376,58 @@ float4 sampleNearest(Texture2D source, SamplerState samp, float2 uv) {
     return source.SampleGrad(samp, snappedUv, du, dv);
 }
 
+// Opt-in 4-tap rotated-grid supersampling (VulkanMod pattern) with Polydium
+// zero-blend early-out back to sampleNearest().
+float4 sampleRGSS(Texture2D source, SamplerState samp, float2 uv) {
+    float2 texSize;
+    source.GetDimensions(texSize.x, texSize.y);
+    float2 du = ddx(uv);
+    float2 dv = ddy(uv);
+    float2 dTexU = du * texSize;
+    float2 dTexV = dv * texSize;
+    float maxDer = max(dot(dTexU, dTexU), dot(dTexV, dTexV));
+    float mipLevel = 0.5 * log2(max(maxDer, 1e-8));
+    float blendFactor = saturate(mipLevel);
+    if (blendFactor == 0.0) {
+        return sampleNearest(source, samp, uv);
+    }
+
+    static const float2 kRgssOffsets[4] = {
+        float2( 0.125,  0.375),
+        float2(-0.125, -0.375),
+        float2( 0.375, -0.125),
+        float2(-0.375,  0.125)
+    };
+    float4 rgss = float4(0.0, 0.0, 0.0, 0.0);
+    [unroll]
+    for (uint t = 0u; t < 4u; ++t) {
+        float2 sampleUv = uv + kRgssOffsets[t].x * du + kRgssOffsets[t].y * dv;
+        rgss += source.SampleGrad(samp, sampleUv, du, dv);
+    }
+    rgss *= 0.25;
+    if (blendFactor >= 1.0) {
+        return rgss;
+    }
+    float4 nearest = sampleNearest(source, samp, uv);
+    return lerp(nearest, rgss, blendFactor);
+}
+
+#ifndef CUTOUT_PASS
+[earlydepthstencil]
+#endif
 float4 main(VSOut i) : SV_TARGET {
-    float4 tex = sampleNearest(gAtlas, gAtlasSampler, i.uv0);
+    uint flags = asuint(flagsRaw);
+    float4 tex = ((flags & 32u) != 0u)
+        ? sampleRGSS(gAtlas, gAtlasSampler, i.uv0)
+        : sampleNearest(gAtlas, gAtlasSampler, i.uv0);
 #ifdef CUTOUT_PASS
     if ((tex.a * i.color.a) < alphaCutoff) discard;
 #endif
     float4 lm = gLightmap.Sample(gLightmapSampler, i.uv2);
     float4 col = tex * i.color * lm;
+    if ((flags & 64u) != 0u && i.fadeFactor < 1.0) {
+        col.rgb = lerp(fogColor.rgb, col.rgb, saturate(i.fadeFactor));
+    }
     if (i.fogFactor > 0.0) {
         col.rgb = lerp(col.rgb, fogColor.rgb, i.fogFactor);
     }
@@ -1428,16 +1479,17 @@ struct State {
     uint32_t maxTranslucentArgs = 0;
     uint32_t sortKeyCapacity = 0;
     int flushedTranslucentSections = 0;  // protected by mutex; tracks last flushed GPU section count
+    bool countsZeroed = false;           // protected by mutex; true when countBuffer is known zero
     std::string lastError;
 
-    // Allocator state (protected by uploadMutex)
+    // Allocator state (protected by uploadMutex; active counts atomic for lock-free reads)
     std::vector<FreeBlock> freeList;
     std::vector<DeferredFree> deferredFrees;
     int usedVertices = 0;
     std::vector<uint8_t> sectionValid;
     std::vector<uint8_t> sectionHasTranslucent;
-    int activeSections = 0;
-    int activeTranslucentSections = 0;
+    std::atomic<int> activeSections{ 0 };
+    std::atomic<int> activeTranslucentSections{ 0 };
 
     // Persistent GPU resources
     ComPtr<ID3D12Resource> vertexArena;
@@ -1548,6 +1600,16 @@ struct State {
         ID3D12Resource* vertRes = nullptr;
         ID3D12Resource* hizRes = nullptr;
         UINT hizMips = 0;
+        // Wave 5B: cached atlas/lightmap SRV handles (plus backing resource identity)
+        // for both mesh (t3/t4) and indirect (t1/t2) tables to skip redundant copies.
+        uint64_t meshAtlasCpuPtr = 0;
+        ID3D12Resource* meshAtlasRes = nullptr;
+        uint64_t meshLightmapCpuPtr = 0;
+        ID3D12Resource* meshLightmapRes = nullptr;
+        uint64_t indirectAtlasCpuPtr = 0;
+        ID3D12Resource* indirectAtlasRes = nullptr;
+        uint64_t indirectLightmapCpuPtr = 0;
+        ID3D12Resource* indirectLightmapRes = nullptr;
     };
     ID3D12Resource* hizCachedDepthRes[kFrameSlots] = {};
     DXGI_FORMAT hizCachedDepthFmt[kFrameSlots] = {};
@@ -2119,16 +2181,28 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
+    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
+    samplers[0].RegisterSpace = 0;
     samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
+    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
+    samplers[1].RegisterSpace = 0;
     samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rsd{};
@@ -2242,7 +2316,7 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
                         gpsd.DepthStencilState.DepthEnable = FALSE;
                     }
 
-                    static const char kGfxRsId[] = "gpu_terrain_gfx_v1";
+                    static const char kGfxRsId[] = "gpu_terrain_gfx_v2";
                     const uint32_t gfxVariant = static_cast<uint32_t>((pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 gfxKey = psocache::computeGraphicsPsoKey(
                         gpsd, kGfxRsId, sizeof(kGfxRsId) - 1, gfxVariant);
@@ -2373,6 +2447,7 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     gState.maxTranslucentArgs = static_cast<uint32_t>(gState.maxSections);
     gState.sortKeyCapacity = nextPow2(std::max<uint32_t>(kSortFastN, gState.maxTranslucentArgs));
     gState.flushedTranslucentSections = 0;
+    gState.countsZeroed = false;
     gState.lastError.clear();
 
     // 1. Mega-arena vertex buffer
@@ -2520,8 +2595,8 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.usedVertices = 0;
         gState.sectionValid.assign(static_cast<size_t>(gState.maxSections), 0);
         gState.sectionHasTranslucent.assign(static_cast<size_t>(gState.maxSections), 0);
-        gState.activeSections = 0;
-        gState.activeTranslucentSections = 0;
+        gState.activeSections.store(0, std::memory_order_release);
+        gState.activeTranslucentSections.store(0, std::memory_order_release);
         gState.pendingCopies.clear();
     }
     gState.hizValid = false;
@@ -2615,9 +2690,10 @@ void shutdown() {
     gState.sectionValid.clear();
     gState.sectionHasTranslucent.clear();
     gState.usedVertices = 0;
-    gState.activeSections = 0;
-    gState.activeTranslucentSections = 0;
+    gState.activeSections.store(0, std::memory_order_release);
+    gState.activeTranslucentSections.store(0, std::memory_order_release);
     gState.flushedTranslucentSections = 0;
+    gState.countsZeroed = false;
     gState.sortKeyCapacity = 0;
     gState.lastSectionCount = 0;
     gState.lastCmdCtx = nullptr;
@@ -2740,13 +2816,13 @@ bool updateSection(int sectionIdx, const GpuSectionDesc& desc) {
     uint8_t nowValid = (desc.flags & kSectionFlagValid) ? 1u : 0u;
     if (wasValid != nowValid) {
         gState.sectionValid[sectionIdx] = nowValid;
-        gState.activeSections += nowValid ? 1 : -1;
+        gState.activeSections.fetch_add(nowValid ? 1 : -1, std::memory_order_release);
     }
     uint8_t wasTrans = gState.sectionHasTranslucent[sectionIdx];
     uint8_t nowTrans = (nowValid && (desc.flags & kSectionFlagHasTranslucent) && desc.translucentQuadCount > 0u) ? 1u : 0u;
     if (wasTrans != nowTrans) {
         gState.sectionHasTranslucent[sectionIdx] = nowTrans;
-        gState.activeTranslucentSections += nowTrans ? 1 : -1;
+        gState.activeTranslucentSections.fetch_add(nowTrans ? 1 : -1, std::memory_order_release);
     }
     return true;
 }
@@ -2785,7 +2861,7 @@ void flushUploads(CommandContext* ctx) {
         std::lock_guard<std::mutex> ulock(gState.uploadMutex);
         if (gState.pendingCopies.empty()) return;
         copies.swap(gState.pendingCopies);
-        activeTransSnapshot = gState.activeTranslucentSections;
+        activeTransSnapshot = gState.activeTranslucentSections.load(std::memory_order_relaxed);
         flushedSlot = gState.activeUploadSlot;
         markSlotUsed(flushedSlot);
         UINT nextSlot = (ctx->currentListSlot + 1) % kFrameSlots;
@@ -2887,6 +2963,12 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
     { std::string flushErr; flushPendingEndRenderPass(ctx, flushErr); }
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready.load(std::memory_order_acquire)) return;
+
+    // Hi-Z only culls terrain; skip texture ensure/rebuild on empty (sky-only) scenes.
+    if (gState.activeSections.load(std::memory_order_acquire) <= 0) {
+        gState.hizValid = false;
+        return;
+    }
 
     DeviceContext& dc = deviceContextForJni();
     if (!dc.device) return;
@@ -3105,17 +3187,54 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready.load(std::memory_order_acquire)) return;
 
+    const bool useMesh = isMeshShaderActiveLocked();
+    const int liveActive = gState.activeSections.load(std::memory_order_acquire);
+    const int liveTrans = gState.activeTranslucentSections.load(std::memory_order_acquire);
+    const int transUpperBound = std::max(liveTrans, gState.flushedTranslucentSections);
+    const bool hasTranslucent = (transUpperBound > 0);
+
+    // Sky-only / empty scene early-out: skip cullPso and sort dispatches when nothing
+    // is active. Keep countBuffer zeroed once so ExecuteIndirect never reads stale counts.
+    if (liveActive <= 0 && !hasTranslucent) {
+        gState.lastSectionCount = 0;
+        if (!gState.countsZeroed) {
+            DeviceContext& dc = deviceContextForJni();
+            if (dc.device && gState.countBuffer && gState.cpuUavHeap) {
+                ID3D12Device* dev = dc.device.Get();
+                ID3D12GraphicsCommandList* list = ctx->commandList;
+                syncCommandListGeneration(ctx);
+                UINT slot = ctx->currentListSlot % kFrameSlots;
+                markSlotUsed(slot);
+                if (!gState.cullStaticDescValid[slot]) {
+                    D3D12_UNORDERED_ACCESS_VIEW_DESC cntUav{};
+                    cntUav.Format = DXGI_FORMAT_R32_TYPELESS;
+                    cntUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                    cntUav.Buffer.NumElements = 3;
+                    cntUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                    dev->CreateUnorderedAccessView(gState.countBuffer.Get(), nullptr, &cntUav,
+                        descCpu(slot, kDescSlotCountClear));
+                }
+                if (ensureDrawHeapBound(ctx)) {
+                    transitionBuf(list, gState.countBuffer.Get(), gState.countState,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+                    const UINT zeros[4] = { 0, 0, 0, 0 };
+                    list->ClearUnorderedAccessViewUint(
+                        descGpu(slot, kDescSlotCountClear),
+                        gState.cpuUavHeap->GetCPUDescriptorHandleForHeapStart(),
+                        gState.countBuffer.Get(),
+                        zeros, 0, nullptr);
+                    transitionBuf(list, gState.countBuffer.Get(), gState.countState,
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+                    gState.countsZeroed = true;
+                }
+            }
+        }
+        return;
+    }
+
     UINT clampedCount = static_cast<UINT>(std::min(maxSectionCount, gState.maxSections));
     gState.lastSectionCount = clampedCount;
 
-    const bool useMesh = isMeshShaderActiveLocked();
-    int liveTrans = 0;
-    {
-        std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-        liveTrans = gState.activeTranslucentSections;
-    }
-    const int transUpperBound = std::max(liveTrans, gState.flushedTranslucentSections);
-    const bool hasTranslucent = (transUpperBound > 0);
     if (useMesh && !hasTranslucent) {
         return;
     }
@@ -3266,6 +3385,9 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     UINT groups = (clampedCount + 63u) / 64u;
     if (groups > 0) {
         list->Dispatch(groups, 1, 1);
+        gState.countsZeroed = false;
+    } else {
+        gState.countsZeroed = true;
     }
 
     // Sort translucent draw commands back-to-front.
@@ -3391,13 +3513,23 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
 
     // Allocate a unique transient 5-descriptor table for this batch in this command list
     // so multiple calls never overwrite earlier passes' atlas/lightmap views in-flight.
+    bool tableWrapped = false;
     UINT tableIdx = gState.transientTableCursor[slot];
     if (tableIdx >= kMaxTransientPassTables) {
         tableIdx = kMaxTransientPassTables - 1;
+        tableWrapped = true;
     } else {
         gState.transientTableCursor[slot] = tableIdx + 1;
     }
     UINT baseOff = kDescBaseTransient + tableIdx * 5;
+    ID3D12Resource* atlasRes = (atlasView->sourceTexture && atlasView->sourceTexture->resource)
+        ? atlasView->sourceTexture->resource.Get()
+        : atlasView->resource.Get();
+    ID3D12Resource* lightmapRes = (lightmapView->sourceTexture && lightmapView->sourceTexture->resource)
+        ? lightmapView->sourceTexture->resource.Get()
+        : lightmapView->resource.Get();
+    const uint64_t atlasCpuPtr = atlasView->cpuHandle.ptr;
+    const uint64_t lightmapCpuPtr = lightmapView->cpuHandle.ptr;
 
     if (useMesh) {
         // Ensure Hi-Z exists even before first buildHiZ so t2 SRV is always valid.
@@ -3418,6 +3550,12 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         // Cached per (slot, tableIdx) so steady-state SOLID/CUTOUT passes skip
         // redundant CreateShaderResourceView / CopyDescriptorsSimple calls.
         auto& tc = gState.meshPassCache[slot][tableIdx];
+        if (tableWrapped) {
+            tc.meshAtlasCpuPtr = 0;
+            tc.meshAtlasRes = nullptr;
+            tc.meshLightmapCpuPtr = 0;
+            tc.meshLightmapRes = nullptr;
+        }
         if (tc.secRes != gState.sectionBuffer.Get()) {
             D3D12_SHADER_RESOURCE_VIEW_DESC secSrv{};
             secSrv.Format = DXGI_FORMAT_UNKNOWN;
@@ -3437,6 +3575,8 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             vertSrv.Buffer.StructureByteStride = 16;  // sizeof(uint4) == sizeof(GpuPackedVertex16)
             dev->CreateShaderResourceView(gState.vertexArena.Get(), &vertSrv, descCpu(slot, baseOff + 1));
             tc.vertRes = gState.vertexArena.Get();
+            tc.indirectAtlasCpuPtr = 0;
+            tc.indirectAtlasRes = nullptr;
         }
         if (tc.hizRes != gState.hizTex.Get() || tc.hizMips != gState.hizMipCount) {
             D3D12_SHADER_RESOURCE_VIEW_DESC hizSrv{};
@@ -3447,14 +3587,20 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             dev->CreateShaderResourceView(gState.hizTex.Get(), &hizSrv, descCpu(slot, baseOff + 2));
             tc.hizRes = gState.hizTex.Get();
             tc.hizMips = gState.hizMipCount;
+            tc.indirectLightmapCpuPtr = 0;
+            tc.indirectLightmapRes = nullptr;
         }
-        if (atlasView->cpuHandle.ptr != 0) {
+        if (atlasCpuPtr != 0 && (tc.meshAtlasCpuPtr != atlasCpuPtr || tc.meshAtlasRes != atlasRes)) {
             dev->CopyDescriptorsSimple(1, descCpu(slot, baseOff + 3), atlasView->cpuHandle,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            tc.meshAtlasCpuPtr = tableWrapped ? 0 : atlasCpuPtr;
+            tc.meshAtlasRes = tableWrapped ? nullptr : atlasRes;
         }
-        if (lightmapView->cpuHandle.ptr != 0) {
+        if (lightmapCpuPtr != 0 && (tc.meshLightmapCpuPtr != lightmapCpuPtr || tc.meshLightmapRes != lightmapRes)) {
             dev->CopyDescriptorsSimple(1, descCpu(slot, baseOff + 4), lightmapView->cpuHandle,
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            tc.meshLightmapCpuPtr = tableWrapped ? 0 : lightmapCpuPtr;
+            tc.meshLightmapRes = tableWrapped ? nullptr : lightmapRes;
         }
 
         if (!ensureDrawHeapBound(ctx)) return;
@@ -3462,13 +3608,31 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         if (width > 0 && height > 0) {
             D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
             D3D12_RECT sc{ 0, 0, width, height };
-            list->RSSetViewports(1, &vp);
-            list->RSSetScissorRects(1, &sc);
+            if (!ctx->viewportCacheValid ||
+                ctx->viewportCache.TopLeftX != vp.TopLeftX ||
+                ctx->viewportCache.TopLeftY != vp.TopLeftY ||
+                ctx->viewportCache.Width != vp.Width ||
+                ctx->viewportCache.Height != vp.Height ||
+                ctx->viewportCache.MinDepth != vp.MinDepth ||
+                ctx->viewportCache.MaxDepth != vp.MaxDepth) {
+                list->RSSetViewports(1, &vp);
+                ctx->viewportCache = vp;
+                ctx->viewportCacheValid = true;
+            }
+            if (!ctx->scissorCacheValid ||
+                ctx->scissorCache.left != sc.left ||
+                ctx->scissorCache.top != sc.top ||
+                ctx->scissorCache.right != sc.right ||
+                ctx->scissorCache.bottom != sc.bottom) {
+                list->RSSetScissorRects(1, &sc);
+                ctx->scissorCache = sc;
+                ctx->scissorCacheValid = true;
+            }
         }
 
         uint32_t dispatchSections = gState.lastSectionCount > 0
             ? gState.lastSectionCount
-            : static_cast<uint32_t>(std::max(0, gState.activeSections));
+            : static_cast<uint32_t>(std::max(0, gState.activeSections.load(std::memory_order_acquire)));
         dispatchSections = std::min(dispatchSections, static_cast<uint32_t>(gState.maxSections));
 
         D3D12_GPU_DESCRIPTOR_HANDLE srvTable = descGpu(slot, baseOff);
@@ -3485,8 +3649,17 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
                 i == 0);
         }
 
-        invalidateCommandStateCaches(ctx);
+        // Wave 5B: invalidate only state mutated by the mesh pass (root sig, PSO,
+        // root CBV/SRV tables). Preserve OM targets, IA VB/IB/topology, and
+        // viewport/scissor caches that we kept in sync above.
+        ctx->cachedPso = nullptr;
         ctx->currentPipeline = nullptr;
+        for (int i = 0; i < 16; ++i) {
+            ctx->rootCbvCacheValid[i] = false;
+        }
+        ctx->srvTableCacheValid = false;
+        ctx->srvTableRootIndex = UINT_MAX;
+        ctx->srvCacheCount = 0;
         return;
     }
 
@@ -3500,6 +3673,12 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
     // Only rewrite indirect SRVs when they change; invalidate the overlapping mesh
     // slots (t1=vertexArena, t2=hizTex) so switching back to mesh rebinds them.
     auto& tc = gState.meshPassCache[slot][tableIdx];
+    if (tableWrapped) {
+        tc.indirectAtlasCpuPtr = 0;
+        tc.indirectAtlasRes = nullptr;
+        tc.indirectLightmapCpuPtr = 0;
+        tc.indirectLightmapRes = nullptr;
+    }
     if (tc.secRes != gState.sectionBuffer.Get()) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
         srv.Format = DXGI_FORMAT_UNKNOWN;
@@ -3510,14 +3689,18 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         dev->CreateShaderResourceView(gState.sectionBuffer.Get(), &srv, descCpu(slot, baseOff + 0));
         tc.secRes = gState.sectionBuffer.Get();
     }
-    if (atlasView->cpuHandle.ptr != 0) {
+    if (atlasCpuPtr != 0 && (tc.indirectAtlasCpuPtr != atlasCpuPtr || tc.indirectAtlasRes != atlasRes)) {
         dev->CopyDescriptorsSimple(1, descCpu(slot, baseOff + 1), atlasView->cpuHandle,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        tc.indirectAtlasCpuPtr = tableWrapped ? 0 : atlasCpuPtr;
+        tc.indirectAtlasRes = tableWrapped ? nullptr : atlasRes;
         tc.vertRes = nullptr;
     }
-    if (lightmapView->cpuHandle.ptr != 0) {
+    if (lightmapCpuPtr != 0 && (tc.indirectLightmapCpuPtr != lightmapCpuPtr || tc.indirectLightmapRes != lightmapRes)) {
         dev->CopyDescriptorsSimple(1, descCpu(slot, baseOff + 2), lightmapView->cpuHandle,
             D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        tc.indirectLightmapCpuPtr = tableWrapped ? 0 : lightmapCpuPtr;
+        tc.indirectLightmapRes = tableWrapped ? nullptr : lightmapRes;
         tc.hizRes = nullptr;
         tc.hizMips = 0;
     }
@@ -3530,8 +3713,26 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
     if (width > 0 && height > 0) {
         D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
         D3D12_RECT sc{ 0, 0, width, height };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
+        if (!ctx->viewportCacheValid ||
+            ctx->viewportCache.TopLeftX != vp.TopLeftX ||
+            ctx->viewportCache.TopLeftY != vp.TopLeftY ||
+            ctx->viewportCache.Width != vp.Width ||
+            ctx->viewportCache.Height != vp.Height ||
+            ctx->viewportCache.MinDepth != vp.MinDepth ||
+            ctx->viewportCache.MaxDepth != vp.MaxDepth) {
+            list->RSSetViewports(1, &vp);
+            ctx->viewportCache = vp;
+            ctx->viewportCacheValid = true;
+        }
+        if (!ctx->scissorCacheValid ||
+            ctx->scissorCache.left != sc.left ||
+            ctx->scissorCache.top != sc.top ||
+            ctx->scissorCache.right != sc.right ||
+            ctx->scissorCache.bottom != sc.bottom) {
+            list->RSSetScissorRects(1, &sc);
+            ctx->scissorCache = sc;
+            ctx->scissorCacheValid = true;
+        }
     }
 
     D3D12_VERTEX_BUFFER_VIEW vbv{};
@@ -3569,8 +3770,21 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             gState.countBuffer.Get(), countOffset);
     }
 
-    invalidateCommandStateCaches(ctx);
+    // Wave 5B: invalidate only state mutated by the indirect pass (root sig, PSO,
+    // root CBV/SRV tables, IA VB slot 0, IB). Preserve OM targets, VB slots 1..15,
+    // and viewport/scissor/topology caches that match what we just bound.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    ctx->srvCacheCount = 0;
+    ctx->vbCacheValid[0] = false;
+    ctx->ibCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
+    ctx->topologyCacheValid = true;
 }
 
 void renderPass(CommandContext* ctx, int pass,
@@ -3597,10 +3811,7 @@ void renderTranslucent(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* /*samplerObj*/,
     bool hasDepth, bool /*flipY*/, int width, int height) {
     if (!ctx || !ctx->commandList || !ctx->inRenderPass || !atlasView || !lightmapView) return;
-    {
-        std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-        if (gState.activeTranslucentSections <= 0) return;
-    }
+    if (gState.activeTranslucentSections.load(std::memory_order_acquire) <= 0) return;
     std::lock_guard<std::mutex> lock(gState.mutex);
     static constexpr int kPasses[1] = { kPassTranslucent };
     recordRenderPassesLocked(ctx, kPasses, 1, atlasView, lightmapView, hasDepth, width, height, false);
@@ -3617,8 +3828,7 @@ int getArenaCapacityVertices() {
 }
 
 int getActiveSectionCount() {
-    std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-    return gState.activeSections;
+    return gState.activeSections.load(std::memory_order_acquire);
 }
 
 const std::string& getLastError() {

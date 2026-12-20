@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.textures.GpuTexture;
+import com.xgdt.dx12.dx12.ReloadInvalidationHook;
 import com.xgdt.dx12.terrain.GpuTerrainMaterialClassifier;
 import java.util.List;
 import net.minecraft.client.GameLoadCookie;
@@ -32,6 +33,7 @@ public class MinecraftResourceLoadDebugMixin {
         System.err.println("[dx12-debug] onResourceLoadFinished() called");
         System.err.flush();
         dx12_refreshTerrainMaterialClassifier((Minecraft) (Object) this);
+        ReloadInvalidationHook.notifyResourceReload();
     }
 
     private static void dx12_refreshTerrainMaterialClassifier(Minecraft mc) {
@@ -138,5 +140,14 @@ public class MinecraftResourceLoadDebugMixin {
     private void dx12_onGameLoadFinishedDebug(GameLoadCookie cookie, CallbackInfo ci) {
         System.err.println("[dx12-debug] onGameLoadFinished() called — gameLoadFinished flips to true");
         System.err.flush();
+        try {
+            if (com.xgdt.dx12.dx12.Dx12Device.sharedEncoder() != null) {
+                com.xgdt.dx12.terrain.GpuTerrainManager.getInstance().ensureInitialized();
+                com.xgdt.dx12.entity.GpuEntityManager.getInstance().ensureInitialized();
+                com.xgdt.dx12.item.GpuItemManager.getInstance().ensureInitialized();
+            }
+        } catch (Throwable t) {
+            System.err.println("[dx12-java] GPU engine pre-warm skipped: " + t.getMessage());
+        }
     }
 }

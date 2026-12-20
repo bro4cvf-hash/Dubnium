@@ -141,6 +141,11 @@ Key128 computeComputePsoKey(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc,
                             size_t rootSigIdLen,
                             uint32_t variantTag = 0);
 
+Key128 computePipelineStreamKey(const D3D12_PIPELINE_STATE_STREAM_DESC& streamDesc,
+                                const void* rootSigId,
+                                size_t rootSigIdLen,
+                                uint32_t variantTag = 0);
+
 HRESULT getOrCreateGraphicsPso(ID3D12Device* device,
                                const Key128& key,
                                const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
@@ -152,6 +157,12 @@ HRESULT getOrCreateComputePso(ID3D12Device* device,
                               const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc,
                               REFIID riid,
                               void** ppPipelineState);
+
+HRESULT getOrCreatePipelineStream(ID3D12Device2* device2,
+                                  const Key128& key,
+                                  const D3D12_PIPELINE_STATE_STREAM_DESC& streamDesc,
+                                  REFIID riid,
+                                  void** ppPipelineState);
 
 // ---------------------------------------------------------------------------
 // 纯单元自检（供 dx12_bench.exe --wave=unit 调用；不污染已初始化的全局缓存）

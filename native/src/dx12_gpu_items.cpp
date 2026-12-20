@@ -4,6 +4,7 @@
 #include "dx12_gpu_items.h"
 
 #include "dx12_device.h"
+#include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
 
 #include <d3dcompiler.h>
@@ -27,7 +28,7 @@ namespace {
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 3;
+static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kStagingSlotBytes = 4 * 1024 * 1024;  // 4 MB per staging slot
 static constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB pooled overflow cap
 static constexpr UINT kMaxBatchesPerFrame = 32;
@@ -350,6 +351,10 @@ struct State {
 
     // Batch descriptor cursor
     UINT batchCursor[kFrameSlots] = {};
+    // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
+    uint64_t cachedAtlasCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    PendingRanges pendingUploadRanges[kFrameSlots];
 
     // Reusable CPU scratch vectors for bucketing outside write-combined UPLOAD memory
     std::vector<GpuItemInstance> bucket36;
@@ -533,6 +538,7 @@ void reclaimRangeFreesLocked(std::vector<FreeBlock>& freeList,
 }
 
 void reclaimDeferredFreesLocked() {
+    if (gState.vertDeferredFrees.empty() && gState.idxDeferredFrees.empty()) return;
     DeviceContext& dc = deviceContextForJni();
     if (!dc.queueFence) return;
     uint64_t completed = dc.queueFence->GetCompletedValue();
@@ -653,7 +659,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[0].MipLODBias = 0.0f;
+    samplers[0].MaxAnisotropy = 1;
     samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[0].MinLOD = 0.0f;
     samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[0].ShaderRegister = 0;
     samplers[0].RegisterSpace = 0;
@@ -664,7 +674,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+    samplers[1].MipLODBias = 0.0f;
+    samplers[1].MaxAnisotropy = 1;
     samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[1].MinLOD = 0.0f;
     samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[1].ShaderRegister = 1;
     samplers[1].RegisterSpace = 0;
@@ -675,7 +689,11 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
     samplers[2].AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[2].AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
     samplers[2].AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+    samplers[2].MipLODBias = 0.0f;
+    samplers[2].MaxAnisotropy = 1;
     samplers[2].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
+    samplers[2].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
+    samplers[2].MinLOD = 0.0f;
     samplers[2].MaxLOD = D3D12_FLOAT32_MAX;
     samplers[2].ShaderRegister = 2;
     samplers[2].RegisterSpace = 0;
@@ -808,7 +826,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                         gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                     }
 
-                    static const char kItemsRsId[] = "gpu_items_v1";
+                    static const char kItemsRsId[] = "gpu_items_v2";
                     const uint32_t itemVariant = static_cast<uint32_t>((p << 3) | (hd << 2) | (rz << 1) | mode);
                     const psocache::Key128 itemKey = psocache::computeGraphicsPsoKey(
                         gpsd, kItemsRsId, sizeof(kItemsRsId) - 1, itemVariant);
@@ -858,6 +876,11 @@ void shutdownLocked() {
 
         gState.batchCursor[s] = 0;
         gState.slotPendingFence[s] = 0;
+        gState.pendingUploadRanges[s].clear();
+        for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
+            gState.cachedAtlasCpu[s][b] = 0;
+            gState.cachedLightmapCpu[s][b] = 0;
+        }
     }
     for (auto& ob : gState.overflowPool) {
         if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
@@ -898,7 +921,7 @@ void shutdownLocked() {
     gState.lastFrameFlags = 0;
 }
 
-void writeBatchDescriptorsLocked(ID3D12Device* dev, UINT base,
+void writeBatchDescriptorsLocked(ID3D12Device* dev, UINT slot, UINT batchIdx, UINT base,
                                  ID3D12Resource* instBuf, uint32_t instOffset, uint32_t instCount,
                                  Dx12Object* atlasTex, Dx12Object* lightmapTex) {
     // t0: StructuredBuffer<GpuItemInstance>
@@ -913,22 +936,34 @@ void writeBatchDescriptorsLocked(ID3D12Device* dev, UINT base,
 
     // t1 (vertexArena) and t2 (indexArena) SRVs are cached statically in init().
 
-    // t3: atlas or glint Texture2D
-    if (atlasTex && atlasTex->cpuHandle.ptr != 0) {
-        dev->CopyDescriptorsSimple(1, descCpu(base + kDescAtlas), atlasTex->cpuHandle,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    } else {
-        dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-            descCpu(base + kDescAtlas));
+    // t3: atlas or glint Texture2D, cached per slot/batch
+    const uint64_t atlasKey = (atlasTex && atlasTex->cpuHandle.ptr != 0)
+        ? static_cast<uint64_t>(atlasTex->cpuHandle.ptr)
+        : 1ull;
+    if (gState.cachedAtlasCpu[slot][batchIdx] != atlasKey) {
+        if (atlasKey != 1ull) {
+            dev->CopyDescriptorsSimple(1, descCpu(base + kDescAtlas), atlasTex->cpuHandle,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        } else {
+            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                descCpu(base + kDescAtlas));
+        }
+        gState.cachedAtlasCpu[slot][batchIdx] = atlasKey;
     }
 
-    // t4: lightmap Texture2D
-    if (lightmapTex && lightmapTex->cpuHandle.ptr != 0) {
-        dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
-            D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    } else {
-        dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
-            descCpu(base + kDescLightmap));
+    // t4: lightmap Texture2D, cached per slot/batch
+    const uint64_t lightmapKey = (lightmapTex && lightmapTex->cpuHandle.ptr != 0)
+        ? static_cast<uint64_t>(lightmapTex->cpuHandle.ptr)
+        : 1ull;
+    if (gState.cachedLightmapCpu[slot][batchIdx] != lightmapKey) {
+        if (lightmapKey != 1ull) {
+            dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
+                D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+        } else {
+            dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                descCpu(base + kDescLightmap));
+        }
+        gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;
     }
 }
 
@@ -1128,37 +1163,39 @@ void beginFrame() {
     gState.frameCbvCursor[s] = 0;
     gState.activeFrameCbvSlot[s] = 0;
 
-    DeviceContext& dc = deviceContextForJni();
-    if (dc.queueFence) {
-        uint64_t completed = dc.queueFence->GetCompletedValue();
-        if (completed >= gState.slotPendingFence[s]) {
-            bool slotHasPendingCopy = false;
-            ID3D12Resource* ringRes = gState.stagingRing[s].Get();
-            for (const PendingCopy& pc : gState.pendingCopies) {
-                if (pc.src == ringRes) {
-                    slotHasPendingCopy = true;
-                    break;
-                }
-                for (const auto& ob : gState.overflow[s]) {
-                    if (pc.src == ob.res.Get()) {
+    if (gState.stagingCursor[s] > 0 || !gState.overflow[s].empty()) {
+        DeviceContext& dc = deviceContextForJni();
+        if (dc.queueFence) {
+            uint64_t completed = dc.queueFence->GetCompletedValue();
+            if (completed >= gState.slotPendingFence[s]) {
+                bool slotHasPendingCopy = false;
+                ID3D12Resource* ringRes = gState.stagingRing[s].Get();
+                for (const PendingCopy& pc : gState.pendingCopies) {
+                    if (pc.src == ringRes) {
                         slotHasPendingCopy = true;
                         break;
                     }
-                }
-                if (slotHasPendingCopy) break;
-            }
-            if (!slotHasPendingCopy) {
-                gState.stagingCursor[s] = 0;
-                for (auto& ob : gState.overflow[s]) {
-                    if (ob.res && ob.mapped && ob.size > 0 &&
-                        gState.overflowPoolBytes + ob.size <= kOverflowPoolMaxBytes) {
-                        gState.overflowPoolBytes += ob.size;
-                        gState.overflowPool.push_back(std::move(ob));
-                    } else if (ob.res && ob.mapped) {
-                        ob.res->Unmap(0, nullptr);
+                    for (const auto& ob : gState.overflow[s]) {
+                        if (pc.src == ob.res.Get()) {
+                            slotHasPendingCopy = true;
+                            break;
+                        }
                     }
+                    if (slotHasPendingCopy) break;
                 }
-                gState.overflow[s].clear();
+                if (!slotHasPendingCopy) {
+                    gState.stagingCursor[s] = 0;
+                    for (auto& ob : gState.overflow[s]) {
+                        if (ob.res && ob.mapped && ob.size > 0 &&
+                            gState.overflowPoolBytes + ob.size <= kOverflowPoolMaxBytes) {
+                            gState.overflowPoolBytes += ob.size;
+                            gState.overflowPool.push_back(std::move(ob));
+                        } else if (ob.res && ob.mapped) {
+                            ob.res->Unmap(0, nullptr);
+                        }
+                    }
+                    gState.overflow[s].clear();
+                }
             }
         }
     }
@@ -1212,10 +1249,13 @@ bool uploadMesh(const GpuItemVertex* verts, uint32_t baseVertex, uint32_t vertCo
             setErr("gpu_items uploadMesh failed to stage vertices");
             return false;
         }
+        const uint64_t vDstOff = static_cast<uint64_t>(baseVertex) * sizeof(GpuItemVertex);
+        gState.pendingUploadRanges[gState.frameSlot % kFrameSlots].add(
+            reinterpret_cast<uintptr_t>(gState.vertexArena.Get()), vDstOff, vDstOff + bytes);
         gState.pendingCopies.push_back({
             srcRes, srcOff,
             gState.vertexArena.Get(),
-            static_cast<uint64_t>(baseVertex) * sizeof(GpuItemVertex),
+            vDstOff,
             bytes
         });
     }
@@ -1232,10 +1272,13 @@ bool uploadMesh(const GpuItemVertex* verts, uint32_t baseVertex, uint32_t vertCo
             setErr("gpu_items uploadMesh failed to stage indices");
             return false;
         }
+        const uint64_t iDstOff = static_cast<uint64_t>(baseIndex) * sizeof(uint32_t);
+        gState.pendingUploadRanges[gState.frameSlot % kFrameSlots].add(
+            reinterpret_cast<uintptr_t>(gState.indexArena.Get()), iDstOff, iDstOff + bytes);
         gState.pendingCopies.push_back({
             srcRes, srcOff,
             gState.indexArena.Get(),
-            static_cast<uint64_t>(baseIndex) * sizeof(uint32_t),
+            iDstOff,
             bytes
         });
     }
@@ -1299,6 +1342,7 @@ bool flushUploads(CommandContext* ctx) {
 
         DeviceContext& dc = deviceContextForJni();
         UINT slot = gState.frameSlot % kFrameSlots;
+        gState.pendingUploadRanges[slot].clear();
         gState.slotPendingFence[slot] = dc.queueFenceValue + 1;
     }
 
@@ -1498,7 +1542,7 @@ bool renderPass(CommandContext* ctx, int pass,
         }
 
         UINT base = batchDescBase(slot, batchIdx);
-        writeBatchDescriptorsLocked(dev, base, gState.instanceBuf[slot].Get(),
+        writeBatchDescriptorsLocked(dev, slot, batchIdx, base, gState.instanceBuf[slot].Get(),
             baseInstOffset, totalValid, atlasTex, lightmapTex);
 
         int hdIdx = hasDepth ? 1 : 0;
@@ -1565,8 +1609,24 @@ bool renderPass(CommandContext* ctx, int pass,
         }
     }
 
-    invalidateCommandStateCaches(ctx);
+    // Targeted invalidation: shared drawHeap, OM targets, and unused VB slots stay intact.
+    ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
+    ctx->topologyCacheValid = false;
+    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    for (int i = 0; i < 16; ++i) {
+        ctx->rootCbvCacheValid[i] = false;
+    }
+    ctx->srvTableCacheValid = false;
+    ctx->srvTableRootIndex = UINT_MAX;
+    if (width > 0 && height > 0) {
+        ctx->viewportCacheValid = false;
+        ctx->scissorCacheValid = false;
+    }
+    if (cMega > 0) {
+        ctx->vbCacheValid[0] = false;
+        ctx->ibCacheValid = false;
+    }
     return true;
 }
 

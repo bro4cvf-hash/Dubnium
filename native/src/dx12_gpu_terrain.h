@@ -78,8 +78,8 @@ struct GpuSectionDesc {
     uint32_t cutoutBucketQuadCount[kSectionBucketCount];
     uint32_t translucentVertexStart;
     uint32_t translucentQuadCount;
-    uint32_t _tPad0;
-    uint32_t _tPad1;
+    uint32_t _tPad0;  // optional chunk fade-in factor float (read via asfloat) when kFrameFlagEnableFadeIn is set
+    uint32_t _tPad1;  // reserved / future per-section flags
 };
 static_assert(sizeof(GpuSectionDesc) == 176, "GpuSectionDesc must be 176 bytes");
 
@@ -89,6 +89,8 @@ static constexpr uint32_t kFrameFlagFlipY            = 1u << 1;
 static constexpr uint32_t kFrameFlagEnableBucketCull = 1u << 2;
 static constexpr uint32_t kFrameFlagEnableHiZ        = 1u << 3;
 static constexpr uint32_t kFrameFlagReverseZ         = 1u << 4;
+static constexpr uint32_t kFrameFlagEnableRgss       = 1u << 5;
+static constexpr uint32_t kFrameFlagEnableFadeIn     = 1u << 6;
 
 struct GpuFrameUniforms {
     float viewProj[16];       // JOML column-major -> HLSL row_major float4x4

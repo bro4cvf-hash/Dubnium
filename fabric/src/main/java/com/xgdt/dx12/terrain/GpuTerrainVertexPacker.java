@@ -1,5 +1,6 @@
 package com.xgdt.dx12.terrain;
 
+import com.xgdt.dx12.config.Dx12Config;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
@@ -303,6 +304,11 @@ public final class GpuTerrainVertexPacker {
                     packQuad(cutoutVb, cutoutBase + (q << 2) * MC_BLOCK_STRIDE,
                             s.cutoutOut, dstVert * stride, use20ByteVerts);
                 }
+            }
+
+            if ((solidVertCursor > 0 || cutoutVertCursor > 0)
+                    && Dx12Config.getInstance().isNearestPlaneQuadSort()) {
+                NearestPlaneOrder.sortResult(res);
             }
 
             return res;

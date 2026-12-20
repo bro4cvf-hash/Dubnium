@@ -173,7 +173,7 @@ struct SlotResources {
     }
 };
 
-SlotResources gSlots[3];
+SlotResources gSlots[kCommandRingSize];
 
 struct FrameCapture {
     bool valid = false;
@@ -455,7 +455,7 @@ bool createSlotResources(UINT renderW, UINT renderH, UINT outW, UINT outH,
     releaseSlotResources();
     // DLSS SR / DLSS-G 关闭时只分配捕获用的深度与运动矢量纹理。
     const bool needDlss = gCfg.srEnabled || gCfg.fgEnabled;
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < (int)kCommandRingSize; ++i) {
         SlotResources& s = gSlots[i];
         s.depth.Attach(createTex2D(DXGI_FORMAT_R32_FLOAT, renderW, renderH,
             D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS, err));
@@ -1136,7 +1136,7 @@ bool presentGeneratedFrames(Dx12Surface* s, CommandContext* mainCtx,
         }
     }
     if (!found) return false;
-    if (pending.count <= 0 || pending.slot < 0 || pending.slot >= 3) return false;
+    if (pending.count <= 0 || pending.slot < 0 || pending.slot >= (int)kCommandRingSize) return false;
 
     SlotResources& sr = gSlots[pending.slot];
     if (!sr.dlssValid()) return false;

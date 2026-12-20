@@ -71,7 +71,7 @@ struct OutputTexture {
     DXGI_FORMAT fmt = DXGI_FORMAT_UNKNOWN;
 };
 
-OutputTexture gOutputs[3];
+OutputTexture gOutputs[kCommandRingSize];
 
 std::mutex gMtx;
 

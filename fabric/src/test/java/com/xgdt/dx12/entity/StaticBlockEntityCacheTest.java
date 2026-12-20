@@ -139,6 +139,17 @@ class StaticBlockEntityCacheTest {
         assertFalse(StaticBlockEntityCache.isDecoratedPotEligible(true, 90L, 100L));
         assertTrue(StaticBlockEntityCache.isDecoratedPotEligible(true, 80L, 100L));
 
+        assertTrue(StaticBlockEntityCache.isDoubleChestEligible(0.0f, 0.0f));
+        assertFalse(StaticBlockEntityCache.isDoubleChestEligible(0.1f, 0.0f));
+        assertFalse(StaticBlockEntityCache.isDoubleChestEligible(0.0f, 0.1f));
+        assertFalse(StaticBlockEntityCache.isDoubleChestEligible(0.5f, 0.5f));
+
+        assertTrue(StaticBlockEntityCache.isSkullEligible(false, false, 0.0f, 0.0f));
+        assertTrue(StaticBlockEntityCache.isSkullEligible(false, false, 10.0f, 10.0f));
+        assertFalse(StaticBlockEntityCache.isSkullEligible(false, false, 10.0f, 11.0f));
+        assertFalse(StaticBlockEntityCache.isSkullEligible(false, true, 10.0f, 10.0f));
+        assertFalse(StaticBlockEntityCache.isSkullEligible(true, false, 0.0f, 0.0f));
+
         assertEquals(
             StaticBlockEntityCache.packPoseKey(1.0f, 2.0f, -3.0f),
             StaticBlockEntityCache.packPoseKey(1.0f, 2.0f, -3.0f));
@@ -236,5 +247,34 @@ class StaticBlockEntityCacheTest {
         }
         cache.finishModelCapture(true);
         assertEquals(0, cache.size());
+    }
+
+    @Test
+    void skullCaptureRoundTripAndDoubleChestCombinedLightInvalidation() {
+        StaticBlockEntityCache cache = new StaticBlockEntityCache();
+        Object skullState = new Object();
+        cache.syncFrameAndEpoch(3L, 1);
+
+        // Idle non-player skull capture round-trip via TAG_SKULL
+        cache.stagePendingPoseForTest(
+            200L, 4, 65, -2, skullState, 220, false, 1, 3L,
+            StaticBlockEntityCache.TAG_SKULL, 4.5f, 65.0f, -1.5f);
+        assertTrue(cache.beginModelCapture(new Matrix4f().translation(4.5f, 65.0f, -1.5f)));
+        ByteBuffer skullPart = ByteBuffer.wrap(makeRecord(4.5f, 65.0f, -1.5f));
+        cache.recordCapturedPart(skullPart, 0, 0);
+        cache.finishModelCapture(true);
+
+        assertEquals(1, cache.size());
+        assertNotNull(cache.getMatching(200L, skullState, 220, false, 1));
+
+        // Double chest combined light change (e.g., neighbor half brightened) invalidates cached entry
+        Object chestState = new Object();
+        int combinedLightInitial = 0x00500020;
+        int combinedLightNeighborBrighter = 0x005000E0;
+        assertTrue(cache.put(
+            201L, 10, 64, 10, chestState, combinedLightInitial, false, 1,
+            makeRecord(0.5f, 0.0f, 0.5f), new int[]{0}, 1));
+        assertNotNull(cache.getMatching(201L, chestState, combinedLightInitial, false, 1));
+        assertNull(cache.getMatching(201L, chestState, combinedLightNeighborBrighter, false, 1));
     }
 }

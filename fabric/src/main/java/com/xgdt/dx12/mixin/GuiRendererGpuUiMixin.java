@@ -141,6 +141,9 @@ public abstract class GuiRendererGpuUiMixin {
     private boolean dx12_openVanillaSeg = false;
 
     @Unique
+    private int dx12_vanillaDrawsBefore = 0;
+
+    @Unique
     private int dx12_rtWidth = 0;
 
     @Unique
@@ -236,6 +239,7 @@ public abstract class GuiRendererGpuUiMixin {
     private void dx12_gpuUiRangeHead(GuiRenderState.TraverseRange range, CallbackInfo ci) {
         this.dx12_openGpuSeg = false;
         this.dx12_openVanillaSeg = false;
+        this.dx12_vanillaDrawsBefore = 0;
         if (range == GuiRenderState.TraverseRange.BEFORE_BLUR) {
             this.dx12_inBeforeBlur = true;
             this.dx12_segTotal = 0;
@@ -279,6 +283,7 @@ public abstract class GuiRendererGpuUiMixin {
 
         // Vanilla fallback: break previousDraw batching if a GPU segment just ended
         // so the vanilla Draw starts strictly AFTER the GPU segment.
+        this.dx12_vanillaDrawsBefore = this.draws.size();
         if (this.dx12_openGpuSeg) {
             this.previousDraw = null;
             this.dx12_openGpuSeg = false;
@@ -291,11 +296,11 @@ public abstract class GuiRendererGpuUiMixin {
             return;
         }
         int drawCount = this.draws.size();
-        if (drawCount <= 0) {
+        if (drawCount <= this.dx12_vanillaDrawsBefore) {
             return;
         }
         if (!this.dx12_openVanillaSeg) {
-            dx12_pushSegment(DX12_SEG_VANILLA, drawCount - 1, drawCount);
+            dx12_pushSegment(DX12_SEG_VANILLA, this.dx12_vanillaDrawsBefore, drawCount);
             this.dx12_openVanillaSeg = true;
         } else {
             // For vanilla segments, segStart=firstDrawIdx, segCount=exclusiveEndDrawIdx
@@ -495,10 +500,10 @@ public abstract class GuiRendererGpuUiMixin {
         float m11 = pose.m11();
         float m20 = pose.m20();
         float m21 = pose.m21();
-        float rx0 = (blit.x0() * m00 + m20) * this.dx12_scaleX;
-        float ry0 = (blit.y0() * m11 + m21) * this.dx12_scaleY;
-        float rx1 = (blit.x1() * m00 + m20) * this.dx12_scaleX;
-        float ry1 = (blit.y1() * m11 + m21) * this.dx12_scaleY;
+        float rx0 = Math.round((blit.x0() * m00 + m20) * this.dx12_scaleX);
+        float ry0 = Math.round((blit.y0() * m11 + m21) * this.dx12_scaleY);
+        float rx1 = Math.round((blit.x1() * m00 + m20) * this.dx12_scaleX);
+        float ry1 = Math.round((blit.y1() * m11 + m21) * this.dx12_scaleY);
         int color = blit.color();
         return mgr.captureUiQuad(
                 rx0, ry0, rx1, ry1,
@@ -541,10 +546,10 @@ public abstract class GuiRendererGpuUiMixin {
         float m11 = pose.m11();
         float m20 = pose.m20();
         float m21 = pose.m21();
-        float rx0 = (rect.x0() * m00 + m20) * this.dx12_scaleX;
-        float ry0 = (rect.y0() * m11 + m21) * this.dx12_scaleY;
-        float rx1 = (rect.x1() * m00 + m20) * this.dx12_scaleX;
-        float ry1 = (rect.y1() * m11 + m21) * this.dx12_scaleY;
+        float rx0 = Math.round((rect.x0() * m00 + m20) * this.dx12_scaleX);
+        float ry0 = Math.round((rect.y0() * m11 + m21) * this.dx12_scaleY);
+        float rx1 = Math.round((rect.x1() * m00 + m20) * this.dx12_scaleX);
+        float ry1 = Math.round((rect.y1() * m11 + m21) * this.dx12_scaleY);
         int colTop = rect.col1();
         int colBottom = rect.col2();
         int flags = GpuUiTextManager.UI_FLAG_SOLID_NO_TEX
@@ -603,10 +608,10 @@ public abstract class GuiRendererGpuUiMixin {
         if (slot < 0) {
             return 0;
         }
-        float rx0 = consumer.vx[0] * this.dx12_scaleX;
-        float ry0 = consumer.vy[0] * this.dx12_scaleY;
-        float rx1 = consumer.vx[2] * this.dx12_scaleX;
-        float ry1 = consumer.vy[2] * this.dx12_scaleY;
+        float rx0 = Math.round(consumer.vx[0] * this.dx12_scaleX);
+        float ry0 = Math.round(consumer.vy[0] * this.dx12_scaleY);
+        float rx1 = Math.round(consumer.vx[2] * this.dx12_scaleX);
+        float ry1 = Math.round(consumer.vy[2] * this.dx12_scaleY);
         int color = consumer.vc[0];
         return mgr.captureUiQuad(
                 rx0, ry0, rx1, ry1,
@@ -659,6 +664,7 @@ public abstract class GuiRendererGpuUiMixin {
         this.dx12_inBeforeBlur = true;
         this.dx12_openGpuSeg = false;
         this.dx12_openVanillaSeg = false;
+        this.dx12_vanillaDrawsBefore = 0;
         Arrays.fill(this.dx12_texCacheHandles, 0L);
         Arrays.fill(this.dx12_texCacheSlots, -1);
     }

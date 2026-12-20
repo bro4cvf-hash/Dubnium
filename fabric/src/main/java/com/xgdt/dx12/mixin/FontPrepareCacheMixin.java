@@ -1,7 +1,10 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.PerfClock;
 import java.util.Arrays;
 import net.minecraft.client.gui.Font;
+import net.minecraft.network.chat.FontDescription;
 import net.minecraft.network.chat.Style;
 import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.FormattedCharSink;
@@ -36,6 +39,15 @@ public abstract class FontPrepareCacheMixin {
 
     @Unique
     private static final int DX12_CACHE_MAX_TEXT_LENGTH = 256;
+
+    @Unique
+    private static final byte DX12_FLAG_DROP_SHADOW = 1;
+
+    @Unique
+    private static final byte DX12_FLAG_INCLUDE_EMPTY = 2;
+
+    @Unique
+    private static final byte DX12_FLAG_OUTLINE = 8;
 
     @Unique
     private final String[] dx12_texts = new String[DX12_CACHE_SLOTS];
@@ -80,13 +92,25 @@ public abstract class FontPrepareCacheMixin {
     private int dx12_pendingYBits;
 
     @Unique
-    private Thread dx12_ownerThread;
+    private volatile Thread dx12_ownerThread;
 
     @Unique
-    private boolean dx12_singleThreaded = true;
+    private volatile boolean dx12_singleThreaded = true;
 
-    // 2-way set-associative cache for prepareText(FormattedCharSequence, ...), which is the
-    // overload GuiTextRenderState.ensurePrepared() actually calls for all HUD/GUI text in MC 26.2.
+    @Unique
+    private volatile int dx12_fontGen = PerfClock.fontGeneration;
+
+    @Unique
+    private long dx12_usedFrame = -1L;
+
+    @Unique
+    private int dx12_insertsThisFrame = 0;
+
+    // 2-way set-associative cache for prepareText(FormattedCharSequence, ...) and
+    // prepare8xTextOutline(FormattedCharSequence, ...), which MC 26.2 uses for HUD/GUI text.
+    @Unique
+    private final Object dx12_seqLock = new Object();
+
     @Unique
     private final int[][] dx12_seqCodepoints = new int[DX12_CACHE_SLOTS][];
 
@@ -121,22 +145,17 @@ public abstract class FontPrepareCacheMixin {
     private final byte[] dx12_seqLru = new byte[DX12_CACHE_SETS];
 
     @Unique
-    private final SeqCollector dx12_seqCollector = new SeqCollector(DX12_CACHE_MAX_TEXT_LENGTH);
+    private long dx12_seqUsedFrame = -1L;
 
     @Unique
-    private boolean dx12_seqStoreOnReturn = false;
+    private int dx12_seqInsertsThisFrame = 0;
 
     @Unique
-    private int dx12_seqPendingHash;
+    private static final ThreadLocal<SeqState> DX12_MT_SEQ_STATE =
+            ThreadLocal.withInitial(() -> new SeqState(DX12_CACHE_MAX_TEXT_LENGTH));
 
     @Unique
-    private int dx12_seqPendingXBits;
-
-    @Unique
-    private int dx12_seqPendingYBits;
-
-    @Unique
-    private byte dx12_seqPendingFlags;
+    private final SeqState dx12_seqState = new SeqState(DX12_CACHE_MAX_TEXT_LENGTH);
 
     @Shadow
     public abstract boolean isBidirectional();
@@ -177,8 +196,10 @@ public abstract class FontPrepareCacheMixin {
 
         Font.PreparedText cached;
         if (this.dx12_singleThreaded && current == owner) {
+            dx12_checkFontGeneration();
             cached = dx12_lookup(h, text, xBits, yBits, color, dropShadow, backgroundColor);
         } else {
+            dx12_checkFontGeneration();
             synchronized (this.dx12_cacheLock) {
                 cached = dx12_lookup(h, text, xBits, yBits, color, dropShadow, backgroundColor);
             }
@@ -259,6 +280,36 @@ public abstract class FontPrepareCacheMixin {
     }
 
     @Unique
+    private void dx12_checkFontGeneration() {
+        int gen = PerfClock.fontGeneration;
+        if (gen == this.dx12_fontGen) {
+            return;
+        }
+        synchronized (this.dx12_cacheLock) {
+            synchronized (this.dx12_seqLock) {
+                if (gen == this.dx12_fontGen) {
+                    return;
+                }
+                Arrays.fill(this.dx12_texts, null);
+                Arrays.fill(this.dx12_values, null);
+                Arrays.fill(this.dx12_lru, (byte) 0);
+                this.dx12_usedFrame = -1L;
+                this.dx12_insertsThisFrame = 0;
+
+                Arrays.fill(this.dx12_seqCodepoints, null);
+                Arrays.fill(this.dx12_seqStyles, null);
+                Arrays.fill(this.dx12_seqLengths, 0);
+                Arrays.fill(this.dx12_seqValues, null);
+                Arrays.fill(this.dx12_seqLru, (byte) 0);
+                this.dx12_seqUsedFrame = -1L;
+                this.dx12_seqInsertsThisFrame = 0;
+
+                this.dx12_fontGen = gen;
+            }
+        }
+    }
+
+    @Unique
     private void dx12_store(
             int h,
             String text,
@@ -268,6 +319,17 @@ public abstract class FontPrepareCacheMixin {
             boolean dropShadow,
             int backgroundColor,
             Font.PreparedText value) {
+        if (Dx12Config.getInstance().isFontAntiThrash()) {
+            long curFrame = PerfClock.frame;
+            if (curFrame != this.dx12_usedFrame) {
+                this.dx12_usedFrame = curFrame;
+                this.dx12_insertsThisFrame = 0;
+            }
+            if (this.dx12_insertsThisFrame >= DX12_CACHE_SLOTS) {
+                return;
+            }
+            this.dx12_insertsThisFrame++;
+        }
         int set = (h ^ (h >>> 16)) & DX12_CACHE_SET_MASK;
         int way = this.dx12_lru[set] & 1;
         int slot = (set << 1) + way;
@@ -307,52 +369,9 @@ public abstract class FontPrepareCacheMixin {
             boolean includeEmpty,
             int backgroundColor,
             CallbackInfoReturnable<Font.PreparedText> cir) {
-        this.dx12_seqStoreOnReturn = false;
-        if (text == null || text == FormattedCharSequence.EMPTY) {
-            return;
-        }
-        Thread current = Thread.currentThread();
-        Thread owner = this.dx12_ownerThread;
-        if (owner == null) {
-            this.dx12_ownerThread = current;
-            owner = current;
-        } else if (owner != current) {
-            this.dx12_singleThreaded = false;
-        }
-        if (!this.dx12_singleThreaded || current != owner) {
-            return;
-        }
-
-        SeqCollector collector = this.dx12_seqCollector;
-        collector.reset();
-        text.accept(collector);
-        if (collector.aborted || collector.len == 0) {
-            collector.clearStyleRefs();
-            return;
-        }
-
-        int xBits = x == 0.0f ? 0 : Float.floatToRawIntBits(x);
-        int yBits = y == 0.0f ? 0 : Float.floatToRawIntBits(y);
-        byte flags = (byte) ((dropShadow ? 1 : 0) | (includeEmpty ? 2 : 0));
-        int h = collector.hash;
-        h = 31 * h + xBits;
-        h = 31 * h + yBits;
-        h = 31 * h + color;
-        h = 31 * h + flags;
-        h = 31 * h + backgroundColor;
-
-        Font.PreparedText cached =
-                dx12_seqLookup(h, collector, xBits, yBits, color, flags, backgroundColor);
-        if (cached != null) {
-            collector.clearStyleRefs();
-            cir.setReturnValue(cached);
-            return;
-        }
-        this.dx12_seqPendingHash = h;
-        this.dx12_seqPendingXBits = xBits;
-        this.dx12_seqPendingYBits = yBits;
-        this.dx12_seqPendingFlags = flags;
-        this.dx12_seqStoreOnReturn = true;
+        byte flags =
+                (byte) ((dropShadow ? DX12_FLAG_DROP_SHADOW : 0) | (includeEmpty ? DX12_FLAG_INCLUDE_EMPTY : 0));
+        dx12_seqCacheGetCommon(text, x, y, color, flags, backgroundColor, cir);
     }
 
     @Inject(
@@ -368,22 +387,138 @@ public abstract class FontPrepareCacheMixin {
             boolean includeEmpty,
             int backgroundColor,
             CallbackInfoReturnable<Font.PreparedText> cir) {
-        if (!this.dx12_seqStoreOnReturn) {
+        dx12_seqCachePutCommon(color, backgroundColor, cir);
+    }
+
+    @Inject(
+            method = "prepare8xTextOutline(Lnet/minecraft/util/FormattedCharSequence;FFI)Lnet/minecraft/client/gui/Font$PreparedText;",
+            at = @At("HEAD"),
+            cancellable = true,
+            remap = false)
+    private void dx12_prepare8xTextOutlineCacheGet(
+            FormattedCharSequence text,
+            float x,
+            float y,
+            int color,
+            CallbackInfoReturnable<Font.PreparedText> cir) {
+        dx12_seqCacheGetCommon(text, x, y, color, DX12_FLAG_OUTLINE, 0, cir);
+    }
+
+    @Inject(
+            method = "prepare8xTextOutline(Lnet/minecraft/util/FormattedCharSequence;FFI)Lnet/minecraft/client/gui/Font$PreparedText;",
+            at = @At("RETURN"),
+            remap = false)
+    private void dx12_prepare8xTextOutlineCachePut(
+            FormattedCharSequence text,
+            float x,
+            float y,
+            int color,
+            CallbackInfoReturnable<Font.PreparedText> cir) {
+        dx12_seqCachePutCommon(color, 0, cir);
+    }
+
+    @Unique
+    private SeqState dx12_seqStateFor(Thread current) {
+        Thread owner = this.dx12_ownerThread;
+        if (owner == null) {
+            this.dx12_ownerThread = current;
+            owner = current;
+        } else if (owner != current) {
+            this.dx12_singleThreaded = false;
+        }
+        return current == owner ? this.dx12_seqState : DX12_MT_SEQ_STATE.get();
+    }
+
+    @Unique
+    private void dx12_seqCacheGetCommon(
+            FormattedCharSequence text,
+            float x,
+            float y,
+            int color,
+            byte flags,
+            int backgroundColor,
+            CallbackInfoReturnable<Font.PreparedText> cir) {
+        Thread current = Thread.currentThread();
+        SeqState state = dx12_seqStateFor(current);
+        state.storeOnReturn = false;
+        if (text == null || text == FormattedCharSequence.EMPTY || this.isBidirectional()) {
             return;
         }
-        this.dx12_seqStoreOnReturn = false;
-        SeqCollector collector = this.dx12_seqCollector;
+
+        SeqCollector collector = state.collector;
+        collector.reset();
+        text.accept(collector);
+        if (collector.aborted || collector.len == 0) {
+            collector.clearStyleRefs();
+            return;
+        }
+
+        int xBits = x == 0.0f ? 0 : Float.floatToRawIntBits(x);
+        int yBits = y == 0.0f ? 0 : Float.floatToRawIntBits(y);
+        int h = collector.hash;
+        h = 31 * h + xBits;
+        h = 31 * h + yBits;
+        h = 31 * h + color;
+        h = 31 * h + flags;
+        h = 31 * h + backgroundColor;
+
+        dx12_checkFontGeneration();
+
+        Font.PreparedText cached;
+        if (this.dx12_singleThreaded && current == this.dx12_ownerThread) {
+            cached = dx12_seqLookup(h, collector, xBits, yBits, color, flags, backgroundColor);
+        } else {
+            synchronized (this.dx12_seqLock) {
+                cached = dx12_seqLookup(h, collector, xBits, yBits, color, flags, backgroundColor);
+            }
+        }
+        if (cached != null) {
+            collector.clearStyleRefs();
+            cir.setReturnValue(cached);
+            return;
+        }
+        state.pendingHash = h;
+        state.pendingXBits = xBits;
+        state.pendingYBits = yBits;
+        state.pendingFlags = flags;
+        state.storeOnReturn = true;
+    }
+
+    @Unique
+    private void dx12_seqCachePutCommon(
+            int color, int backgroundColor, CallbackInfoReturnable<Font.PreparedText> cir) {
+        Thread current = Thread.currentThread();
+        SeqState state = dx12_seqStateFor(current);
+        if (!state.storeOnReturn) {
+            return;
+        }
+        state.storeOnReturn = false;
+        SeqCollector collector = state.collector;
         Font.PreparedText result = cir.getReturnValue();
-        if (result != null && this.dx12_singleThreaded && Thread.currentThread() == this.dx12_ownerThread) {
-            dx12_seqStore(
-                    this.dx12_seqPendingHash,
-                    collector,
-                    this.dx12_seqPendingXBits,
-                    this.dx12_seqPendingYBits,
-                    color,
-                    this.dx12_seqPendingFlags,
-                    backgroundColor,
-                    result);
+        if (result != null) {
+            if (this.dx12_singleThreaded && current == this.dx12_ownerThread) {
+                dx12_seqStore(
+                        state.pendingHash,
+                        collector,
+                        state.pendingXBits,
+                        state.pendingYBits,
+                        color,
+                        state.pendingFlags,
+                        backgroundColor,
+                        result);
+            } else {
+                synchronized (this.dx12_seqLock) {
+                    dx12_seqStore(
+                            state.pendingHash,
+                            collector,
+                            state.pendingXBits,
+                            state.pendingYBits,
+                            color,
+                            state.pendingFlags,
+                            backgroundColor,
+                            result);
+                }
+            }
         }
         collector.clearStyleRefs();
     }
@@ -446,12 +581,39 @@ public abstract class FontPrepareCacheMixin {
             byte flags,
             int backgroundColor,
             Font.PreparedText value) {
+        if (Dx12Config.getInstance().isFontAntiThrash()) {
+            long curFrame = PerfClock.frame;
+            if (curFrame != this.dx12_seqUsedFrame) {
+                this.dx12_seqUsedFrame = curFrame;
+                this.dx12_seqInsertsThisFrame = 0;
+            }
+            if (this.dx12_seqInsertsThisFrame >= DX12_CACHE_SLOTS) {
+                return;
+            }
+            this.dx12_seqInsertsThisFrame++;
+        }
         int set = (h ^ (h >>> 16)) & DX12_CACHE_SET_MASK;
         int way = this.dx12_seqLru[set] & 1;
         int slot = (set << 1) + way;
         int len = collector.len;
-        this.dx12_seqCodepoints[slot] = Arrays.copyOf(collector.codepoints, len);
-        this.dx12_seqStyles[slot] = Arrays.copyOf(collector.styles, len);
+        int[] dstCp = this.dx12_seqCodepoints[slot];
+        if (dstCp == null || dstCp.length < len) {
+            dstCp = Arrays.copyOf(collector.codepoints, len);
+            this.dx12_seqCodepoints[slot] = dstCp;
+        } else {
+            System.arraycopy(collector.codepoints, 0, dstCp, 0, len);
+        }
+        Style[] dstSt = this.dx12_seqStyles[slot];
+        if (dstSt == null || dstSt.length < len) {
+            dstSt = Arrays.copyOf(collector.styles, len);
+            this.dx12_seqStyles[slot] = dstSt;
+        } else {
+            System.arraycopy(collector.styles, 0, dstSt, 0, len);
+            int prevLen = this.dx12_seqLengths[slot];
+            for (int i = len; i < prevLen; i++) {
+                dstSt[i] = null;
+            }
+        }
         this.dx12_seqLengths[slot] = len;
         this.dx12_seqXBits[slot] = xBits;
         this.dx12_seqYBits[slot] = yBits;
@@ -461,6 +623,20 @@ public abstract class FontPrepareCacheMixin {
         this.dx12_seqHashes[slot] = h;
         this.dx12_seqValues[slot] = value;
         this.dx12_seqLru[set] = (byte) (way ^ 1);
+    }
+
+    @Unique
+    private static final class SeqState {
+        final SeqCollector collector;
+        boolean storeOnReturn;
+        int pendingHash;
+        int pendingXBits;
+        int pendingYBits;
+        byte pendingFlags;
+
+        SeqState(int maxLen) {
+            this.collector = new SeqCollector(maxLen);
+        }
     }
 
     @Unique
@@ -492,7 +668,7 @@ public abstract class FontPrepareCacheMixin {
 
         @Override
         public boolean accept(int index, Style style, int codePoint) {
-            if (style.isObfuscated()) {
+            if (style.isObfuscated() || !(style.getFont() instanceof FontDescription.Resource)) {
                 this.aborted = true;
                 return false;
             }

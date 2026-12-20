@@ -2,6 +2,7 @@ package com.xgdt.dx12.entity;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.xgdt.dx12.config.Dx12Config;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.nio.ByteBuffer;
@@ -12,16 +13,21 @@ import net.minecraft.client.renderer.blockentity.state.BellRenderState;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.blockentity.state.ChestRenderState;
 import net.minecraft.client.renderer.blockentity.state.ShulkerBoxRenderState;
+import net.minecraft.client.renderer.blockentity.state.SkullBlockRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.AbstractSkullBlock;
 import net.minecraft.world.level.block.ChestBlock;
+import net.minecraft.world.level.block.SkullBlock;
 import net.minecraft.world.level.block.entity.BellBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
+import net.minecraft.world.level.block.entity.SkullBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
 import net.minecraft.world.phys.Vec3;
@@ -32,8 +38,9 @@ import org.joml.Matrix4fc;
  * EBE-style retained static block entity instance cache.
  *
  * <p>Caches pre-baked 96-byte {@link GpuEntityManager} part records for stationary, closed block
- * entities (single chests, ender chests, closed shulker boxes, idle bells) with world-origin
- * translation subtracted out. On subsequent frames, cache hits emit directly into
+ * entities (single and paired double chests, ender chests, closed shulker boxes, idle bells,
+ * and idle non-player skulls) with world-origin translation subtracted out. On subsequent frames,
+ * cache hits emit directly into
  * {@link GpuEntityManager} pass buffers with {@code +(wx - camX, wy - camY, wz - camZ)},
  * skipping {@code extractRenderState}, {@code submit}, {@code model.setupAnim}, texture lookup,
  * and {@code ModelPart} traversal entirely.
@@ -64,6 +71,7 @@ public final class StaticBlockEntityCache {
     public static final int TAG_CHEST = 1;
     public static final int TAG_SHULKER = 2;
     public static final int TAG_BELL = 3;
+    public static final int TAG_SKULL = 4;
 
     private static final float POSE_MATCH_EPS = 1.0e-4f;
     private static final float POSE_QUANTIZE_SCALE = 16.0f;
@@ -150,11 +158,12 @@ public final class StaticBlockEntityCache {
         float poseTz;
     }
 
-    private final Long2ObjectOpenHashMap<CachedEntry> entries = new Long2ObjectOpenHashMap<>(256);
+    private final Long2ObjectLinkedOpenHashMap<CachedEntry> entries = new Long2ObjectLinkedOpenHashMap<>(256);
     private final Long2ObjectOpenHashMap<LongArrayList> chunkIndex = new Long2ObjectOpenHashMap<>(64);
     private final Long2ObjectOpenHashMap<PendingCapture> pendingByPos = new Long2ObjectOpenHashMap<>(64);
     private final Long2ObjectOpenHashMap<PendingCapture> pendingByPose = new Long2ObjectOpenHashMap<>(64);
     private final Matrix4f scratchPose = new Matrix4f();
+    private final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
 
     private Object currentLevel;
     private int cachedEpoch = 1;
@@ -187,6 +196,14 @@ public final class StaticBlockEntityCache {
 
     public static boolean isChestEligible(boolean isSingle, float openNess) {
         return isSingle && openNess == 0.0f;
+    }
+
+    public static boolean isDoubleChestEligible(float selfOpenNess, float neighborOpenNess) {
+        return selfOpenNess == 0.0f && neighborOpenNess == 0.0f;
+    }
+
+    public static boolean isSkullEligible(boolean isPlayerSkull, boolean isPowered, float animAt0, float animAt1) {
+        return !isPlayerSkull && !isPowered && animAt0 == animAt1;
     }
 
     public static boolean isShulkerEligible(boolean isClosed, float progress) {
@@ -253,6 +270,7 @@ public final class StaticBlockEntityCache {
             return null;
         }
         if (entry.matches(blockState, lightPacked, xmasFlag, epoch)) {
+            this.entries.getAndMoveToLast(posKey);
             entry.lastAccessFrame = this.lastFrameSerial;
             return entry;
         }
@@ -274,7 +292,7 @@ public final class StaticBlockEntityCache {
         CachedEntry entry = new CachedEntry(posKey, wx, wy, wz, blockState,
             lightPacked, xmasFlag, epoch, records, passes, partCount);
         entry.lastAccessFrame = this.lastFrameSerial;
-        this.entries.put(posKey, entry);
+        this.entries.putAndMoveToLast(posKey, entry);
         if (existing == null) {
             long chunkKey = packChunkKey(wx >> 4, wz >> 4);
             LongArrayList list = this.chunkIndex.get(chunkKey);
@@ -292,11 +310,16 @@ public final class StaticBlockEntityCache {
         if (removed == null) {
             return false;
         }
+        removeFromChunkIndex(removed);
+        return true;
+    }
+
+    private void removeFromChunkIndex(CachedEntry removed) {
         long chunkKey = packChunkKey(removed.wx >> 4, removed.wz >> 4);
         LongArrayList list = this.chunkIndex.get(chunkKey);
         if (list != null) {
             for (int i = list.size() - 1; i >= 0; i--) {
-                if (list.getLong(i) == posKey) {
+                if (list.getLong(i) == removed.posKey) {
                     int last = list.size() - 1;
                     if (i != last) {
                         list.set(i, list.getLong(last));
@@ -309,7 +332,6 @@ public final class StaticBlockEntityCache {
                 this.chunkIndex.remove(chunkKey);
             }
         }
-        return true;
     }
 
     public int evictChunk(int chunkX, int chunkZ) {
@@ -335,17 +357,12 @@ public final class StaticBlockEntityCache {
         if (this.entries.isEmpty()) {
             return false;
         }
-        long oldestKey = 0L;
-        long oldestFrame = Long.MAX_VALUE;
-        boolean found = false;
-        for (CachedEntry entry : this.entries.values()) {
-            if (!found || entry.lastAccessFrame < oldestFrame) {
-                oldestFrame = entry.lastAccessFrame;
-                oldestKey = entry.posKey;
-                found = true;
-            }
+        CachedEntry removed = this.entries.removeFirst();
+        if (removed == null) {
+            return false;
         }
-        return found && invalidate(oldestKey);
+        removeFromChunkIndex(removed);
+        return true;
     }
 
     public void clear() {
@@ -420,16 +437,49 @@ public final class StaticBlockEntityCache {
         BlockState state = blockEntity.getBlockState();
         boolean xmasFlag = false;
 
-        int modelTypeTag = getEligibleModelTypeTag(blockEntity, state, partialTick);
-        if (modelTypeTag == TAG_NONE) {
-            invalidate(posKey);
-            return false;
-        }
-        if (blockEntity instanceof ChestBlockEntity) {
-            xmasFlag = ChestRenderer.xmasTextures();
-        }
-
         int lightPacked = LightCoordsUtil.getLightCoords(level, pos);
+        int modelTypeTag;
+        if (blockEntity instanceof ChestBlockEntity chest) {
+            if (!state.hasProperty(ChestBlock.TYPE) || !state.hasProperty(ChestBlock.FACING)) {
+                invalidate(posKey);
+                return false;
+            }
+            ChestType chestType = state.getValue(ChestBlock.TYPE);
+            if (chestType == ChestType.SINGLE) {
+                if (!isChestEligible(true, chest.getOpenNess(partialTick))) {
+                    invalidate(posKey);
+                    return false;
+                }
+            } else {
+                Direction connected = ChestBlock.getConnectedDirection(state);
+                this.scratchPos.setWithOffset(pos, connected);
+                BlockEntity neighborBe = level.getBlockEntity(this.scratchPos);
+                if (!(neighborBe instanceof ChestBlockEntity neighborChest)) {
+                    invalidate(posKey);
+                    return false;
+                }
+                BlockState neighborState = neighborChest.getBlockState();
+                if (!neighborState.is(state.getBlock())
+                        || !neighborState.hasProperty(ChestBlock.TYPE)
+                        || !neighborState.hasProperty(ChestBlock.FACING)
+                        || neighborState.getValue(ChestBlock.FACING) != state.getValue(ChestBlock.FACING)
+                        || neighborState.getValue(ChestBlock.TYPE) != chestType.getOpposite()
+                        || !isDoubleChestEligible(chest.getOpenNess(partialTick), neighborChest.getOpenNess(partialTick))) {
+                    invalidate(posKey);
+                    return false;
+                }
+                // Matches BrightnessCombiner.acceptDouble(first, second) -> LightCoordsUtil.max(lightA, lightB).
+                lightPacked = LightCoordsUtil.max(lightPacked, LightCoordsUtil.getLightCoords(level, this.scratchPos));
+            }
+            modelTypeTag = TAG_CHEST;
+            xmasFlag = ChestRenderer.xmasTextures();
+        } else {
+            modelTypeTag = getEligibleModelTypeTag(blockEntity, state, partialTick);
+            if (modelTypeTag == TAG_NONE) {
+                invalidate(posKey);
+                return false;
+            }
+        }
         CachedEntry hit = getMatching(posKey, state, lightPacked, xmasFlag, epoch);
         if (hit != null) {
             float dx = (float) (hit.wx - cameraPos.x);
@@ -483,6 +533,14 @@ public final class StaticBlockEntityCache {
         if (blockEntity instanceof BellBlockEntity bell) {
             return isBellEligible(bell.shaking) ? TAG_BELL : TAG_NONE;
         }
+        if (blockEntity instanceof SkullBlockEntity skull
+                && state.getBlock() instanceof AbstractSkullBlock skullBlock) {
+            boolean isPlayerSkull = skullBlock.getType() == SkullBlock.Types.PLAYER;
+            boolean isPowered = state.hasProperty(SkullBlock.POWERED) && state.getValue(SkullBlock.POWERED);
+            return isSkullEligible(isPlayerSkull, isPowered, skull.getAnimation(0.0f), skull.getAnimation(1.0f))
+                ? TAG_SKULL
+                : TAG_NONE;
+        }
         return TAG_NONE;
     }
 
@@ -522,6 +580,11 @@ public final class StaticBlockEntityCache {
             if (pc.modelTypeTag != TAG_BELL) {
                 return;
             }
+        } else if (state instanceof SkullBlockRenderState srs && srs.transformation != null) {
+            if (pc.modelTypeTag != TAG_SKULL) {
+                return;
+            }
+            pose.mul(srs.transformation.getMatrix());
         } else {
             return;
         }

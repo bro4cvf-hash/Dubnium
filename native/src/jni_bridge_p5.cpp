@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "dx12_device.h"
+#include "dx12_reflex.h"
 #include "ngx_dlss.h"
 #include "ngx_dlss_render.h"
 #include "xess_render.h"
@@ -233,6 +234,40 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12GetXessStatus(
     JNIEnv* env, jclass) {
     std::string text = xessStatusText();
     return env->NewStringUTF(text.c_str());
+}
+
+// Reflex AntiLag low-latency frame pacing JNI bridge.
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReflexSetConfig(
+    JNIEnv*, jclass, jint mode, jint backend, jint offsetUs, jint fpsLimit) {
+    ReflexConfig cfg;
+    cfg.mode = (int)mode;
+    cfg.backend = (int)backend;
+    cfg.offsetUs = (int)offsetUs;
+    cfg.fpsLimit = (int)fpsLimit;
+    reflexSetConfig(cfg);
+}
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReflexBeginFrame(
+    JNIEnv*, jclass, jint fpsLimit) {
+    reflexBeginFrame((int)fpsLimit);
+}
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReflexMarker(
+    JNIEnv*, jclass, jint markerType) {
+    if (markerType >= 0 && markerType <= 6) {
+        reflexMark(static_cast<ReflexMarkerType>(markerType));
+    }
+}
+
+JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReflexGetStatus(
+    JNIEnv* env, jclass) {
+    std::string text = reflexStatusText();
+    return env->NewStringUTF(text.c_str());
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12ReflexIsActive(
+    JNIEnv*, jclass) {
+    return reflexIsActive() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12PresentSurface(

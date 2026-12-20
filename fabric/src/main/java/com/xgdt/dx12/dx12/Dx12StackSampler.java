@@ -28,7 +28,7 @@ import java.util.concurrent.atomic.LongAdder;
  * （约 1~2%），仅用于诊断，DX12_PROF=1 时才启用。
  */
 public final class Dx12StackSampler {
-    private static final long INTERVAL_MS = 2L;
+    private static final long INTERVAL_MS = 10L;
     /** 每个 key 保存一份栈摘要，上限防止异常增长。 */
     private static final int STACK_CAP = 512;
     /** 栈摘要展示的层数。 */
@@ -57,7 +57,7 @@ public final class Dx12StackSampler {
         started = true;
         sampler = new Thread(Dx12StackSampler::loop, "dx12-stack-sampler");
         sampler.setDaemon(true);
-        sampler.setPriority(Thread.MAX_PRIORITY);
+        sampler.setPriority(Thread.NORM_PRIORITY - 1);
         sampler.start();
     }
 

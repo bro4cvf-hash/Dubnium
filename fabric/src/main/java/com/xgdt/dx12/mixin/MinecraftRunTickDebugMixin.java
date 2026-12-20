@@ -1,5 +1,6 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12Native;
@@ -27,10 +28,16 @@ public class MinecraftRunTickDebugMixin {
         if (encoder != null) {
             encoder.flushDeferredCallbacks();
         }
+        Minecraft mc = (Minecraft) (Object) this;
+        // Reflex AntiLag: sleep at frame start strictly before input polling / simulation.
+        if (Dx12Backend.isReflexActive() && Dx12Native.isLoaded()) {
+            int fpsLimit = (mc.options != null) ? mc.options.framerateLimit().get() : 0;
+            Dx12Native.dx12ReflexBeginFrame(fpsLimit);
+            Dx12Native.dx12ReflexMarker(6); // INPUT_SAMPLE
+        }
         if (!Dx12Native.LOG_VERBOSE) {
             return;
         }
-        Minecraft mc = (Minecraft) (Object) this;
         java.lang.reflect.Field levelField, tickCountField, loadField, pendingField, serverField;
         Object level = null;
         long tickCount = 0L;

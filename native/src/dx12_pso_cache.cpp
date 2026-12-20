@@ -857,6 +857,55 @@ void hashDepthStencilState(Hasher128& h, const D3D12_DEPTH_STENCIL_DESC& d) {
     hashDepthStencilOp(h, d.BackFace);
 }
 
+void hashStreamOutputDesc(Hasher128& h, const D3D12_STREAM_OUTPUT_DESC& so) {
+    h.feedPod(so.NumEntries);
+    h.feedPod(so.NumStrides);
+    h.feedPod(so.RasterizedStream);
+    for (UINT i = 0; i < so.NumEntries && so.pSODeclaration; ++i) {
+        const auto& e = so.pSODeclaration[i];
+        h.feedPod(e.Stream);
+        h.feedCString(e.SemanticName);
+        h.feedPod(e.SemanticIndex);
+        h.feedPod(e.StartComponent);
+        h.feedPod(e.ComponentCount);
+        h.feedPod(e.OutputSlot);
+    }
+    for (UINT i = 0; i < so.NumStrides && so.pBufferStrides; ++i) {
+        h.feedPod(so.pBufferStrides[i]);
+    }
+}
+
+void hashInputLayoutDesc(Hasher128& h, const D3D12_INPUT_LAYOUT_DESC& il) {
+    h.feedU32(il.NumElements);
+    if (il.pInputElementDescs) {
+        for (UINT i = 0; i < il.NumElements; ++i) {
+            const auto& el = il.pInputElementDescs[i];
+            h.feedCString(el.SemanticName);
+            h.feedU32(el.SemanticIndex);
+            h.feedPod(el.Format);
+            h.feedU32(el.InputSlot);
+            h.feedU32(el.AlignedByteOffset);
+            h.feedPod(el.InputSlotClass);
+            h.feedU32(el.InstanceDataStepRate);
+        }
+    }
+}
+
+size_t alignUp(size_t value, size_t alignment) {
+    return (value + (alignment - 1u)) & ~(alignment - 1u);
+}
+
+template <typename T>
+bool readStreamSubobject(const uint8_t* base, size_t totalBytes, size_t& offset, T& outVal) {
+    const size_t innerOff = alignUp(offset + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE), alignof(T));
+    if (innerOff + sizeof(T) > totalBytes) {
+        return false;
+    }
+    std::memcpy(&outVal, base + innerOff, sizeof(T));
+    offset = alignUp(innerOff + sizeof(T), sizeof(void*));
+    return true;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -1254,6 +1303,180 @@ Key128 computeComputePsoKey(const D3D12_COMPUTE_PIPELINE_STATE_DESC& desc,
     return h.finish();
 }
 
+Key128 computePipelineStreamKey(const D3D12_PIPELINE_STATE_STREAM_DESC& streamDesc,
+                                const void* rootSigId,
+                                size_t rootSigIdLen,
+                                uint32_t variantTag) {
+    Hasher128 h;
+    h.feedCString("DX12MC_SPSO_V1");
+    h.feedU32(variantTag);
+
+    h.feedU64(static_cast<uint64_t>(rootSigIdLen));
+    if (rootSigId && rootSigIdLen > 0) h.feed(rootSigId, rootSigIdLen);
+
+    h.feedU64(static_cast<uint64_t>(streamDesc.SizeInBytes));
+    if (!streamDesc.pPipelineStateSubobjectStream || streamDesc.SizeInBytes == 0) {
+        return h.finish();
+    }
+
+    const uint8_t* base = static_cast<const uint8_t*>(streamDesc.pPipelineStateSubobjectStream);
+    const size_t total = streamDesc.SizeInBytes;
+    size_t offset = 0;
+
+    while (offset + sizeof(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE) <= total) {
+        D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type{};
+        std::memcpy(&type, base + offset, sizeof(type));
+        h.feedU32(static_cast<uint32_t>(type));
+
+        bool ok = false;
+        switch (type) {
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE: {
+                ID3D12RootSignature* rs = nullptr;
+                ok = readStreamSubobject(base, total, offset, rs);
+                // Pointer value is unstable across launches; rely on rootSigId instead.
+                h.feedU32(rs ? 1u : 0u);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_HS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_GS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS:
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS: {
+                D3D12_SHADER_BYTECODE bc{};
+                ok = readStreamSubobject(base, total, offset, bc);
+                if (ok) hashShaderBytecode(h, bc);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_STREAM_OUTPUT: {
+                D3D12_STREAM_OUTPUT_DESC so{};
+                ok = readStreamSubobject(base, total, offset, so);
+                if (ok) hashStreamOutputDesc(h, so);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND: {
+                D3D12_BLEND_DESC b{};
+                ok = readStreamSubobject(base, total, offset, b);
+                if (ok) hashBlendState(h, b);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_MASK: {
+                UINT mask = 0;
+                ok = readStreamSubobject(base, total, offset, mask);
+                if (ok) h.feedU32(mask);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER: {
+                D3D12_RASTERIZER_DESC r{};
+                ok = readStreamSubobject(base, total, offset, r);
+                if (ok) hashRasterizerState(h, r);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL: {
+                D3D12_DEPTH_STENCIL_DESC ds{};
+                ok = readStreamSubobject(base, total, offset, ds);
+                if (ok) hashDepthStencilState(h, ds);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL1: {
+                D3D12_DEPTH_STENCIL_DESC1 ds1{};
+                ok = readStreamSubobject(base, total, offset, ds1);
+                if (ok) {
+                    D3D12_DEPTH_STENCIL_DESC ds0{};
+                    std::memcpy(&ds0, &ds1, sizeof(ds0));
+                    hashDepthStencilState(h, ds0);
+                    h.feedI32(static_cast<int32_t>(ds1.DepthBoundsTestEnable));
+                }
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_INPUT_LAYOUT: {
+                D3D12_INPUT_LAYOUT_DESC il{};
+                ok = readStreamSubobject(base, total, offset, il);
+                if (ok) hashInputLayoutDesc(h, il);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_IB_STRIP_CUT_VALUE: {
+                D3D12_INDEX_BUFFER_STRIP_CUT_VALUE v{};
+                ok = readStreamSubobject(base, total, offset, v);
+                if (ok) h.feedPod(v);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY: {
+                D3D12_PRIMITIVE_TOPOLOGY_TYPE v{};
+                ok = readStreamSubobject(base, total, offset, v);
+                if (ok) h.feedPod(v);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS: {
+                D3D12_RT_FORMAT_ARRAY rtf{};
+                ok = readStreamSubobject(base, total, offset, rtf);
+                if (ok) {
+                    h.feedU32(rtf.NumRenderTargets);
+                    for (UINT i = 0; i < 8u; ++i) {
+                        h.feedPod(rtf.RTFormats[i]);
+                    }
+                }
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT: {
+                DXGI_FORMAT fmt{};
+                ok = readStreamSubobject(base, total, offset, fmt);
+                if (ok) h.feedPod(fmt);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_SAMPLE_DESC: {
+                DXGI_SAMPLE_DESC sd{};
+                ok = readStreamSubobject(base, total, offset, sd);
+                if (ok) h.feedPod(sd);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_NODE_MASK: {
+                UINT nodeMask = 0;
+                ok = readStreamSubobject(base, total, offset, nodeMask);
+                if (ok) h.feedU32(nodeMask);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_CACHED_PSO: {
+                D3D12_CACHED_PIPELINE_STATE cached{};
+                ok = readStreamSubobject(base, total, offset, cached);
+                // Ignore cached blob pointer; PipelineLibrary owns caching.
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_FLAGS: {
+                D3D12_PIPELINE_STATE_FLAGS flags{};
+                ok = readStreamSubobject(base, total, offset, flags);
+                if (ok) h.feedPod(flags);
+                break;
+            }
+            case D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_VIEW_INSTANCING: {
+                D3D12_VIEW_INSTANCING_DESC vi{};
+                ok = readStreamSubobject(base, total, offset, vi);
+                if (ok) {
+                    h.feedU32(vi.ViewInstanceCount);
+                    h.feedPod(vi.Flags);
+                    if (vi.pViewInstanceLocations) {
+                        for (UINT i = 0; i < vi.ViewInstanceCount; ++i) {
+                            h.feedPod(vi.pViewInstanceLocations[i]);
+                        }
+                    }
+                }
+                break;
+            }
+            default:
+                // Unknown subobject type: cannot determine stride safely.
+                ok = false;
+                break;
+        }
+        if (!ok) {
+            break;
+        }
+    }
+
+    return h.finish();
+}
+
 HRESULT getOrCreateGraphicsPso(ID3D12Device* device,
                                const Key128& key,
                                const D3D12_GRAPHICS_PIPELINE_STATE_DESC& desc,
@@ -1357,6 +1580,63 @@ HRESULT getOrCreateComputePso(ID3D12Device* device,
                     st.dirty.store(true, std::memory_order_release);
                 } else if (storeHr != E_INVALIDARG) {
                     dbgLogInfo("[PSOCache] StorePipeline(C,%s) hr=0x%08X",
+                               wideToUtf8(nameW).c_str(), static_cast<unsigned>(storeHr));
+                }
+            }
+        }
+    }
+    return S_OK;
+}
+
+HRESULT getOrCreatePipelineStream(ID3D12Device2* device2,
+                                  const Key128& key,
+                                  const D3D12_PIPELINE_STATE_STREAM_DESC& streamDesc,
+                                  REFIID riid,
+                                  void** ppPipelineState) {
+    if (!device2 || !ppPipelineState) return E_INVALIDARG;
+    *ppPipelineState = nullptr;
+
+    auto& st = state();
+    const std::wstring nameW = formatKeyHexW(key);
+
+    // 1) 共享锁尝试从 PipelineLibrary1 加载
+    {
+        std::shared_lock<std::shared_mutex> lock(st.rwMutex);
+        if (st.initialized && st.pipelineLibAvailable && st.pipelineLib) {
+            const HRESULT loadHr = st.pipelineLib->LoadPipeline(
+                nameW.c_str(), &streamDesc, riid, ppPipelineState);
+            if (SUCCEEDED(loadHr) && *ppPipelineState) {
+                st.psoHits.fetch_add(1, std::memory_order_relaxed);
+                return S_OK;
+            }
+            if (loadHr != E_INVALIDARG &&
+                loadHr != D3D12_ERROR_DRIVER_VERSION_MISMATCH &&
+                loadHr != D3D12_ERROR_ADAPTER_NOT_FOUND) {
+                dbgLogInfo("[PSOCache] LoadPipeline(%s) hr=0x%08X",
+                           wideToUtf8(nameW).c_str(), static_cast<unsigned>(loadHr));
+            }
+        }
+    }
+
+    // 2) 未命中：回退创建 PipelineState Stream PSO
+    st.psoMisses.fetch_add(1, std::memory_order_relaxed);
+    const HRESULT createHr = device2->CreatePipelineState(&streamDesc, riid, ppPipelineState);
+    if (FAILED(createHr) || !*ppPipelineState) {
+        return createHr;
+    }
+
+    // 3) 独占锁存入 PipelineLibrary（忽略重复键 E_INVALIDARG）
+    {
+        std::unique_lock<std::shared_mutex> lock(st.rwMutex);
+        if (st.initialized && st.pipelineLibAvailable && st.pipelineLib) {
+            IUnknown* unk = static_cast<IUnknown*>(*ppPipelineState);
+            ComPtr<ID3D12PipelineState> pso;
+            if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(&pso))) && pso) {
+                const HRESULT storeHr = st.pipelineLib->StorePipeline(nameW.c_str(), pso.Get());
+                if (SUCCEEDED(storeHr)) {
+                    st.dirty.store(true, std::memory_order_release);
+                } else if (storeHr != E_INVALIDARG) {
+                    dbgLogInfo("[PSOCache] StorePipeline(S,%s) hr=0x%08X",
                                wideToUtf8(nameW).c_str(), static_cast<unsigned>(storeHr));
                 }
             }
@@ -1633,6 +1913,95 @@ bool selfTest(std::string* outError) {
                     testErr = "post-concurrency dxbc verification failed for key " + std::to_string(i);
                     break;
                 }
+            }
+        }
+    }
+
+    // 6) Stream PSO Key 稳定性、字段敏感性与未初始化调用安全性
+    if (ok) {
+        struct TestStream {
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_ROOT_SIGNATURE; ID3D12RootSignature* inner{}; } rs;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_AS; D3D12_SHADER_BYTECODE inner{}; } as;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS; D3D12_SHADER_BYTECODE inner{}; } ms;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PS; D3D12_SHADER_BYTECODE inner{}; } ps;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_BLEND; D3D12_BLEND_DESC inner{}; } blend;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RASTERIZER; D3D12_RASTERIZER_DESC inner{}; } rast;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL; D3D12_DEPTH_STENCIL_DESC inner{}; } ds;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_PRIMITIVE_TOPOLOGY; D3D12_PRIMITIVE_TOPOLOGY_TYPE inner{}; } topo;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_RENDER_TARGET_FORMATS; D3D12_RT_FORMAT_ARRAY inner{}; } rtf;
+            struct alignas(void*) { D3D12_PIPELINE_STATE_SUBOBJECT_TYPE type = D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_DEPTH_STENCIL_FORMAT; DXGI_FORMAT inner{}; } dsv;
+        };
+
+        const uint8_t blobA[] = { 'D', 'X', 'I', 'L', 1, 2, 3, 4 };
+        const uint8_t blobACopy[] = { 'D', 'X', 'I', 'L', 1, 2, 3, 4 };
+        const uint8_t blobB[] = { 'D', 'X', 'I', 'L', 1, 2, 3, 5 };
+
+        TestStream s1{};
+        s1.rs.inner = reinterpret_cast<ID3D12RootSignature*>(0x1000);
+        s1.as.inner = { blobA, sizeof(blobA) };
+        s1.ms.inner = { blobA, sizeof(blobA) };
+        s1.ps.inner = { blobA, sizeof(blobA) };
+        s1.blend.inner.RenderTarget[0].BlendEnable = FALSE;
+        s1.rast.inner.CullMode = D3D12_CULL_MODE_BACK;
+        s1.rast.inner.FrontCounterClockwise = TRUE;
+        s1.ds.inner.DepthEnable = TRUE;
+        s1.ds.inner.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+        s1.topo.inner = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+        s1.rtf.inner.NumRenderTargets = 1;
+        s1.rtf.inner.RTFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+        s1.dsv.inner = DXGI_FORMAT_D32_FLOAT;
+
+        const char* rsId = "test_mesh_rs";
+        const D3D12_PIPELINE_STATE_STREAM_DESC d1{ sizeof(s1), &s1 };
+        const Key128 k1 = computePipelineStreamKey(d1, rsId, std::strlen(rsId), 0);
+
+        // Same content at different pointer addresses must produce identical key.
+        TestStream sSame = s1;
+        sSame.rs.inner = reinterpret_cast<ID3D12RootSignature*>(0x2000);
+        sSame.as.inner = { blobACopy, sizeof(blobACopy) };
+        const D3D12_PIPELINE_STATE_STREAM_DESC dSame{ sizeof(sSame), &sSame };
+        if (computePipelineStreamKey(dSame, rsId, std::strlen(rsId), 0) != k1) {
+            ok = false;
+            testErr = "stream PSO key depends on raw pointer address";
+        }
+
+        // Changing DXIL bytes, blend, depth, cull/flipY, topology, rtFormat, dsFormat, or variantTag must change key.
+        auto checkDistinct = [&](const TestStream& s, const char* label, const char* id = nullptr, uint32_t tag = 0) {
+            if (!ok) return;
+            const char* useId = id ? id : rsId;
+            const D3D12_PIPELINE_STATE_STREAM_DESC d{ sizeof(s), const_cast<TestStream*>(&s) };
+            if (computePipelineStreamKey(d, useId, std::strlen(useId), tag) == k1) {
+                ok = false;
+                testErr = std::string("stream PSO key insensitive to ") + label;
+            }
+        };
+
+        TestStream s;
+        s = s1; s.ps.inner = { blobB, sizeof(blobB) };
+        checkDistinct(s, "PS DXIL bytes");
+        s = s1; s.blend.inner.RenderTarget[0].BlendEnable = TRUE;
+        checkDistinct(s, "blend state");
+        s = s1; s.ds.inner.DepthFunc = D3D12_COMPARISON_FUNC_GREATER_EQUAL;
+        checkDistinct(s, "depth func");
+        s = s1; s.rast.inner.CullMode = D3D12_CULL_MODE_NONE;
+        checkDistinct(s, "cull mode");
+        s = s1; s.rast.inner.FrontCounterClockwise = FALSE;
+        checkDistinct(s, "flipY winding");
+        s = s1; s.topo.inner = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+        checkDistinct(s, "topology");
+        s = s1; s.rtf.inner.RTFormats[0] = DXGI_FORMAT_R16G16B16A16_FLOAT;
+        checkDistinct(s, "RT format");
+        s = s1; s.dsv.inner = DXGI_FORMAT_UNKNOWN;
+        checkDistinct(s, "DS format");
+        checkDistinct(s1, "rootSigId", "test_mesh_rs_v2", 0);
+        checkDistinct(s1, "variantTag", rsId, 1);
+
+        // Safe when called with null device / uninitialized cache.
+        if (ok) {
+            ComPtr<ID3D12PipelineState> nullPso;
+            if (SUCCEEDED(getOrCreatePipelineStream(nullptr, k1, d1, IID_PPV_ARGS(&nullPso)))) {
+                ok = false;
+                testErr = "getOrCreatePipelineStream succeeded with null device";
             }
         }
     }

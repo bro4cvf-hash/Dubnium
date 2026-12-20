@@ -24,6 +24,8 @@ static constexpr uint32_t kDefaultMaxUpdatesPerDispatch = 1024;
 
 // Flag bits for AnimSpriteUpdate::flags
 static constexpr uint32_t kFlagInterpolate = 1u << 0;
+// Optional hint set by batcher (informational; sizeof remains 48 bytes)
+static constexpr uint32_t kFlagSmallTile   = 1u << 1;
 
 // Exact 48-byte per-sprite update record.
 struct AnimSpriteUpdate {

@@ -258,14 +258,19 @@ public class Dx12Device implements GpuDeviceBackend {
     @Override
     public CompiledRenderPipeline precompilePipeline(RenderPipeline pipeline,
         @Nullable ShaderSource shaderSource) {
-        Dx12CompiledRenderPipeline cached = this.pipelineCache.get(pipeline);
-        if (cached != null) {
-            return cached;
-        }
         ShaderSource source = shaderSource == null ? this.defaultShaderSource : shaderSource;
-        Dx12CompiledRenderPipeline compiled = this.compilePipeline(pipeline, source, false);
-        this.pipelineCache.put(pipeline, compiled);
-        return compiled;
+        Dx12CompiledRenderPipeline cached = this.pipelineCache.get(pipeline);
+        if (cached == null) {
+            cached = this.compilePipeline(pipeline, source, false);
+            this.pipelineCache.put(pipeline, cached);
+        }
+        String loc = pipeline.getLocation().toString();
+        if ((loc.contains("/item_cutout") || loc.contains("/item_translucent"))
+            && !this.pipelineCacheFlipY.containsKey(pipeline)) {
+            Dx12CompiledRenderPipeline compiledFlipY = this.compilePipeline(pipeline, source, true);
+            this.pipelineCacheFlipY.put(pipeline, compiledFlipY);
+        }
+        return cached;
     }
 
     @Override

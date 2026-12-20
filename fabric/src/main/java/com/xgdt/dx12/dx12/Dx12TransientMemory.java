@@ -45,7 +45,7 @@ public class Dx12TransientMemory implements TransientMemory {
      * 不依赖 native DLL 或 Minecraft 类初始化）。
      */
     static final class UboRingSizer {
-        static final long MIN_CAPACITY = 256L * 1024L;
+        static final long MIN_CAPACITY = 2L * 1024L * 1024L;
         static final long MAX_CAPACITY = 8L * 1024L * 1024L;
         static final long SHRINK_FLOOR_KEEP_CAP = 2L * 1024L * 1024L;
         static final int SHRINK_HYSTERESIS_FRAMES = 3600;
@@ -77,7 +77,7 @@ public class Dx12TransientMemory implements TransientMemory {
                 currentCapacity = next > MAX_CAPACITY ? MAX_CAPACITY : Math.max(MIN_CAPACITY, next);
                 lowUsageFrames = 0;
             } else if (used <= (currentCapacity >>> 2) && currentCapacity > SHRINK_FLOOR_KEEP_CAP) {
-                // currentCapacity is always a PoT >= 256KB, so used <= (cap >>> 2) == (used * 4L <= cap) with no overflow.
+                // currentCapacity is always a PoT >= 2MB, so used <= (cap >>> 2) == (used * 4L <= cap) with no overflow.
                 // Keep <= 2MB sticky during active gameplay to avoid 256KB <-> 512KB <-> 1MB <-> 2MB shrink/regrow churn.
                 lowUsageFrames++;
                 if (lowUsageFrames >= SHRINK_HYSTERESIS_FRAMES) {
@@ -126,10 +126,16 @@ public class Dx12TransientMemory implements TransientMemory {
     /** 仅 buffer-to-buffer 上传使用的最小对齐（D3D12 CBV 要求 256B）。 */
     private static final long UNIFORM_BLOCK_ALIGNMENT = 256L;
     private static final long MIN_BLOCK_ALIGNMENT = 512L;
+    /** 仅对 >= 64 KiB 的直接 off-heap 拷贝启用后台分块拷贝。 */
+    private static final long BG_COPY_THRESHOLD_BYTES = 64L * 1024L;
 
     private final long ctx;
     private final Deque<List<Dx12GpuBuffer>> frames = new ArrayDeque<>();
     private List<Dx12GpuBuffer> frame = new ArrayList<>();
+    private final RecyclePolling recyclePolling = new RecyclePolling();
+    private final BackgroundVertexCopy backgroundCopy = new BackgroundVertexCopy();
+    private long submitSeq = 0L;
+    private long lastRotateNanos = 0L;
     private boolean closed;
     /**
      * 懒加载打开命令列表的回调（由 {@link Dx12CommandEncoderBackend#ensureListOpen} 提供）。
@@ -261,6 +267,16 @@ public class Dx12TransientMemory implements TransientMemory {
             throw new IllegalArgumentException("Cannot upload zero bytes");
         }
         long offset = allocateInStagingBlock(total, UNIFORM_BLOCK_ALIGNMENT, true);
+        if (total >= BG_COPY_THRESHOLD_BYTES && data.isDirect() && BackgroundVertexCopy.isEnabled()) {
+            try {
+                try (GpuBufferSlice.MappedView view = this.stagingBlock.map(offset, total, false, true)) {
+                    this.backgroundCopy.copyBytes(data, view.data());
+                    return this.stagingBlock.slice(offset, total);
+                }
+            } catch (Throwable ignored) {
+                // Fall back to inline copy on any error.
+            }
+        }
         if (!this.stagingBlock.tryWriteDirect(offset, data)) {
             try (GpuBufferSlice.MappedView view = this.stagingBlock.map(offset, total, false, true)) {
                 ByteBuffer dst = view.data();
@@ -289,6 +305,46 @@ public class Dx12TransientMemory implements TransientMemory {
             checkForNanInfinity(data, "uploadStaging");
         }
         long offset = allocateInStagingBlock(total, alignment);
+        if (total >= BG_COPY_THRESHOLD_BYTES && BackgroundVertexCopy.isEnabled()) {
+            try {
+                try (GpuBufferSlice.MappedView view = this.stagingBlock.map(offset, total, false, true)) {
+                    ByteBuffer dst = view.data();
+                    if (dst.isDirect()) {
+                        long dstBase = org.lwjgl.system.MemoryUtil.memAddress(dst);
+                        long dstOff = 0L;
+                        boolean queuedAny = false;
+                        boolean allDirectSrc = true;
+                        for (int i = 0, size = data.size(); i < size; i++) {
+                            ByteBuffer buffer = data.get(i);
+                            if (!buffer.isDirect()) {
+                                allDirectSrc = false;
+                                break;
+                            }
+                        }
+                        if (allDirectSrc) {
+                            for (int i = 0, size = data.size(); i < size; i++) {
+                                ByteBuffer buffer = data.get(i);
+                                int len = buffer.remaining();
+                                if (len <= 0) {
+                                    continue;
+                                }
+                                long srcAddr = org.lwjgl.system.MemoryUtil.memAddress(buffer);
+                                this.backgroundCopy.add(srcAddr, dstBase + dstOff, len);
+                                dstOff += len;
+                                queuedAny = true;
+                            }
+                            if (queuedAny) {
+                                this.backgroundCopy.dispatch();
+                                this.backgroundCopy.finish();
+                                return this.stagingBlock.slice(offset, total);
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Fall back to inline copy on any error.
+            }
+        }
         long writeOff = offset;
         boolean allDirect = true;
         for (int i = 0, size = data.size(); i < size; i++) {
@@ -417,15 +473,17 @@ public class Dx12TransientMemory implements TransientMemory {
         }
         this.stagingBlockPooled = true;
         ArrayDeque<Dx12GpuBuffer> pool = this.stagingPools.get(this.stagingPoolIdx);
-        Dx12GpuBuffer pooled = pool.pollFirst();
-        if (pooled != null) {
-            this.stagingPoolBytes[this.stagingPoolIdx] -= pooled.size();
+        int remaining = pool.size();
+        for (int i = 0; i < remaining; i++) {
+            Dx12GpuBuffer pooled = pool.pollFirst();
+            if (pooled == null) {
+                break;
+            }
             if (pooled.size() >= size) {
+                this.stagingPoolBytes[this.stagingPoolIdx] -= pooled.size();
                 return pooled;
             }
-            // 池中块过小（仅在本路块尺寸演化时出现）：丢弃后新建更大块。
-            // 不在热路径同步 close()，改为登记进本帧随 rotate() 延迟释放（由 native BackgroundDestroyer 异步销毁）。
-            this.register(pooled);
+            pool.offerLast(pooled);
         }
         return new Dx12GpuBuffer(
             GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, blockSize);
@@ -569,18 +627,27 @@ public class Dx12TransientMemory implements TransientMemory {
         if (this.closed) {
             return;
         }
+        long nowNanos = System.nanoTime();
+        if (this.lastRotateNanos != 0L) {
+            this.backgroundCopy.recordFrameNanos(nowNanos - this.lastRotateNanos);
+        }
+        this.lastRotateNanos = nowNanos;
+        long currentSubmit = ++this.submitSeq;
         // P54：归还本帧用过的 staging 块到本路池。必须在 frame 入队**之前**处理：
         // 超出池容量的块会被登记进本帧，从而随该帧在 FRAMES_IN_FLIGHT 帧后 close。
         recycleStagingBlocks();
         this.frames.addLast(this.frame);
         List<Dx12GpuBuffer> nextFrame = null;
-        while (this.frames.size() > FRAMES_IN_FLIGHT) {
-            List<Dx12GpuBuffer> old = this.frames.removeFirst();
-            for (Dx12GpuBuffer buffer : old) {
-                buffer.close();
+        if (!this.recyclePolling.shouldSkipPoll(currentSubmit)) {
+            while (this.frames.size() > FRAMES_IN_FLIGHT) {
+                List<Dx12GpuBuffer> old = this.frames.removeFirst();
+                for (Dx12GpuBuffer buffer : old) {
+                    buffer.close();
+                }
+                old.clear();
+                nextFrame = old;
             }
-            old.clear();
-            nextFrame = old;
+            this.recyclePolling.markPending(currentSubmit);
         }
         this.frame = nextFrame != null ? nextFrame : new ArrayList<>();
         // Rotate the UBO ring buffer：每帧切到下一路，确保不同帧的 uniform 数据不重叠。
@@ -638,6 +705,8 @@ public class Dx12TransientMemory implements TransientMemory {
             return;
         }
         this.closed = true;
+        this.backgroundCopy.shutdown();
+        this.recyclePolling.reset();
         if (Dx12Native.LOG_VERBOSE) {
             System.err.println("[dx12-java] transientMemory.close: current=" + this.frame.size()
                 + " queuedFrames=" + this.frames.size());
