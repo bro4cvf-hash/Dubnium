@@ -13,8 +13,10 @@ import net.minecraft.client.renderer.entity.state.CowRenderState;
 import net.minecraft.client.renderer.entity.state.CreeperRenderState;
 import net.minecraft.client.renderer.entity.state.EndermanRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.EquineRenderState;
 import net.minecraft.client.renderer.entity.state.ExperienceOrbRenderState;
 import net.minecraft.client.renderer.entity.state.HoldingEntityRenderState;
+import net.minecraft.client.renderer.entity.state.HorseRenderState;
 import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
 import net.minecraft.client.renderer.entity.state.IronGolemRenderState;
 import net.minecraft.client.renderer.entity.state.ItemEntityRenderState;
@@ -29,6 +31,8 @@ import net.minecraft.client.renderer.entity.state.VillagerRenderState;
 import net.minecraft.client.renderer.entity.state.WitchRenderState;
 import net.minecraft.client.renderer.entity.state.ZombieRenderState;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.animal.equine.Markings;
+import net.minecraft.world.entity.animal.equine.Variant;
 import net.minecraft.world.item.ItemStack;
 
 /**
@@ -106,7 +110,8 @@ public final class EntityStateReuse {
                 || cls == EndermanRenderState.class
                 || cls == WitchRenderState.class
                 || cls == IronGolemRenderState.class
-                || cls == SquidRenderState.class;
+                || cls == SquidRenderState.class
+                || cls == HorseRenderState.class;
     }
 
     /** Resets transient per-extraction fields before a reused state is handed out. */
@@ -146,6 +151,18 @@ public final class EntityStateReuse {
                 pig.saddle = ItemStack.EMPTY;
             } else if (living instanceof IronGolemRenderState golem) {
                 golem.flowerBlock.clear();
+            } else if (living instanceof EquineRenderState equine) {
+                equine.saddle = ItemStack.EMPTY;
+                equine.bodyArmorItem = ItemStack.EMPTY;
+                equine.isRidden = false;
+                equine.animateTail = false;
+                equine.eatAnimation = 0.0F;
+                equine.standAnimation = 0.0F;
+                equine.feedingAnimation = 0.0F;
+                if (equine instanceof HorseRenderState horse) {
+                    horse.variant = Variant.WHITE;
+                    horse.markings = Markings.NONE;
+                }
             }
         } else if (state instanceof MinecartRenderState cart && cart.displayBlockModel != null) {
             cart.displayBlockModel.clear();

@@ -80,12 +80,18 @@ public abstract class ClientLevelBlockEntityTickSlicerMixin implements BlockEnti
     @Override
     @Unique
     public int dx12_drainBlockEntitySlice() {
+        return dx12_drainBlockEntitySlice(0L);
+    }
+
+    @Override
+    @Unique
+    public int dx12_drainBlockEntitySlice(long deadlineNs) {
         if (!((Object) this instanceof ClientLevel)) {
             return 0;
         }
         this.tickingBlockEntities = true;
         try {
-            return BlockEntityTickSlicer.drainSharedSlice(this);
+            return BlockEntityTickSlicer.drainSharedSlice(this, deadlineNs);
         } finally {
             this.tickingBlockEntities = false;
         }

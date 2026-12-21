@@ -8,6 +8,7 @@ import com.xgdt.dx12.dx12.Dx12GpuAnimTexNative;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
+import com.xgdt.dx12.dx12.ReloadInvalidationHook;
 import com.xgdt.dx12.texture.AnimationToggleRegistry;
 import com.xgdt.dx12.texture.GpuAnimTexConfig;
 import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
@@ -218,10 +219,10 @@ public abstract class TextureAtlasAnimGpuMixin {
     private Identifier[] dx12$spriteIds;
 
     @Unique
-    private boolean dx12$deferredAnimPending;
+    private Long2IntOpenHashMap dx12$frameSlotCache;
 
     @Unique
-    private Long2IntOpenHashMap dx12$frameSlotCache;
+    private long dx12$lastCacheGen = Long.MIN_VALUE;
 
     @Unique
     private int dx12$resolveFrameSlot(long texViewHandle) {
@@ -369,10 +370,10 @@ public abstract class TextureAtlasAnimGpuMixin {
         this.dx12$spriteValid = null;
         this.dx12$spriteInterp = null;
         this.dx12$spriteIds = null;
-        this.dx12$deferredAnimPending = false;
         if (this.dx12$frameSlotCache != null) {
             this.dx12$frameSlotCache.clear();
         }
+        this.dx12$lastCacheGen = Long.MIN_VALUE;
         try {
             if (Dx12GpuAnimTexNative.isAvailable()) {
                 Dx12GpuAnimTexNative.clearFrameCache();
@@ -388,13 +389,11 @@ public abstract class TextureAtlasAnimGpuMixin {
         }
         Dx12Config cfg = Dx12Config.getInstance();
         if (!cfg.isAnimBlocksMaster()) {
-            this.dx12$deferredAnimPending = false;
             ci.cancel();
             return;
         }
         List<SpriteContents.AnimationState> states = this.animatedTexturesStates;
         if (states == null || states.isEmpty()) {
-            this.dx12$deferredAnimPending = false;
             ci.cancel();
             return;
         }
@@ -411,6 +410,13 @@ public abstract class TextureAtlasAnimGpuMixin {
         if (!dx12$ensureNativeReady()) {
             return;
         }
+        long cacheGen = Dx12GpuAnimTexNative.getCacheGeneration();
+        if (cacheGen != this.dx12$lastCacheGen) {
+            if (this.dx12$frameSlotCache != null) {
+                this.dx12$frameSlotCache.clear();
+            }
+            this.dx12$lastCacheGen = cacheGen;
+        }
 
         int stateCount = states.size();
         int dirtyCount = 0;
@@ -421,16 +427,6 @@ public abstract class TextureAtlasAnimGpuMixin {
             }
         }
         if (dirtyCount == 0) {
-            this.dx12$deferredAnimPending = false;
-            ci.cancel();
-            return;
-        }
-        // Wave 5C TextureTickDefer: defer heavy animation tick upload by at most 1 frame
-        // so animations never stall forever when standing still.
-        if (this.dx12$deferredAnimPending) {
-            this.dx12$deferredAnimPending = false;
-        } else if (cfg.isTextureTickDefer() && dirtyCount >= Math.max(MIN_DIRTY_FOR_GPU, stateCount / 2)) {
-            this.dx12$deferredAnimPending = true;
             ci.cancel();
             return;
         }
@@ -610,10 +606,12 @@ public abstract class TextureAtlasAnimGpuMixin {
     @Inject(method = "clearTextureData", at = @At("HEAD"), remap = false)
     private void dx12$clearAnimCacheOnClear(CallbackInfo ci) {
         this.dx12$invalidateCache();
+        ReloadInvalidationHook.notifyFontReload();
     }
 
     @Inject(method = "releaseTextures", at = @At("HEAD"), remap = false)
     private void dx12$clearAnimCacheOnRelease(CallbackInfo ci) {
         this.dx12$invalidateCache();
+        ReloadInvalidationHook.notifyFontReload();
     }
 }

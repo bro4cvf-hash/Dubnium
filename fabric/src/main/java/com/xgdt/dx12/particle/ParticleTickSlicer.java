@@ -44,12 +44,16 @@ public final class ParticleTickSlicer {
 
         int dx12_drainSlicedTick();
 
+        int dx12_drainSlicedTick(long deadlineNs);
+
         void dx12_clearSlice();
     }
 
     /** Duck interface implemented by {@code ParticleEngineTickSlicerMixin}. */
     public interface SlicedEngine {
         int dx12_drainParticleSlice();
+
+        int dx12_drainParticleSlice(long deadlineNs);
 
         void dx12_clearParticleSlices();
 
@@ -110,6 +114,21 @@ public final class ParticleTickSlicer {
             Consumer<? super P> ticker,
             Predicate<? super P> isAlive,
             Consumer<? super P> onRemove) {
+        return drainCount(queue, state, maxCount, ticker, isAlive, onRemove, 0L);
+    }
+
+    /**
+     * Deadline-aware overload of {@link #drainCount}. Stops after {@code deadlineNs} once at
+     * least 1 particle has been drained from a non-empty queue.
+     */
+    public static <P> int drainCount(
+            Queue<P> queue,
+            SliceState state,
+            int maxCount,
+            Consumer<? super P> ticker,
+            Predicate<? super P> isAlive,
+            Consumer<? super P> onRemove,
+            long deadlineNs) {
         int limit = Math.min(maxCount, state.remaining);
         if (limit <= 0) {
             if (state.remaining <= 0) {
@@ -132,6 +151,9 @@ public final class ParticleTickSlicer {
             } else if (onRemove != null) {
                 onRemove.accept(particle);
             }
+            if (deadlineNs > 0L && System.nanoTime() >= deadlineNs) {
+                break;
+            }
         }
         if (state.remaining <= 0) {
             state.clear();
@@ -146,7 +168,18 @@ public final class ParticleTickSlicer {
             Consumer<? super P> ticker,
             Predicate<? super P> isAlive,
             Consumer<? super P> onRemove) {
-        return drainCount(queue, state, state.takeSliceBudget(), ticker, isAlive, onRemove);
+        return drainCount(queue, state, state.takeSliceBudget(), ticker, isAlive, onRemove, 0L);
+    }
+
+    /** Drains up to one frame slice from {@code queue}, honoring {@code deadlineNs} (always >= 1). */
+    public static <P> int drainSlice(
+            Queue<P> queue,
+            SliceState state,
+            Consumer<? super P> ticker,
+            Predicate<? super P> isAlive,
+            Consumer<? super P> onRemove,
+            long deadlineNs) {
+        return drainCount(queue, state, state.takeSliceBudget(), ticker, isAlive, onRemove, deadlineNs);
     }
 
     /** Flushes all remaining items for the current tick from {@code queue}. */
@@ -156,6 +189,6 @@ public final class ParticleTickSlicer {
             Consumer<? super P> ticker,
             Predicate<? super P> isAlive,
             Consumer<? super P> onRemove) {
-        return drainCount(queue, state, state.remaining, ticker, isAlive, onRemove);
+        return drainCount(queue, state, state.remaining, ticker, isAlive, onRemove, 0L);
     }
 }

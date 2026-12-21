@@ -171,5 +171,48 @@ class ClientTickSlicerTest {
         assertEquals(1, ClientTickSlicer.resolveSlices("-5", 8));
         assertEquals(32, ClientTickSlicer.resolveSlices("99", 8));
         assertEquals(12, ClientTickSlicer.resolveSlices("12", 8));
+
+        assertEquals(150_000L, ClientTickSlicer.resolveBudgetNs(null, 150L));
+        assertEquals(150_000L, ClientTickSlicer.resolveBudgetNs("", 150L));
+        assertEquals(150_000L, ClientTickSlicer.resolveBudgetNs("bad", 150L));
+        assertEquals(0L, ClientTickSlicer.resolveBudgetNs("0", 150L));
+        assertEquals(0L, ClientTickSlicer.resolveBudgetNs("-5", 150L));
+        assertEquals(10_000L, ClientTickSlicer.resolveBudgetNs("3", 150L));
+        assertEquals(50_000_000L, ClientTickSlicer.resolveBudgetNs("999999", 150L));
+        assertEquals(250_000L, ClientTickSlicer.resolveBudgetNs("250", 150L));
+    }
+
+    @Test
+    void expiredDeadlineStillDrainsAtLeastOneItemAndFlushFinishesRest() {
+        ClientTickSlicer<FakeEntity> slicer = new ClientTickSlicer<>(2);
+        Object world = new Object();
+        List<FakeEntity> entities = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            entities.add(new FakeEntity());
+        }
+
+        slicer.beginTick(world, e -> e.ticks++);
+        for (FakeEntity e : entities) {
+            slicer.enqueue(e);
+        }
+        slicer.finishEnqueue();
+
+        assertEquals(5, slicer.sliceBudget());
+        long expired = System.nanoTime() - 1L;
+        assertEquals(1, slicer.drainSlice(world, expired));
+        assertEquals(9, slicer.remainingCount());
+        assertEquals(1, entities.get(0).ticks);
+        assertEquals(0, entities.get(1).ticks);
+
+        // Zero deadline falls back to count-only slice budget.
+        assertEquals(5, slicer.drainSlice(world, 0L));
+        assertEquals(4, slicer.remainingCount());
+
+        // Flushing finishes the remainder with exact 1x-per-entity ticks.
+        assertEquals(4, slicer.flushRemaining(world, e -> e.ticks++));
+        assertFalse(slicer.hasPending());
+        for (FakeEntity e : entities) {
+            assertEquals(1, e.ticks);
+        }
     }
 }

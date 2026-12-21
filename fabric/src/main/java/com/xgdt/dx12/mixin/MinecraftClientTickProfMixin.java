@@ -18,6 +18,7 @@ import net.minecraft.network.PacketProcessor;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
+import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
@@ -51,6 +52,9 @@ public class MinecraftClientTickProfMixin {
         throw new AssertionError();
     }
 
+    @Unique
+    private int dx12_slicerFrame;
+
     @Inject(method = "renderFrame", at = @At("HEAD"), remap = false)
     private void dx12_drainTickEntitySlice(boolean advanceGameTime, CallbackInfo ci) {
         if (this.level == null) {
@@ -65,40 +69,72 @@ public class MinecraftClientTickProfMixin {
         if (this.pause) {
             return;
         }
-        if (ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1) {
-            Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
-            try {
-                ClientTickSlicer.drainSharedSlice(this.level);
-            } finally {
-                Dx12RenderProf.end(Dx12RenderProf.SLICER_DRAIN);
-            }
-        }
-        if (BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1) {
-            Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
-            try {
-                ((BlockEntityTickSlicer.SlicedLevel) this.level).dx12_drainBlockEntitySlice();
-            } finally {
-                Dx12RenderProf.end(Dx12RenderProf.SLICER_DRAIN);
-            }
-        }
-        if (this.isLevelRunningNormally()) {
-            if (AnimateTickSlicer.ENABLED && AnimateTickSlicer.DEFAULT_SLICES > 1) {
-                Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
-                try {
-                    ((AnimateTickSlicer.SlicedLevel) this.level).dx12_drainAnimateTickSlice();
-                } finally {
-                    Dx12RenderProf.end(Dx12RenderProf.SLICER_DRAIN);
+        long budgetNs = ClientTickSlicer.DEFAULT_BUDGET_NS;
+        long startNs = budgetNs > 0L ? System.nanoTime() : 0L;
+        long deadlineNs = budgetNs > 0L ? (startNs + budgetNs) : 0L;
+        int startSlot = (this.dx12_slicerFrame++) & 3;
+        boolean normalLevel = this.isLevelRunningNormally();
+        boolean drainedAny = false;
+        Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
+        try {
+            for (int i = 0; i < 4; i++) {
+                if (i > 0 && budgetNs > 0L && drainedAny && System.nanoTime() >= deadlineNs) {
+                    break;
+                }
+                int slot = (startSlot + i) & 3;
+                int d = 0;
+                switch (slot) {
+                    case 0:
+                        if (ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1) {
+                            Dx12RenderProf.begin(Dx12RenderProf.DRN_ENT);
+                            try {
+                                d = ClientTickSlicer.drainSharedSlice(this.level, deadlineNs);
+                            } finally {
+                                Dx12RenderProf.end(Dx12RenderProf.DRN_ENT);
+                            }
+                        }
+                        break;
+                    case 1:
+                        if (BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1) {
+                            Dx12RenderProf.begin(Dx12RenderProf.DRN_BE);
+                            try {
+                                d = ((BlockEntityTickSlicer.SlicedLevel) this.level)
+                                    .dx12_drainBlockEntitySlice(deadlineNs);
+                            } finally {
+                                Dx12RenderProf.end(Dx12RenderProf.DRN_BE);
+                            }
+                        }
+                        break;
+                    case 2:
+                        if (normalLevel && AnimateTickSlicer.ENABLED && AnimateTickSlicer.DEFAULT_SLICES > 1) {
+                            Dx12RenderProf.begin(Dx12RenderProf.DRN_ANIM);
+                            try {
+                                d = ((AnimateTickSlicer.SlicedLevel) this.level)
+                                    .dx12_drainAnimateTickSlice(deadlineNs);
+                            } finally {
+                                Dx12RenderProf.end(Dx12RenderProf.DRN_ANIM);
+                            }
+                        }
+                        break;
+                    case 3:
+                        if (normalLevel && ParticleTickSlicer.ENABLED && ParticleTickSlicer.DEFAULT_SLICES > 1
+                                && this.particleEngine != null) {
+                            Dx12RenderProf.begin(Dx12RenderProf.DRN_PT);
+                            try {
+                                d = ((ParticleTickSlicer.SlicedEngine) this.particleEngine)
+                                    .dx12_drainParticleSlice(deadlineNs);
+                            } finally {
+                                Dx12RenderProf.end(Dx12RenderProf.DRN_PT);
+                            }
+                        }
+                        break;
+                }
+                if (d > 0) {
+                    drainedAny = true;
                 }
             }
-            if (ParticleTickSlicer.ENABLED && ParticleTickSlicer.DEFAULT_SLICES > 1
-                    && this.particleEngine != null) {
-                Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
-                try {
-                    ((ParticleTickSlicer.SlicedEngine) this.particleEngine).dx12_drainParticleSlice();
-                } finally {
-                    Dx12RenderProf.end(Dx12RenderProf.SLICER_DRAIN);
-                }
-            }
+        } finally {
+            Dx12RenderProf.end(Dx12RenderProf.SLICER_DRAIN);
         }
     }
 

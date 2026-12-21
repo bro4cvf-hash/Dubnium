@@ -27,6 +27,8 @@ public final class BlockEntityTickSlicer {
     /** Duck interface implemented by {@code ClientLevelBlockEntityTickSlicerMixin}. */
     public interface SlicedLevel {
         int dx12_drainBlockEntitySlice();
+
+        int dx12_drainBlockEntitySlice(long deadlineNs);
     }
 
     public static void beginSharedTick(Object level, Consumer<Object> ticker) {
@@ -42,7 +44,11 @@ public final class BlockEntityTickSlicer {
     }
 
     public static int drainSharedSlice(Object level) {
-        return SHARED.drainSlice(level);
+        return SHARED.drainSlice(level, 0L);
+    }
+
+    public static int drainSharedSlice(Object level, long deadlineNs) {
+        return SHARED.drainSlice(level, deadlineNs);
     }
 
     public static void clearShared() {

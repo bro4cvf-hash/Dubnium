@@ -72,6 +72,12 @@ public abstract class ParticleGroupTickSlicerMixin implements ParticleTickSlicer
     @Override
     @Unique
     public int dx12_drainSlicedTick() {
+        return dx12_drainSlicedTick(0L);
+    }
+
+    @Override
+    @Unique
+    public int dx12_drainSlicedTick(long deadlineNs) {
         if (!this.dx12_sliceState.hasRemaining()) {
             return 0;
         }
@@ -84,7 +90,8 @@ public abstract class ParticleGroupTickSlicerMixin implements ParticleTickSlicer
             this.dx12_sliceState,
             this.dx12_tickConsumer,
             this.dx12_alivePredicate,
-            this.dx12_removeConsumer);
+            this.dx12_removeConsumer,
+            deadlineNs);
     }
 
     @Override

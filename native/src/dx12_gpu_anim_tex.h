@@ -55,6 +55,10 @@ uint32_t registerFrameTex(Dx12Object* texView);
 // Clears cached frame slots (call on resource reload / shutdown).
 void clearFrameCache();
 
+// Monotonic generation bumped whenever cached bindless frame slots are cleared.
+// Callers caching slot indices across atlases must invalidate when this changes.
+uint64_t getCacheGeneration();
+
 // Dispatches a single compute pass updating all dirty sprites in atlasTex's mipLevel.
 // Returns false safely if unavailable or atlasTex lacks ALLOW_UNORDERED_ACCESS.
 bool dispatchAtlasUpdates(CommandContext* ctx,

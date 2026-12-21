@@ -30,6 +30,8 @@ public final class AnimateTickSlicer {
     /** Duck interface implemented by {@code ClientLevelAnimateTickSlicerMixin}. */
     public interface SlicedLevel {
         int dx12_drainAnimateTickSlice();
+
+        int dx12_drainAnimateTickSlice(long deadlineNs);
     }
 
     private final int slices;
@@ -51,7 +53,11 @@ public final class AnimateTickSlicer {
     }
 
     public static int drainSharedSlice(Object level, PairTicker ticker) {
-        return SHARED.drainSlice(level, ticker);
+        return SHARED.drainSlice(level, ticker, 0L);
+    }
+
+    public static int drainSharedSlice(Object level, PairTicker ticker, long deadlineNs) {
+        return SHARED.drainSlice(level, ticker, deadlineNs);
     }
 
     public static void clearShared() {
@@ -80,6 +86,10 @@ public final class AnimateTickSlicer {
     }
 
     public int drainSlice(Object level, PairTicker ticker) {
+        return drainSlice(level, ticker, 0L);
+    }
+
+    public int drainSlice(Object level, PairTicker ticker, long deadlineNs) {
         if (this.remaining <= 0) {
             return 0;
         }
@@ -87,7 +97,7 @@ public final class AnimateTickSlicer {
             clear();
             return 0;
         }
-        return drainCount(Math.min(this.remaining, this.budget), ticker);
+        return drainCount(Math.min(this.remaining, this.budget), ticker, deadlineNs);
     }
 
     public int flushRemaining(Object level, PairTicker ticker) {
@@ -98,10 +108,10 @@ public final class AnimateTickSlicer {
             clear();
             return 0;
         }
-        return drainCount(this.remaining, ticker);
+        return drainCount(this.remaining, ticker, 0L);
     }
 
-    private int drainCount(int count, PairTicker ticker) {
+    private int drainCount(int count, PairTicker ticker, long deadlineNs) {
         int x = this.originX;
         int y = this.originY;
         int z = this.originZ;
@@ -111,6 +121,9 @@ public final class AnimateTickSlicer {
             this.remaining--;
             drained++;
             ticker.tickPair(x, y, z, target);
+            if (deadlineNs > 0L && System.nanoTime() >= deadlineNs) {
+                break;
+            }
         }
         if (this.remaining <= 0) {
             this.remaining = 0;

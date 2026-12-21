@@ -59,10 +59,16 @@ public abstract class ClientLevelAnimateTickSlicerMixin implements AnimateTickSl
     @Override
     @Unique
     public int dx12_drainAnimateTickSlice() {
+        return dx12_drainAnimateTickSlice(0L);
+    }
+
+    @Override
+    @Unique
+    public int dx12_drainAnimateTickSlice(long deadlineNs) {
         if (this.dx12_animRandom == null) {
             return 0;
         }
-        return AnimateTickSlicer.drainSharedSlice(this, this.dx12_animPairTicker);
+        return AnimateTickSlicer.drainSharedSlice(this, this.dx12_animPairTicker, deadlineNs);
     }
 
     @Unique

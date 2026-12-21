@@ -196,6 +196,7 @@ struct State {
     uint32_t nextFreeSlot = 0;
     std::vector<DeferredFree> deferredFrees;
     bool pendingClear = false;
+    uint64_t cacheGen = 1;
     uint64_t lastDispatchFence = 0;
 
     // Multi-mip batch tracking for collapsing atlas barriers & state binds.
@@ -387,6 +388,7 @@ void maybeExecutePendingClearLocked() {
     gState.resToSlot.clear();
     gState.nextFreeSlot = 0;
     gState.pendingClear = false;
+    gState.cacheGen++;
     std::memset(gState.uavDescCache, 0, sizeof(gState.uavDescCache));
 
     if (gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (dc.drawHeap != nullptr)) {
@@ -671,6 +673,7 @@ void shutdown() {
     gState.deferredFrees.clear();
     gState.nextFreeSlot = 0;
     gState.pendingClear = false;
+    gState.cacheGen++;
     gState.lastDispatchFence = 0;
 
     gState.batchActive = false;
@@ -728,6 +731,11 @@ uint32_t registerFrameTex(Dx12Object* texView) {
 
     reclaimDeferredFreesLocked();
     maybeExecutePendingClearLocked();
+    if (gState.pendingClear) {
+        // Defer registration until the pending clear completes so callers never
+        // cache old slot indices that are about to be wiped.
+        return UINT32_MAX;
+    }
 
     auto it = gState.resToSlot.find(res);
     if (it != gState.resToSlot.end()) {
@@ -763,6 +771,7 @@ void clearFrameCache() {
         gState.deferredFrees.clear();
         gState.nextFreeSlot = 0;
         gState.pendingClear = false;
+        gState.cacheGen++;
         gState.lastDispatchFence = 0;
         return;
     }
@@ -771,6 +780,11 @@ void clearFrameCache() {
     // GPU dispatches referencing these slots have completed.
     gState.pendingClear = true;
     maybeExecutePendingClearLocked();
+}
+
+uint64_t getCacheGeneration() {
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    return gState.cacheGen;
 }
 
 bool dispatchAtlasUpdates(CommandContext* ctx,
@@ -1029,7 +1043,9 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         list->SetComputeRootSignature(gState.rootSig.Get());
         list->SetPipelineState(initialPso);
         list->SetComputeRootDescriptorTable(gState.useUnivRootSig ? 4 : 3, descGpu(kBindlessBase));
-    } else if (allStep || splitInterpStep) {
+    } else {
+        // Always restore initialPso on continuation mips because a prior splitInterpStep
+        // dispatch leaves psoStep (CSMainStep) bound.
         list->SetPipelineState(initialPso);
     }
 

@@ -138,8 +138,12 @@ public final class Dx12RenderProf {
     public static final int SLICER_DRAIN = 46;
     /** Minecraft.runAllTasks() scheduled executables time inside runTick(Z)V. */
     public static final int TICK_TASKS = 47;
+    public static final int DRN_ENT  = 48;
+    public static final int DRN_BE   = 49;
+    public static final int DRN_ANIM = 50;
+    public static final int DRN_PT   = 51;
 
-    private static final int N = 48;
+    private static final int N = 52;
     private static final long[] cur = new long[N];
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
@@ -409,6 +413,10 @@ public final class Dx12RenderProf {
                     + (st[TICK_GAME_RENDERER] >= 5_000L ? " tGr=" + ms(st[TICK_GAME_RENDERER]) + "ms" : "")
                     + (st[TICK_GUI] >= 5_000L ? " tGui=" + ms(st[TICK_GUI]) + "ms" : "")
                     + (st[SLICER_DRAIN] >= 5_000L ? " tDrn=" + ms(st[SLICER_DRAIN]) + "ms" : "")
+                    + (st[DRN_ENT] >= 5_000L ? " dEnt=" + ms(st[DRN_ENT]) + "ms" : "")
+                    + (st[DRN_BE] >= 5_000L ? " dBe=" + ms(st[DRN_BE]) + "ms" : "")
+                    + (st[DRN_ANIM] >= 5_000L ? " dAnim=" + ms(st[DRN_ANIM]) + "ms" : "")
+                    + (st[DRN_PT] >= 5_000L ? " dPt=" + ms(st[DRN_PT]) + "ms" : "")
                     + " tPt=" + ms(st[TICK_PARTICLES]) + "ms"
                     + " gc500=" + dGcC + "/" + dGcMs + "ms");
                 readSeq = w;
@@ -501,8 +509,12 @@ public final class Dx12RenderProf {
             + " pick=" + ms(localAcc[TICK_PICK] * inv)
             + " snd=" + ms(localAcc[TICK_SOUND] * inv)
             + " gr=" + ms(localAcc[TICK_GAME_RENDERER] * inv)
-            + " gui=" + ms(localAcc[TICK_GUI] * inv)
-            + " drn=" + ms(localAcc[SLICER_DRAIN] * inv) + "]ms");
+            + " gui=" + ms(localAcc[TICK_GUI] * inv) + "]ms"
+            + " drn=" + ms(localAcc[SLICER_DRAIN] * inv)
+            + "[e=" + ms(localAcc[DRN_ENT] * inv)
+            + " b=" + ms(localAcc[DRN_BE] * inv)
+            + " a=" + ms(localAcc[DRN_ANIM] * inv)
+            + " p=" + ms(localAcc[DRN_PT] * inv) + "]ms");
         if (STACK_SAMPLE_ENABLED) {
             System.err.println(Dx12StackSampler.report(10));
         }

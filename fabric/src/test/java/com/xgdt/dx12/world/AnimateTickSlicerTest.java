@@ -87,4 +87,25 @@ class AnimateTickSlicerTest {
         assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
         assertFalse(slicer.hasRemaining());
     }
+
+    @Test
+    void expiredDeadlineStillDrainsAtLeastOnePairAndFlushFinishesRest() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(8);
+        Object world = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        AnimateTickSlicer.PairTicker ticker = (x, y, z, target) -> calls.incrementAndGet();
+
+        slicer.beginTick(world, 0, 0, 0, null, ticker);
+        long expired = System.nanoTime() - 1L;
+        assertEquals(1, slicer.drainSlice(world, ticker, expired));
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK - 1, slicer.remaining());
+
+        // Zero deadline preserves count-only slice budget.
+        assertEquals(84, slicer.drainSlice(world, ticker, 0L));
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK - 85, slicer.remaining());
+
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK - 85, slicer.flushRemaining(world, ticker));
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
+        assertFalse(slicer.hasRemaining());
+    }
 }

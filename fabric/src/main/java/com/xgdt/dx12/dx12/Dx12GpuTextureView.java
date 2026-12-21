@@ -47,6 +47,13 @@ public class Dx12GpuTextureView extends GpuTextureView {
         if (h != 0L) {
             com.xgdt.dx12.entity.GpuEntityManager.notifyTextureViewClosed(h);
         }
+        GpuTexture tex = this.texture();
+        if (tex != null) {
+            String label = tex.getLabel();
+            if (label != null && (label.contains("font") || label.contains("glyph") || label.contains("atlas"))) {
+                com.xgdt.dx12.dx12.PerfClock.bumpFontGeneration();
+            }
+        }
         // 镜像 VulkanGpuTextureView.close()：先通知 texture 移除本 view 引用，
         // 再销毁 native 层描述符（入 gPendingDeletes 延迟销毁，等 GPU 空闲后释放）。
         ((Dx12GpuTexture) this.texture()).removeViews();

@@ -7,6 +7,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.minecraft.resources.Identifier;
@@ -65,6 +66,10 @@ public final class SkyFarPlane {
             "pipeline/stars",
             "pipeline/celestial"
     );
+
+    private static final int MAX_CACHED_PIPELINE_KEYS = 64;
+    private static final ConcurrentHashMap<Identifier, PipelineKey[]> PIPELINE_KEY_CACHE =
+            new ConcurrentHashMap<>();
 
     private static volatile boolean pipelinePatchWired;
     private static volatile boolean skyPassActive;
@@ -248,7 +253,34 @@ public final class SkyFarPlane {
     public static PipelineKey pipelineCacheKey(
             RenderPipeline pipeline, boolean zZeroToOne, boolean deferred) {
         Identifier location = pipeline != null ? pipeline.getLocation() : null;
-        return new PipelineKey(location, zZeroToOne, deferred);
+        if (location == null) {
+            return new PipelineKey(null, zZeroToOne, deferred);
+        }
+        int modeIndex = (zZeroToOne ? 2 : 0) | (deferred ? 1 : 0);
+        PipelineKey[] slots = PIPELINE_KEY_CACHE.get(location);
+        if (slots != null) {
+            PipelineKey cached = slots[modeIndex];
+            if (cached != null) {
+                return cached;
+            }
+            PipelineKey created = new PipelineKey(location, zZeroToOne, deferred);
+            slots[modeIndex] = created;
+            return created;
+        }
+        PipelineKey created = new PipelineKey(location, zZeroToOne, deferred);
+        if (PIPELINE_KEY_CACHE.size() < MAX_CACHED_PIPELINE_KEYS) {
+            PipelineKey[] newSlots = new PipelineKey[4];
+            newSlots[modeIndex] = created;
+            PipelineKey[] existing = PIPELINE_KEY_CACHE.putIfAbsent(location, newSlots);
+            if (existing != null) {
+                PipelineKey raceCached = existing[modeIndex];
+                if (raceCached != null) {
+                    return raceCached;
+                }
+                existing[modeIndex] = created;
+            }
+        }
+        return created;
     }
 
     /**

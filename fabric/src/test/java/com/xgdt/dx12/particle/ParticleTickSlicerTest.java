@@ -164,4 +164,31 @@ class ParticleTickSlicerTest {
         assertEquals(1, ok.ticks);
         assertFalse(state.hasRemaining());
     }
+
+    @Test
+    void expiredDeadlineStillDrainsAtLeastOneParticleAndFlushFinishesRest() {
+        Queue<FakeParticle> queue = new ArrayDeque<>();
+        List<FakeParticle> all = new ArrayList<>();
+        for (int i = 0; i < 10; i++) {
+            FakeParticle p = new FakeParticle(false);
+            queue.add(p);
+            all.add(p);
+        }
+        ParticleTickSlicer.SliceState state = new ParticleTickSlicer.SliceState();
+        state.beginTick(queue.size(), 2); // budget=5
+
+        long expired = System.nanoTime() - 1L;
+        assertEquals(1, ParticleTickSlicer.drainSlice(queue, state, p -> p.ticks++, p -> p.alive, null, expired));
+        assertEquals(9, state.remaining());
+
+        // Zero deadline preserves count-only slice budget.
+        assertEquals(5, ParticleTickSlicer.drainSlice(queue, state, p -> p.ticks++, p -> p.alive, null, 0L));
+        assertEquals(4, state.remaining());
+
+        assertEquals(4, ParticleTickSlicer.flushRemaining(queue, state, p -> p.ticks++, p -> p.alive, null));
+        assertFalse(state.hasRemaining());
+        for (FakeParticle p : all) {
+            assertEquals(1, p.ticks);
+        }
+    }
 }

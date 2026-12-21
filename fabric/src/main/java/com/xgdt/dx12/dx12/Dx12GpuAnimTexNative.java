@@ -34,6 +34,7 @@ public final class Dx12GpuAnimTexNative {
     public static native boolean isReady();
     public static native int registerFrameTex(long texViewHandle);
     public static native void clearFrameCache();
+    public static native long getCacheGeneration();
     public static native boolean dispatchAtlasUpdates(long cmdCtx, long atlasTexHandle, int mipLevel,
                                                       ByteBuffer updates, int offset, int count);
     public static native boolean dispatchAtlasUpdatesEx(long cmdCtx, long atlasTexHandle, int mipLevel,

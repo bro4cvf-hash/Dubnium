@@ -62,6 +62,11 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuAnimTexNative_clearFrameCa
     gat::clearFrameCache();
 }
 
+JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuAnimTexNative_getCacheGeneration(
+    JNIEnv*, jclass) {
+    return static_cast<jlong>(gat::getCacheGeneration());
+}
+
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuAnimTexNative_dispatchAtlasUpdates(
     JNIEnv* env, jclass, jlong ctx,
     jlong atlasTexHandle, jint mipLevel,

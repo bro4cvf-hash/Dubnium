@@ -23,6 +23,8 @@ public final class ClientTickSlicer<T> {
 
     public static final boolean ENABLED = resolveEnabled(System.getProperty("dx12.tickSlicer"));
     public static final int DEFAULT_SLICES = resolveSlices(System.getProperty("dx12.tickSlices"), 8);
+    public static final long DEFAULT_BUDGET_NS =
+        resolveBudgetNs(System.getProperty("dx12.slicerBudgetUs"), 150L);
 
     private static final ClientTickSlicer<Object> SHARED = new ClientTickSlicer<>(DEFAULT_SLICES);
 
@@ -64,6 +66,28 @@ public final class ClientTickSlicer<T> {
         return Math.min(slices, 32);
     }
 
+    public static long resolveBudgetNs(String prop, long defaultUs) {
+        if (prop == null || prop.isBlank()) {
+            return defaultUs <= 0L ? 0L : clampBudgetUs(defaultUs) * 1_000L;
+        }
+        try {
+            long us = Long.parseLong(prop.trim());
+            if (us <= 0L) {
+                return 0L;
+            }
+            return clampBudgetUs(us) * 1_000L;
+        } catch (NumberFormatException ignored) {
+            return defaultUs <= 0L ? 0L : clampBudgetUs(defaultUs) * 1_000L;
+        }
+    }
+
+    private static long clampBudgetUs(long us) {
+        if (us < 10L) {
+            return 10L;
+        }
+        return Math.min(us, 50_000L);
+    }
+
     // ---- Shared static entry points for mixins ----
 
     public static void beginSharedTick(Object level, Consumer<Object> ticker) {
@@ -79,7 +103,11 @@ public final class ClientTickSlicer<T> {
     }
 
     public static int drainSharedSlice(Object level) {
-        return SHARED.drainSlice(level);
+        return SHARED.drainSlice(level, 0L);
+    }
+
+    public static int drainSharedSlice(Object level, long deadlineNs) {
+        return SHARED.drainSlice(level, deadlineNs);
     }
 
     public static void clearShared() {
@@ -142,15 +170,29 @@ public final class ClientTickSlicer<T> {
 
     /** Drains up to one slice of queued entities using the ticker registered in {@link #beginTick}. */
     public int drainSlice(Object level) {
+        return drainSlice(level, 0L);
+    }
+
+    /** Drains up to one slice of queued entities, stopping after {@code deadlineNs} (always >= 1 item). */
+    public int drainSlice(Object level, long deadlineNs) {
         if (this.activeTicker == null) {
             return 0;
         }
-        return drainSlice(level, this.activeTicker);
+        return drainSlice(level, this.activeTicker, deadlineNs);
     }
 
     /** Drains up to one slice ({@code sliceBudget}) of queued entities on {@code level}. */
-    @SuppressWarnings("unchecked")
     public int drainSlice(Object level, Consumer<? super T> ticker) {
+        return drainSlice(level, ticker, 0L);
+    }
+
+    /**
+     * Drains up to one slice ({@code sliceBudget}) of queued entities on {@code level}, stopping
+     * early when {@code deadlineNs > 0 && System.nanoTime() >= deadlineNs} (always ticks >= 1 item
+     * if any non-null entity is pending).
+     */
+    @SuppressWarnings("unchecked")
+    public int drainSlice(Object level, Consumer<? super T> ticker, long deadlineNs) {
         if (this.cursor >= this.pendingCount) {
             return 0;
         }
@@ -168,6 +210,9 @@ public final class ClientTickSlicer<T> {
             if (entity != null) {
                 drained++;
                 ticker.accept(entity);
+                if (deadlineNs > 0L && System.nanoTime() >= deadlineNs) {
+                    break;
+                }
             }
         }
         if (this.cursor >= this.pendingCount) {

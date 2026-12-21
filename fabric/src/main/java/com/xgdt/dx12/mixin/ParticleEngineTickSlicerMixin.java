@@ -52,6 +52,9 @@ public abstract class ParticleEngineTickSlicerMixin implements ParticleTickSlice
     private final Function<ParticleRenderType, ParticleGroup<?>> dx12_groupFactory =
         this::dx12_invokeCreateParticleGroup;
 
+    @Unique
+    private int dx12_groupStart;
+
     @Inject(method = "tick()V", at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12_sliceParticleTick(CallbackInfo ci) {
         if (!ParticleTickSlicer.ENABLED || ParticleTickSlicer.DEFAULT_SLICES <= 1) {
@@ -101,10 +104,45 @@ public abstract class ParticleEngineTickSlicerMixin implements ParticleTickSlice
     @Override
     @Unique
     public int dx12_drainParticleSlice() {
-        int drained = 0;
-        for (ParticleGroup<?> group : this.particles.values()) {
-            drained += ((ParticleTickSlicer.SlicedGroup) group).dx12_drainSlicedTick();
+        return dx12_drainParticleSlice(0L);
+    }
+
+    @Override
+    @Unique
+    public int dx12_drainParticleSlice(long deadlineNs) {
+        int size = this.particles.size();
+        if (size == 0) {
+            return 0;
         }
+        int start = this.dx12_groupStart;
+        if (start >= size) {
+            start = 0;
+        }
+        int drained = 0;
+        int idx = 0;
+        for (ParticleGroup<?> group : this.particles.values()) {
+            if (idx++ < start) {
+                continue;
+            }
+            drained += ((ParticleTickSlicer.SlicedGroup) group).dx12_drainSlicedTick(deadlineNs);
+            if (deadlineNs > 0L && drained > 0 && System.nanoTime() >= deadlineNs) {
+                this.dx12_groupStart = idx >= size ? 0 : idx;
+                return drained;
+            }
+        }
+        idx = 0;
+        for (ParticleGroup<?> group : this.particles.values()) {
+            if (idx >= start) {
+                break;
+            }
+            idx++;
+            drained += ((ParticleTickSlicer.SlicedGroup) group).dx12_drainSlicedTick(deadlineNs);
+            if (deadlineNs > 0L && drained > 0 && System.nanoTime() >= deadlineNs) {
+                this.dx12_groupStart = idx >= size ? 0 : idx;
+                return drained;
+            }
+        }
+        this.dx12_groupStart = (start + 1) >= size ? 0 : (start + 1);
         return drained;
     }
 

@@ -29,6 +29,7 @@
         "MinecraftFpsMixin",
         "MinecraftRenderFrameProfMixin",
         "MinecraftClientTickProfMixin",
+        "PacketProcessorBudgetMixin",
         "ClientTickSlicerMixin",
         "GameRendererProfMixin",
         "GuiRendererProfMixin",
@@ -171,7 +172,12 @@
         "GuiGraphicsPoseReuseMixin$GuiScopeMixin",
         "FrustumAccessor",
         "CameraFrustumReuseMixin",
-        "CameraFluidFastMixin"
+        "CameraFluidFastMixin",
+        "RenderRegionCacheAccessor",
+        "ModelViewCopyReuseMixin$QuadParticleMvMixin",
+        "ModelViewCopyReuseMixin$SkyDiscMvMixin",
+        "GuiRenderStateNodePresizeMixin",
+        "PhaseSubmitGrouperPresizeMixin"
     ],
     "injectors": {
         "defaultRequire": 1

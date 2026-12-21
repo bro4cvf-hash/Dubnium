@@ -175,7 +175,9 @@ public final class Dx12FpsOverlay {
             recomputeAndLayout(font);
         }
 
-        graphics.nextStratum();
+        if (minecraft.gui.screen() != null) {
+            graphics.nextStratum();
+        }
 
         int x = 6;
         int y = 6;
