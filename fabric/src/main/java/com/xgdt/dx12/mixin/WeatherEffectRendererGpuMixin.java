@@ -3,6 +3,7 @@ package com.xgdt.dx12.mixin;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
@@ -137,7 +138,7 @@ public class WeatherEffectRendererGpuMixin {
                 return;
             }
 
-            camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+            ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
             boolean frustumCull = Dx12Config.getInstance().isWeatherFrustumCull();
             if (frustumCull) {
                 DX12_WEATHER_FRUSTUM.set(DX12_VIEW_PROJ);

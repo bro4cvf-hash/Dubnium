@@ -4,6 +4,7 @@
 
 #include "dx12_device.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace dx12mc::scene {
@@ -112,6 +113,34 @@ void flushDirtySectionCopiesLocked(ID3D12GraphicsCommandList* list) {
                     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
 }
 
+void coalesceContiguousCopies(std::vector<CopyBufferRegionOp>& ops, size_t startIdx) {
+    if (startIdx >= ops.size() || (ops.size() - startIdx) <= 1) return;
+    std::sort(ops.begin() + static_cast<ptrdiff_t>(startIdx), ops.end(),
+              [](const CopyBufferRegionOp& a, const CopyBufferRegionOp& b) {
+                  if (a.dstOffset != b.dstOffset) return a.dstOffset < b.dstOffset;
+                  return a.srcOffset < b.srcOffset;
+              });
+    size_t out = startIdx;
+    for (size_t i = startIdx + 1; i < ops.size(); ++i) {
+        CopyBufferRegionOp& cur = ops[out];
+        const CopyBufferRegionOp& next = ops[i];
+        if (cur.src == next.src && cur.dst == next.dst) {
+            if (cur.srcOffset == next.srcOffset && cur.dstOffset == next.dstOffset &&
+                cur.size == next.size) {
+                continue; // duplicate slot; staging already holds the latest descriptor
+            }
+            if (cur.dstOffset + cur.size == next.dstOffset &&
+                cur.srcOffset + cur.size == next.srcOffset) {
+                cur.size += next.size;
+                continue;
+            }
+        }
+        ++out;
+        if (out != i) ops[out] = next;
+    }
+    ops.resize(out + 1);
+}
+
 int pollCompletedStaticCopiesLocked() {
     if (!gScene.initialized) return 0;
     if (gScene.pendingSectionCount.load(std::memory_order_acquire) == 0) {
@@ -200,6 +229,7 @@ void flushPendingStaticCopies(CommandContext* ctx) {
         gScene.extCopyScratch.push_back(c);
     }
     gScene.extDirtySectionSlots.clear();
+    coalesceContiguousCopies(gScene.extCopyScratch, 0);
 
     if (!gScene.extCopyScratch.empty()) {
         gpu_terrain::flushExternalCopies(

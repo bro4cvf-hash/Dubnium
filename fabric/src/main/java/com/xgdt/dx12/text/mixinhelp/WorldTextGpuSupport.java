@@ -3,6 +3,7 @@ package com.xgdt.dx12.text.mixinhelp;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
@@ -149,7 +150,7 @@ public final class WorldTextGpuSupport {
                 return;
             }
 
-            camera.getViewRotationProjectionMatrix(VIEW_PROJ);
+            ActiveLevelProjection.computeViewProj(camera, VIEW_PROJ);
             long depthHandle = (rt.getDepthTexture() instanceof Dx12GpuTexture depthTex)
                     ? depthTex.handle()
                     : 0L;

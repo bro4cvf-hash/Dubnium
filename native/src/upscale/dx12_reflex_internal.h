@@ -148,6 +148,7 @@ struct ReflexState {
     // Software scheduler state (accessed primarily on main thread; fence ring locked lightly)
     double lastFrameStartUs = 0.0;
     double capTargetUs = 0.0;
+    double lastCapSleepUs = 0.0;
     int lastCapLimit = 0;
     double currentSimStartUs = 0.0;
     double lastCompletedGpuTimeUs = 0.0;

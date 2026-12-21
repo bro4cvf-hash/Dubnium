@@ -149,6 +149,7 @@ public final class PrepareChunkRendersState {
 
         int maxIndicesRequired = 0;
         boolean dispatcherLocked = false;
+        boolean allFullGpu = canTrackCache;
         try {
             final long now = Util.getMillis();
             for (int si = 0; si < sectionCount; si++) {
@@ -157,12 +158,17 @@ public final class PrepareChunkRendersState {
                 if (allKnownLayers && gpuMask == fullGpuMask) {
                     continue;
                 }
+                allFullGpu = false;
+                final SectionMesh mesh = section.getSectionMesh();
+                if (!hasFallbackDraw(mesh, gpuMask, layers, layerCount)) {
+                    continue;
+                }
                 if (!dispatcherLocked) {
                     dispatcher.lock();
                     dispatcherLocked = true;
                 }
                 maxIndicesRequired = this.collectSingleSection(
-                    modelViewMatrix, dispatcher, section, gpuMask, layers, layerCount,
+                    modelViewMatrix, dispatcher, section, mesh, gpuMask, layers, layerCount,
                     cachedVBs, cachedIBs, strides, maps, infos, now, atlasWidth, atlasHeight,
                     maxIndicesRequired
                 );
@@ -176,7 +182,7 @@ public final class PrepareChunkRendersState {
         if (canTrackCache) {
             this.lastResidencyEpoch = residencyEpoch;
             this.lastVisibleSize = sectionCount;
-            this.lastAllGpuResident = !dispatcherLocked;
+            this.lastAllGpuResident = allFullGpu;
             this.lastVisibleFirst = visFirst;
             this.lastVisibleMid = visMid;
             this.lastVisibleLast = visLast;
@@ -193,6 +199,7 @@ public final class PrepareChunkRendersState {
             Matrix4fc modelViewMatrix,
             SectionRenderDispatcher dispatcher,
             SectionRenderDispatcher.RenderSection section,
+            SectionMesh mesh,
             int gpuMask,
             ChunkSectionLayer[] layers,
             int layerCount,
@@ -205,15 +212,12 @@ public final class PrepareChunkRendersState {
             int atlasWidth,
             int atlasHeight,
             int maxIndicesRequired) {
-        final SectionMesh mesh = section.getSectionMesh();
         final BlockPos origin = section.getRenderOrigin();
         int sectionInfoIdx = -1;
 
         for (int li = 0; li < layerCount; li++) {
             final ChunkSectionLayer layer = layers[li];
-            if (gpuMask != 0 && (layer == SOLID_LAYER || layer == CUTOUT_LAYER
-                    || (layer == TRANSLUCENT_LAYER
-                            && (gpuMask & GpuTerrainManager.RESIDENT_TRANSLUCENT) != 0))) {
+            if (isLayerGpuCovered(layer, gpuMask)) {
                 continue;
             }
             final SectionMesh.SectionDraw draw = mesh.getSectionDraw(layer);
@@ -303,6 +307,23 @@ public final class PrepareChunkRendersState {
             ));
         }
         return maxIndicesRequired;
+    }
+
+    private static boolean hasFallbackDraw(
+            SectionMesh mesh, int gpuMask, ChunkSectionLayer[] layers, int layerCount) {
+        for (int li = 0; li < layerCount; li++) {
+            final ChunkSectionLayer layer = layers[li];
+            if (!isLayerGpuCovered(layer, gpuMask) && mesh.getSectionDraw(layer) != null) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isLayerGpuCovered(ChunkSectionLayer layer, int gpuMask) {
+        return gpuMask != 0 && (layer == SOLID_LAYER || layer == CUTOUT_LAYER
+            || (layer == TRANSLUCENT_LAYER
+                && (gpuMask & GpuTerrainManager.RESIDENT_TRANSLUCENT) != 0));
     }
 
     private static boolean hasOnlyKnownLayers(ChunkSectionLayer[] layers, int layerCount) {

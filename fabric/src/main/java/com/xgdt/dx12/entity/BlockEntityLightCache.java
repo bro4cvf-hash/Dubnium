@@ -285,6 +285,26 @@ public final class BlockEntityLightCache {
         return computed;
     }
 
+    public static boolean isFastSectionGenUsable(Object level) {
+        if (!hookInstalled) installReloadHook();
+        if (level == null || !Dx12Config.getInstance().isBeLightCache()
+                || isLambDynLightsLoaded() || !RenderSystem.isOnRenderThread()) {
+            return false;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || level != mc.level) return false;
+        Object cur = activeLevelRef != null ? activeLevelRef.get() : null;
+        if (cur != level) {
+            reset();
+            activeLevelRef = new WeakReference<>(level);
+        }
+        return true;
+    }
+
+    public static int getGenerationByKey(long sectionKey) {
+        return GENERATIONS.get(sectionKey);
+    }
+
     private static void rolloverFloor() {
         GENERATIONS.clear();
         LIGHT_CACHE.clear();

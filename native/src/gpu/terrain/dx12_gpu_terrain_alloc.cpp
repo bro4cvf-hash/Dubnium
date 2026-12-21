@@ -206,13 +206,7 @@ void recycleStagingSlotIfDoneLocked(UINT slot) {
         uint64_t copyDone = completedCopyFenceValue();
         if (copyDone == UINT64_MAX || copyDone < gState.slotCopyFence[slot]) return;
     }
-    ID3D12Resource* ring = gState.stagingRing[slot].Get();
-    for (const auto& pc : gState.pendingCopies) {
-        if (ring && pc.src == ring) return;
-        for (const auto& ob : gState.overflow[slot]) {
-            if (ob.res && pc.src == ob.res.Get()) return;
-        }
-    }
+    if (gState.stagingPendingCount[slot] > 0u) return;
     gState.stagingCursor[slot] = 0;
     for (auto& ob : gState.overflow[slot]) {
         if (ob.res && ob.mapped && ob.size > 0 &&
@@ -224,6 +218,21 @@ void recycleStagingSlotIfDoneLocked(UINT slot) {
         }
     }
     gState.overflow[slot].clear();
+}
+
+void updateValidHighWaterLocked(uint32_t slot, bool nowValid) {
+    uint32_t hw = gState.validHighWater.load(std::memory_order_relaxed);
+    if (nowValid) {
+        if (slot + 1u > hw) {
+            gState.validHighWater.store(slot + 1u, std::memory_order_release);
+        }
+    } else if (slot + 1u == hw) {
+        uint32_t nextHw = slot;
+        while (nextHw > 0u && gState.sectionValid[nextHw - 1u] == 0u) {
+            --nextHw;
+        }
+        gState.validHighWater.store(nextHw, std::memory_order_release);
+    }
 }
 
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,

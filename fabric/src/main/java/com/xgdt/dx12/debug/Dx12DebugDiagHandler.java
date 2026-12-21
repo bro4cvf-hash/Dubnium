@@ -5,6 +5,7 @@ import com.xgdt.dx12.dx12.Dx12FpsOverlay;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.entity.ClientTickSlicer;
 import com.xgdt.dx12.entity.GpuEntityManager;
+import com.xgdt.dx12.entity.StaticBlockEntityCache;
 import com.xgdt.dx12.network.PacketBudget;
 import com.xgdt.dx12.particle.ParticleTickSlicer;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
@@ -109,6 +110,7 @@ final class Dx12DebugDiagHandler {
         Map<String, Object> entityMap = new LinkedHashMap<>();
         entityMap.put("initialized", entity.isInitialized());
         entityMap.put("nativeSortAvailable", GpuEntityManager.isNativeSortAvailable());
+        entityMap.put("staticBeCache", StaticBlockEntityCache.getInstance().snapshotStats());
 
         long dmOk = DirectTerrainMesher.getDirectOkCount();
         long dmFb = DirectTerrainMesher.getDirectFallbackCount();

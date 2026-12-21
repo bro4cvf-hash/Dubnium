@@ -11,16 +11,20 @@ final class RenderProfSpikeLogger {
 
     static volatile int spikeWriteSeq;
     static volatile int spikeClippedCount;
+    private static volatile long spikeClippedMaxNs;
+    private static volatile long spikeClippedLastNs;
     static volatile boolean spikeThreadStarted;
     static volatile long lastRecordingReadyNs;
     static volatile long lastWaitSubmitNs;
 
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeCycles = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
     private static final long[] spikeRecReady = new long[SPIKE_RING_SIZE];
     private static final long[] spikeWaitSub = new long[SPIKE_RING_SIZE];
     private static final long[][] spikeStages = new long[SPIKE_RING_SIZE][Dx12RenderProf.N];
     private static final long[][] spikeWrd = new long[SPIKE_RING_SIZE][Dx12WorldProf.N];
+    private static volatile double baselineCyclesPerMs;
 
     private RenderProfSpikeLogger() {}
 
@@ -38,6 +42,10 @@ final class RenderProfSpikeLogger {
     }
 
     static void recordFrame(long dtNs, long[] cur) {
+        recordFrame(dtNs, 0L, cur);
+    }
+
+    static void recordFrame(long dtNs, long deltaCycles, long[] cur) {
         if (!spikeThreadStarted) {
             startSpikeThread();
         }
@@ -45,9 +53,15 @@ final class RenderProfSpikeLogger {
         long wsub = lastWaitSubmitNs;
         lastRecordingReadyNs = 0L;
         lastWaitSubmitNs = 0L;
+        if (dtNs > 50_000L && dtNs < 500_000L && deltaCycles > 0L) {
+            double cpm = deltaCycles * 1_000_000.0 / dtNs;
+            double base = baselineCyclesPerMs;
+            baselineCyclesPerMs = base <= 0.0 ? cpm : base * 0.99 + cpm * 0.01;
+        }
         if (dtNs >= SPIKE_THRESHOLD_NS && dtNs < SPIKE_MAX_NS) {
             int idx = spikeWriteSeq & (SPIKE_RING_SIZE - 1);
             spikeInterval[idx] = dtNs;
+            spikeCycles[idx] = deltaCycles;
             spikeOutside[idx] = dtNs - cur[Dx12RenderProf.FRAME];
             spikeRecReady[idx] = rdy;
             spikeWaitSub[idx] = wsub;
@@ -55,6 +69,10 @@ final class RenderProfSpikeLogger {
             System.arraycopy(Dx12WorldProf.cur, 0, spikeWrd[idx], 0, Dx12WorldProf.N);
             spikeWriteSeq = spikeWriteSeq + 1;
         } else if (dtNs >= SPIKE_MAX_NS) {
+            spikeClippedLastNs = dtNs;
+            if (dtNs > spikeClippedMaxNs) {
+                spikeClippedMaxNs = dtNs;
+            }
             spikeClippedCount = spikeClippedCount + 1;
         }
         java.util.Arrays.fill(cur, 0L);
@@ -63,9 +81,13 @@ final class RenderProfSpikeLogger {
 
     static void startSpikeThread() {
         spikeThreadStarted = true;
+        final int initialSpikeSeq = spikeWriteSeq;
+        final int initialReportSeq = Dx12RenderProf.reportWriteSeq;
+        final int initialClippedCount = spikeClippedCount;
         Thread t = new Thread(() -> {
-            int readSeq = spikeWriteSeq;
-            int readReportSeq = Dx12RenderProf.reportWriteSeq;
+            int readSeq = initialSpikeSeq;
+            int readReportSeq = initialReportSeq;
+            int readClippedCount = initialClippedCount;
             long prevGcCount = -1L;
             long prevGcTimeMs = -1L;
             long[] localAcc = new long[Dx12RenderProf.N];
@@ -91,6 +113,32 @@ final class RenderProfSpikeLogger {
                         RenderProfReport.printSummary(n, localIntervalNs, localAcc, localGpu, localFallback, localBytes);
                     }
                 }
+                int curClipped = spikeClippedCount;
+                if (curClipped != readClippedCount) {
+                    int deltaClip = curClipped - readClippedCount;
+                    readClippedCount = curClipped;
+                    long maxClip = spikeClippedMaxNs;
+                    long lastClip = spikeClippedLastNs;
+                    spikeClippedMaxNs = 0L;
+                    System.err.println("[dx12-spike-clipped] n=" + deltaClip
+                        + " total=" + curClipped
+                        + " max=" + RenderProfReport.ms(maxClip) + "ms"
+                        + " last=" + RenderProfReport.ms(lastClip) + "ms"
+                        + " threshold=" + RenderProfReport.ms(SPIKE_MAX_NS) + "ms");
+                }
+                long gcCnt = 0L;
+                long gcMs = 0L;
+                for (java.lang.management.GarbageCollectorMXBean gc
+                        : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                    long c = gc.getCollectionCount();
+                    long tm = gc.getCollectionTime();
+                    if (c > 0L) gcCnt += c;
+                    if (tm > 0L) gcMs += tm;
+                }
+                long dGcC = prevGcCount < 0L ? 0L : gcCnt - prevGcCount;
+                long dGcMs = prevGcTimeMs < 0L ? 0L : gcMs - prevGcTimeMs;
+                prevGcCount = gcCnt;
+                prevGcTimeMs = gcMs;
                 int w = spikeWriteSeq;
                 if (w == readSeq) {
                     continue;
@@ -112,19 +160,6 @@ final class RenderProfSpikeLogger {
                 int idx = bestSeq & (SPIKE_RING_SIZE - 1);
                 long[] st = spikeStages[idx];
                 long[] wrd = spikeWrd[idx];
-                long gcCnt = 0L;
-                long gcMs = 0L;
-                for (java.lang.management.GarbageCollectorMXBean gc
-                        : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
-                    long c = gc.getCollectionCount();
-                    long tm = gc.getCollectionTime();
-                    if (c > 0L) gcCnt += c;
-                    if (tm > 0L) gcMs += tm;
-                }
-                long dGcC = prevGcCount < 0L ? 0L : gcCnt - prevGcCount;
-                long dGcMs = prevGcTimeMs < 0L ? 0L : gcMs - prevGcTimeMs;
-                prevGcCount = gcCnt;
-                prevGcTimeMs = gcMs;
                 printSpike(total, idx, st, wrd, dGcC, dGcMs);
                 readSeq = w;
             }
@@ -135,9 +170,23 @@ final class RenderProfSpikeLogger {
     }
 
     private static void printSpike(int total, int idx, long[] st, long[] wrd, long dGcC, long dGcMs) {
+        long cyc = spikeCycles[idx];
+        String cycSuffix = "";
+        if (cyc > 0L) {
+            double base = baselineCyclesPerMs;
+            cycSuffix = " cyc=" + fmt2(cyc / 1_000_000.0) + "M";
+            if (base > 0.0) {
+                double estCpuMs = cyc / base;
+                double wallMs = spikeInterval[idx] / 1_000_000.0;
+                double ratio = wallMs > 0.0 ? estCpuMs / wallMs : 0.0;
+                cycSuffix += " estCpu=" + fmt2(estCpuMs) + "ms ratio=" + fmt2(ratio)
+                    + " cycPerMs=" + fmt2(base / 1_000_000.0) + "M";
+            }
+        }
         System.err.println("[dx12-spike] n=" + total
             + (spikeClippedCount > 0 ? " clip=" + spikeClippedCount : "")
             + " dt=" + RenderProfReport.ms(spikeInterval[idx]) + "ms"
+            + cycSuffix
             + " out=" + RenderProfReport.ms(spikeOutside[idx]) + "ms"
             + " frm=" + RenderProfReport.ms(st[Dx12RenderProf.FRAME]) + "ms"
             + " ext=" + RenderProfReport.ms(st[Dx12RenderProf.EXTRACT]) + "ms"
@@ -196,5 +245,9 @@ final class RenderProfSpikeLogger {
             + (st[Dx12RenderProf.DRN_PT] >= 5_000L ? " dPt=" + RenderProfReport.ms(st[Dx12RenderProf.DRN_PT]) + "ms" : "")
             + " tPt=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_PARTICLES]) + "ms"
             + " gc500=" + dGcC + "/" + dGcMs + "ms");
+    }
+
+    private static String fmt2(double v) {
+        return String.format(java.util.Locale.ROOT, "%.2f", v);
     }
 }

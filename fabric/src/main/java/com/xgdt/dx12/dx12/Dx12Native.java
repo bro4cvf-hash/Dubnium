@@ -867,6 +867,9 @@ public final class Dx12Native {
     public static native boolean dx12DrawIndirect(long ctx, long commands,
         long offset, int drawCount);
 
+    /** Query the current thread's CPU cycle counter via Win32 {@code QueryThreadCycleTime}. */
+    public static native long dx12QueryThreadCycleTime();
+
     private Dx12Native() {
     }
 }

@@ -256,31 +256,25 @@ final class OcclusionTargets {
     }
 
     private static void evictEntityUnderPressureLocked(long now, IntArrayList ck, LongArrayList cv) {
-        pruneEntityTargetsLocked(now, PRESSURE_EVICT_MS, ck, cv);
-        if (ENTITY_TARGETS.size() < MAX_CACHE_ENTRIES) return;
-        for (long cutoff : new long[] {500L, 250L, 100L, 50L, 0L}) {
-            if (ENTITY_TARGETS.size() <= PRESSURE_THRESHOLD) return;
-            ObjectIterator<Int2ObjectMap.Entry<AabbEntry>> it = ENTITY_TARGETS.int2ObjectEntrySet().fastIterator();
-            while (it.hasNext() && ENTITY_TARGETS.size() > PRESSURE_THRESHOLD) {
-                Int2ObjectMap.Entry<AabbEntry> e = it.next();
-                if ((now - e.getValue().lastRequestedMs) >= cutoff) {
-                    ck.add(e.getIntKey()); cv.add(0L); it.remove();
-                }
+        boolean force = ENTITY_TARGETS.size() >= MAX_CACHE_ENTRIES;
+        ObjectIterator<Int2ObjectMap.Entry<AabbEntry>> it = ENTITY_TARGETS.int2ObjectEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Int2ObjectMap.Entry<AabbEntry> e = it.next();
+            long age = now - e.getValue().lastRequestedMs;
+            if (age > PRESSURE_EVICT_MS || (force && ENTITY_TARGETS.size() > PRESSURE_THRESHOLD)) {
+                ck.add(e.getIntKey()); cv.add(0L); it.remove();
             }
         }
     }
 
     private static void evictBeUnderPressureLocked(long now, LongArrayList ck, LongArrayList cv) {
-        pruneBeTargetsLocked(now, PRESSURE_EVICT_MS, ck, cv);
-        if (BE_TARGETS.size() < MAX_CACHE_ENTRIES) return;
-        for (long cutoff : new long[] {500L, 250L, 100L, 50L, 0L}) {
-            if (BE_TARGETS.size() <= PRESSURE_THRESHOLD) return;
-            ObjectIterator<Long2ObjectMap.Entry<AabbEntry>> it = BE_TARGETS.long2ObjectEntrySet().fastIterator();
-            while (it.hasNext() && BE_TARGETS.size() > PRESSURE_THRESHOLD) {
-                Long2ObjectMap.Entry<AabbEntry> e = it.next();
-                if ((now - e.getValue().lastRequestedMs) >= cutoff) {
-                    ck.add(e.getLongKey()); cv.add(0L); it.remove();
-                }
+        boolean force = BE_TARGETS.size() >= MAX_CACHE_ENTRIES;
+        ObjectIterator<Long2ObjectMap.Entry<AabbEntry>> it = BE_TARGETS.long2ObjectEntrySet().fastIterator();
+        while (it.hasNext()) {
+            Long2ObjectMap.Entry<AabbEntry> e = it.next();
+            long age = now - e.getValue().lastRequestedMs;
+            if (age > PRESSURE_EVICT_MS || (force && BE_TARGETS.size() > PRESSURE_THRESHOLD)) {
+                ck.add(e.getLongKey()); cv.add(0L); it.remove();
             }
         }
     }

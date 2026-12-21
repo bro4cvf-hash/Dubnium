@@ -67,7 +67,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 gpsd.InputLayout = { entLayout, _countof(entLayout) };
                 gpsd.SampleMask = UINT_MAX;
                 gpsd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-                gpsd.RasterizerState.CullMode = (pass == kPassOpaque || pass == kPassDecal)
+                gpsd.RasterizerState.CullMode = (pass == kPassOpaque || pass == kPassDecal || pass == kPassCutoutCull)
                     ? D3D12_CULL_MODE_BACK
                     : D3D12_CULL_MODE_NONE;
                 if (pass == kPassDecal) {
@@ -125,7 +125,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthEnable = FALSE;
                 }
 
-                const char* entRsId = isTier1 ? "gpu_entities_v6_t1" : "gpu_entities_v6";
+                const char* entRsId = isTier1 ? "gpu_entities_v7_t1" : "gpu_entities_v7";
                 const size_t entRsIdLen = std::strlen(entRsId);
                 const uint32_t tierBit = isTier1 ? 0x200u : 0u;
                 const uint32_t entVariant = tierBit | static_cast<uint32_t>((pass << 2) | (hasDepth << 1) | revZ);

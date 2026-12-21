@@ -270,7 +270,8 @@ bool initCopyQueue(ID3D12Device* device);
 
 inline void recordCopyB2TTrace(CommandContext* ctx, int heapType,
     long long srcOffset, UINT srcRowBytes, UINT dxgiFormat, UINT64 dstWidth, UINT dstHeight,
-    int mip, int layer, int copyW, int copyH, char mode) {
+    int mip, int layer, int copyW, int copyH, int dstX, int dstY, int dstZ, int dstUsage,
+    const void* dstRes, const void* srcRes, UINT64 srcResWidth, char mode) {
     if (!ctx) return;
     CommandContext::CopyB2TRecord& r = ctx->copyB2TTrace[ctx->copyB2TTraceCursor++ & (CommandContext::kCopyB2TTraceSize - 1u)];
     r.heapType = heapType;
@@ -283,6 +284,13 @@ inline void recordCopyB2TTrace(CommandContext* ctx, int heapType,
     r.layer = layer;
     r.copyW = copyW;
     r.copyH = copyH;
+    r.dstX = dstX;
+    r.dstY = dstY;
+    r.dstZ = dstZ;
+    r.dstUsage = dstUsage;
+    r.dstRes = dstRes;
+    r.srcRes = srcRes;
+    r.srcResWidth = srcResWidth;
     r.mode = mode;
 }
 

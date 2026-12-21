@@ -3,6 +3,7 @@ package com.xgdt.dx12.entity;
 import com.mojang.blaze3d.vertex.PoseStack;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Arrays;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.core.BlockPos;
@@ -19,9 +20,10 @@ final class StaticBlockEntityCapture {
 
     private final StaticBlockEntityCache owner;
     private final Long2ObjectOpenHashMap<StaticBlockEntityEligibility.PendingCapture> pendingByPos =
-        new Long2ObjectOpenHashMap<>(64);
+        new Long2ObjectOpenHashMap<>(256);
     private final Long2ObjectOpenHashMap<StaticBlockEntityEligibility.PendingCapture> pendingByPose =
-        new Long2ObjectOpenHashMap<>(64);
+        new Long2ObjectOpenHashMap<>(256);
+    private final ArrayList<StaticBlockEntityEligibility.PendingCapture> pool = new ArrayList<>(128);
     private final Matrix4f scratchPose = new Matrix4f();
     final BlockPos.MutableBlockPos scratchPos = new BlockPos.MutableBlockPos();
     final StaticBlockEntityEligibility.ResolvedMeta resolvedMeta =
@@ -38,10 +40,35 @@ final class StaticBlockEntityCapture {
         this.owner = owner;
     }
 
+    private StaticBlockEntityEligibility.PendingCapture borrow() {
+        int sz = this.pool.size();
+        return sz > 0 ? this.pool.remove(sz - 1) : new StaticBlockEntityEligibility.PendingCapture();
+    }
+
+    private void recycle(StaticBlockEntityEligibility.PendingCapture pc) {
+        if (pc == null) return;
+        pc.blockState = null;
+        pc.neighborChest = null;
+        pc.neighborState = null;
+        pc.blockEntity = null;
+        if (this.pool.size() < StaticBlockEntityCache.MAX_PENDING) {
+            this.pool.add(pc);
+        }
+    }
+
     void clearPending(boolean isSingleton) {
-        this.pendingByPos.clear();
-        this.pendingByPose.clear();
-        this.activeCapture = null;
+        if (!this.pendingByPos.isEmpty()) {
+            for (StaticBlockEntityEligibility.PendingCapture pc : this.pendingByPos.values()) recycle(pc);
+            this.pendingByPos.clear();
+        }
+        if (!this.pendingByPose.isEmpty()) {
+            for (StaticBlockEntityEligibility.PendingCapture pc : this.pendingByPose.values()) recycle(pc);
+            this.pendingByPose.clear();
+        }
+        if (this.activeCapture != null) {
+            recycle(this.activeCapture);
+            this.activeCapture = null;
+        }
         this.capturePartCount = 0;
         this.captureOverflow = false;
         if (isSingleton) {
@@ -50,15 +77,15 @@ final class StaticBlockEntityCapture {
     }
 
     void stagePendingPos(
-            long posKey, BlockPos pos, BlockState state,
-            int lightPacked, boolean xmasFlag, int epoch, long frameSerial,
-            int modelTypeTag, Vec3 cameraPos) {
+            Object blockEntity, long posKey, BlockPos pos, BlockState state,
+            StaticBlockEntityEligibility.ResolvedMeta meta,
+            int epoch, long frameSerial, Vec3 cameraPos) {
         if (this.pendingByPos.size() >= StaticBlockEntityCache.MAX_PENDING) {
             return;
         }
         StaticBlockEntityEligibility.PendingCapture pc = this.pendingByPos.get(posKey);
         if (pc == null) {
-            pc = new StaticBlockEntityEligibility.PendingCapture();
+            pc = borrow();
             this.pendingByPos.put(posKey, pc);
             StaticBlockEntityCache.setHasPendingPosFlag(true);
         }
@@ -67,11 +94,18 @@ final class StaticBlockEntityCapture {
         pc.wy = pos.getY();
         pc.wz = pos.getZ();
         pc.blockState = state;
-        pc.lightPacked = lightPacked;
-        pc.xmasFlag = xmasFlag;
+        pc.lightPacked = meta.lightPacked;
+        pc.xmasFlag = meta.xmasFlag;
         pc.epoch = epoch;
         pc.frameSerial = frameSerial;
-        pc.modelTypeTag = modelTypeTag;
+        pc.modelTypeTag = meta.modelTypeTag;
+        pc.neighborChest = meta.neighborChest;
+        pc.neighborState = meta.neighborState;
+        pc.selfSectionKey = meta.selfSectionKey;
+        pc.neighborSectionKey = meta.neighborSectionKey;
+        pc.selfLightGen = meta.selfLightGen;
+        pc.neighborLightGen = meta.neighborLightGen;
+        pc.blockEntity = blockEntity;
         pc.camOx = (float) (pc.wx - cameraPos.x);
         pc.camOy = (float) (pc.wy - cameraPos.y);
         pc.camOz = (float) (pc.wz - cameraPos.z);
@@ -93,10 +127,12 @@ final class StaticBlockEntityCapture {
         if (pc == null || cameraPos == null
                 || pc.frameSerial != lastFrameSerial
                 || pc.epoch != cachedEpoch) {
+            recycle(pc);
             return;
         }
         // Keep the exact LightCoordsUtil lookup key; skip caching if the renderer submits a different light value.
         if (!StaticBlockEntityCache.canCommitLightKey(pc.lightPacked, state.lightCoords)) {
+            recycle(pc);
             return;
         }
         pc.camOx = (float) (pc.wx - cameraPos.x);
@@ -104,13 +140,20 @@ final class StaticBlockEntityCapture {
         pc.camOz = (float) (pc.wz - cameraPos.z);
 
         if (!StaticBlockEntityEligibility.computeSubmitPose(pc, state, poseStack, this.scratchPose)) {
+            recycle(pc);
             return;
         }
         pc.poseTx = this.scratchPose.m30();
         pc.poseTy = this.scratchPose.m31();
         pc.poseTz = this.scratchPose.m32();
-        long poseKey = StaticBlockEntityCache.packPoseKey(pc.poseTx, pc.poseTy, pc.poseTz);
+        pc.poseM00 = this.scratchPose.m00();
+        pc.poseM02 = this.scratchPose.m02();
+        pc.poseM20 = this.scratchPose.m20();
+        pc.poseM22 = this.scratchPose.m22();
+        long poseKey = StaticBlockEntityCache.packPoseKey(
+            pc.poseTx, pc.poseTy, pc.poseTz, pc.poseM00, pc.poseM02, pc.poseM20, pc.poseM22);
         if (this.pendingByPose.containsKey(poseKey)) {
+            recycle(pc);
             return;
         }
         this.pendingByPose.put(poseKey, pc);
@@ -126,16 +169,16 @@ final class StaticBlockEntityCapture {
                 || submitPose == null || this.pendingByPose.isEmpty()) {
             return false;
         }
-        float tx = submitPose.m30();
-        float ty = submitPose.m31();
-        float tz = submitPose.m32();
-        long poseKey = StaticBlockEntityCache.packPoseKey(tx, ty, tz);
+        float tx = submitPose.m30(), ty = submitPose.m31(), tz = submitPose.m32();
+        float m00 = submitPose.m00(), m02 = submitPose.m02(), m20 = submitPose.m20(), m22 = submitPose.m22();
+        long poseKey = StaticBlockEntityCache.packPoseKey(tx, ty, tz, m00, m02, m20, m22);
         StaticBlockEntityEligibility.PendingCapture pc = this.pendingByPose.get(poseKey);
         if (pc == null) {
             return false;
         }
         if (pc.frameSerial != lastFrameSerial || pc.epoch != cachedEpoch) {
             this.pendingByPose.remove(poseKey);
+            recycle(pc);
             if (this.pendingByPose.isEmpty() && isSingleton) {
                 StaticBlockEntityCache.setHasPendingPoseFlag(false);
             }
@@ -143,7 +186,11 @@ final class StaticBlockEntityCapture {
         }
         if (Math.abs(pc.poseTx - tx) > POSE_MATCH_EPS
                 || Math.abs(pc.poseTy - ty) > POSE_MATCH_EPS
-                || Math.abs(pc.poseTz - tz) > POSE_MATCH_EPS) {
+                || Math.abs(pc.poseTz - tz) > POSE_MATCH_EPS
+                || Math.abs(pc.poseM00 - m00) > POSE_MATCH_EPS
+                || Math.abs(pc.poseM02 - m02) > POSE_MATCH_EPS
+                || Math.abs(pc.poseM20 - m20) > POSE_MATCH_EPS
+                || Math.abs(pc.poseM22 - m22) > POSE_MATCH_EPS) {
             return false;
         }
         this.pendingByPose.remove(poseKey);
@@ -197,35 +244,39 @@ final class StaticBlockEntityCapture {
         if (!success || overflow || pc == null || count <= 0
                 || count > StaticBlockEntityCache.MAX_PARTS_PER_BE
                 || pc.frameSerial != lastFrameSerial || pc.epoch != cachedEpoch) {
+            recycle(pc);
             return;
         }
         this.owner.ensureCapacityFor(pc.posKey);
         byte[] records = Arrays.copyOf(this.captureBuf, count * StaticBlockEntityCache.PART_BYTES);
         int[] passes = Arrays.copyOf(this.capturePasses, count);
         StaticBlockEntityCache.subtractOrigin(records, count, pc.camOx, pc.camOy, pc.camOz);
-        this.owner.put(pc.posKey, pc.wx, pc.wy, pc.wz, pc.blockState,
-            pc.lightPacked, pc.xmasFlag, pc.epoch, records, passes, count);
+        StaticBlockEntityCache.CachedEntry entry = this.owner.putFromCapture(pc, records, passes, count);
+        if (entry != null && pc.blockEntity instanceof StaticBlockEntityCache.EntryHolder holder) {
+            holder.dx12$setStaticBeEntry(entry);
+        }
+        recycle(pc);
     }
 
     void stagePendingPoseForTest(
             long posKey, int wx, int wy, int wz, Object state,
             int lightPacked, boolean xmasFlag, int epoch, long frameSerial,
             int modelTypeTag, float tx, float ty, float tz) {
-        StaticBlockEntityEligibility.PendingCapture pc = new StaticBlockEntityEligibility.PendingCapture();
-        pc.posKey = posKey;
-        pc.wx = wx;
-        pc.wy = wy;
-        pc.wz = wz;
-        pc.blockState = state;
-        pc.lightPacked = lightPacked;
-        pc.xmasFlag = xmasFlag;
-        pc.epoch = epoch;
-        pc.frameSerial = frameSerial;
-        pc.modelTypeTag = modelTypeTag;
-        pc.poseTx = tx;
-        pc.poseTy = ty;
-        pc.poseTz = tz;
-        long poseKey = StaticBlockEntityCache.packPoseKey(tx, ty, tz);
-        this.pendingByPose.put(poseKey, pc);
+        stagePendingPoseWithBasisForTest(posKey, wx, wy, wz, state, lightPacked, xmasFlag,
+            epoch, frameSerial, modelTypeTag, tx, ty, tz, 1.0f, 0.0f, 0.0f, 1.0f);
+    }
+
+    void stagePendingPoseWithBasisForTest(
+            long posKey, int wx, int wy, int wz, Object state,
+            int lightPacked, boolean xmasFlag, int epoch, long frameSerial,
+            int modelTypeTag, float tx, float ty, float tz,
+            float m00, float m02, float m20, float m22) {
+        StaticBlockEntityEligibility.PendingCapture pc = borrow();
+        pc.posKey = posKey; pc.wx = wx; pc.wy = wy; pc.wz = wz;
+        pc.blockState = state; pc.lightPacked = lightPacked; pc.xmasFlag = xmasFlag;
+        pc.epoch = epoch; pc.frameSerial = frameSerial; pc.modelTypeTag = modelTypeTag;
+        pc.poseTx = tx; pc.poseTy = ty; pc.poseTz = tz;
+        pc.poseM00 = m00; pc.poseM02 = m02; pc.poseM20 = m20; pc.poseM22 = m22;
+        this.pendingByPose.put(StaticBlockEntityCache.packPoseKey(tx, ty, tz, m00, m02, m20, m22), pc);
     }
 }

@@ -42,6 +42,8 @@ cbuffer FrameCB : register(b0) {
     float alphaCutoff;
     uint frameFlags;
     uint2 _padFrame;
+    float4 glintRow0;       // (m00, m01, tx, glintStrength); all-0 -> fallback to glintTransform
+    float4 glintRow1;       // (m10, m11, ty, 0)
 };
 
 cbuffer DrawConst : register(b1) {
@@ -213,12 +215,25 @@ float4 PSMainTranslucent(VSOut i) : SV_TARGET {
 }
 
 float4 PSMainGlint(VSOut i) : SV_TARGET {
-    float2 gScale = (glintTransform.z != 0.0 || glintTransform.w != 0.0)
-        ? glintTransform.zw
-        : float2(1.0, 1.0);
-    float2 gUv = i.uv * gScale + glintTransform.xy;
+    float2 gUv;
+    float gStrength = 1.0;
+    if (glintRow0.x != 0.0 || glintRow0.y != 0.0 || glintRow1.x != 0.0 || glintRow1.y != 0.0) {
+        gUv = float2(
+            dot(glintRow0.xyz, float3(i.uv, 1.0)),
+            dot(glintRow1.xyz, float3(i.uv, 1.0))
+        );
+        gStrength = (glintRow0.w > 0.0) ? glintRow0.w : 0.0;
+    } else {
+        float2 gScale = (glintTransform.z != 0.0 || glintTransform.w != 0.0)
+            ? glintTransform.zw
+            : float2(1.0, 1.0);
+        gUv = i.uv * gScale + glintTransform.xy;
+    }
     float4 tex = gAtlas.Sample(gWrapSampler, gUv);
-    return tex * i.color;
+    if (tex.a < 0.1) {
+        discard;
+    }
+    return float4(tex.rgb * gStrength, tex.a);
 }
 )";
 

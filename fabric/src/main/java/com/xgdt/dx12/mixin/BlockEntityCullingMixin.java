@@ -37,7 +37,7 @@ public abstract class BlockEntityCullingMixin {
         E blockEntity,
         float partialTick,
         ModelFeatureRenderer.CrumblingOverlay crumblingOverlay,
-        boolean hasOutline,
+        boolean isGlobal,
         CallbackInfoReturnable<S> cir
     ) {
         if (blockEntity == null || crumblingOverlay != null || blockEntity.isRemoved()) {
@@ -47,13 +47,31 @@ public abstract class BlockEntityCullingMixin {
         if (renderer == null || renderer.shouldRenderOffScreen()) {
             return;
         }
+        if (!blockEntity.hasLevel() || !blockEntity.getType().isValid(blockEntity.getBlockState())) {
+            cir.setReturnValue(null);
+            return;
+        }
+        Vec3 cam = this.cameraPos;
+        if (cam != null) {
+            int vd = renderer.getViewDistance();
+            if (vd > 0) {
+                var pos = blockEntity.getBlockPos();
+                double dx = (pos.getX() + 0.5) - cam.x;
+                double dy = (pos.getY() + 0.5) - cam.y;
+                double dz = (pos.getZ() + 0.5) - cam.z;
+                if (dx * dx + dy * dy + dz * dz > (double) vd * (double) vd) {
+                    cir.setReturnValue(null);
+                    return;
+                }
+            }
+        }
         if (OcclusionCuller.isBlockEntityCulled(blockEntity, renderer)) {
             cir.setReturnValue(null);
             return;
         }
         if (StaticBlockEntityCache.getInstance().tryEmitOrPrepare(
-                blockEntity, partialTick, crumblingOverlay, hasOutline,
-                this.cameraPos, GpuEntityManager.getInstance())) {
+                blockEntity, partialTick, crumblingOverlay, isGlobal,
+                cam, GpuEntityManager.getInstance())) {
             cir.setReturnValue(null);
         }
     }

@@ -8,7 +8,7 @@
 //   - GpuSectionDesc    (176 bytes)
 //   - GpuFrameUniforms  (256 bytes)
 
-#define MAX_QUADS_PER_MESHLET 64u
+#define MAX_QUADS_PER_MESHLET 32u
 
 struct GpuSectionDesc {
     int secX;
@@ -89,8 +89,8 @@ static const uint kFlagChunkFadeIn = 64u;
 // ---------------------------------------------------------------------------
 // AS -> MS payload: 392 bytes (32 sections per AS warp, zero silent truncation!)
 //   Each lane tests 1 section and compacts survivors via wave intrinsics.
-//   Every surviving section dispatches its exact meshlet count (up to 65,535 * 64
-//   = 4,194,240 quads per 32-section group) with zero cross-section overflow.
+//   Every surviving section dispatches its exact meshlet count (up to 65,535 * 32
+//   = 2,097,120 quads per 32-section group) with zero cross-section overflow.
 // ---------------------------------------------------------------------------
 struct MeshPayload {
     uint secIdx[32];

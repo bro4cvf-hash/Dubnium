@@ -190,10 +190,10 @@ class UploadSizingAndEmaTest {
     }
 
     @Test
-    void emaUnderBudgetBoostCapsAtTwoX() throws Exception {
+    void emaUnderBudgetCapsAtBaseBudget() throws Exception {
         long baseBudget = 650_000L;
         int baseUploads = 6;
-        // 30 fps => 33.33ms target; 3ms actual => huge headroom (+30ms) with frameCapNs=1.5ms >= maxBudgetNs
+        // 30 fps => 33.33ms target; 3ms actual => huge headroom (+30ms), must still cap at 1.0x base.
         BudgetHarness h = new BudgetHarness(baseBudget, baseUploads, 30.0, true);
 
         long t = 1_000_000_000L;
@@ -202,17 +202,17 @@ class UploadSizingAndEmaTest {
             t += 3_000_000L;
             h.frame(t);
         }
-        assertEquals(baseBudget * 2L, h.budgetNs());
+        assertEquals(baseBudget, h.budgetNs());
         assertEquals(h.maxBudgetNs, h.budgetNs());
-        assertEquals(baseUploads * 2, h.maxUploads());
+        assertEquals(baseUploads, h.maxUploads());
     }
 
     @Test
-    void emaHighFpsDoesNotStarveBatchedUploads() throws Exception {
+    void emaHighFpsDoesNotExceedBaseBudgetOrUploads() throws Exception {
         long baseBudget = 650_000L;
         int baseUploads = 6;
         // 3665 fps => ~273 us frame time against 240 fps (4.167 ms) target.
-        // Fast frames must drain chunk upload bursts in clean batches instead of throttling to 1/frame.
+        // Idle high FPS must never ramp budget or uploads above 1.0x base.
         BudgetHarness h = new BudgetHarness(baseBudget, baseUploads, 240.0, true);
 
         long t = 1_000_000_000L;
@@ -221,10 +221,10 @@ class UploadSizingAndEmaTest {
             t += 273_000L;
             h.frame(t);
         }
-        assertTrue(h.budgetNs() >= baseBudget && h.budgetNs() <= h.maxBudgetNs,
-                "Expected healthy high-FPS batch budget, got " + h.budgetNs());
-        assertTrue(h.maxUploads() >= baseUploads && h.maxUploads() <= baseUploads * 2,
-                "Expected batched high-FPS upload cap, got " + h.maxUploads());
+        assertEquals(baseBudget, h.budgetNs(),
+                "Expected high-FPS budget capped at base, got " + h.budgetNs());
+        assertEquals(baseUploads, h.maxUploads(),
+                "Expected high-FPS upload cap held at base, got " + h.maxUploads());
     }
 
     @Test

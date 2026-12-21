@@ -113,6 +113,7 @@ static constexpr int kPassNoCull        = 1;  // opaque/cutout, CULL_MODE_NONE, 
 static constexpr int kPassTranslucent   = 2;  // alpha blend + cutout discard (0.1f), CULL_MODE_NONE, depth write ON (matches MC 26.2 ENTITY_TRANSLUCENT)
 static constexpr int kPassGlintAdditive = 3;  // additive glint overlay, CULL_MODE_NONE, depth EQUAL, depth write OFF
 static constexpr int kPassDecal         = 4;  // alpha-blended decal, CULL_MODE_BACK, depth bias, depth write OFF
+static constexpr int kPassCutoutCull    = 5;  // cutout with backface cull enabled, depth write ON (matches MC 26.2 ENTITY_CUTOUT_CULL)
 
 // Defaults
 static constexpr int kDefaultMaxArenaVertices = 1048576;  // 1M verts = 32 MB

@@ -4,6 +4,7 @@ import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12FrameGraph;
@@ -147,7 +148,7 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
                 return;
             }
             Vec3 camPos = camera.position();
-            camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+            ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
 
             float nearPlane = Camera.PROJECTION_Z_NEAR;
             float farPlane = 1000.0f;

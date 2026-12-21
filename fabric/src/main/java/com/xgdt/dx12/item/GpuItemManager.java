@@ -40,6 +40,9 @@ public final class GpuItemManager {
     public static final int FRAME_UNIFORMS_BYTES = 256;
     public static final int MAX_ATLASES = 4;
 
+    public static final Identifier ENCHANTED_GLINT_ITEM =
+        Identifier.withDefaultNamespace("textures/misc/enchanted_glint_item.png");
+
     private static final GpuItemManager INSTANCE = new GpuItemManager();
 
     public static GpuItemManager getInstance() {
@@ -180,7 +183,7 @@ public final class GpuItemManager {
             return false;
         }
         if (foilType != null && foilType != ItemStackRenderState.FoilType.NONE) {
-            tryCaptureSubmit(pose, baked.atlasLocation, PASS_GLINT,
+            tryCaptureSubmit(pose, ENCHANTED_GLINT_ITEM, PASS_GLINT,
                 baked.baseVertex, baked.baseIndex, baked.indexCount,
                 tintColor, lightCoords, overlayCoords, flags | FLAG_GLINT);
         }

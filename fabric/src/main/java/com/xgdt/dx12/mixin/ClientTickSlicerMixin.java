@@ -154,7 +154,7 @@ public abstract class ClientTickSlicerMixin {
         double dz = entity.getZ() - this.dx12_playerZ;
         double distSq = dx * dx + dy * dy + dz * dz;
         boolean occluded = !DistantEntityTickPolicy.isBeyondThreshold(distSq)
-            && OcclusionCuller.isEntityCulled(entity);
+            && OcclusionCuller.isEntityOccludedReadOnly(entity.getId());
         return DistantEntityTickPolicy.shouldSkipShared(
             entity.getId(), distSq, occluded, false, this.dx12_throttleTick);
     }

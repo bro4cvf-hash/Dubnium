@@ -5,17 +5,16 @@ namespace dx12mc::dev {
 // 渲染线程函数
 DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
     // 主线程每帧都会阻塞等待本线程完成提交，因此本线程处于帧关键路径上。
-    // Wave 9B: boost render/present thread to ABOVE_NORMAL so background chunk
-    // meshing / GC workers cannot preempt frame submission or Present (1%/0.1% lows).
-    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
-    MmcssGuard mmcssGuard;
+    // Wave 9B: boost render/present thread to ABOVE_NORMAL + MMCSS + soft ideal core
+    // so background chunk meshing / GC workers cannot preempt frame submission or Present.
+    boostCurrentThreadMmcss("render");
 
     static const bool sProf = (getenv("DX12_PROF") != nullptr);
 
     // P33 诊断：记录渲染线程 OS 线程 id，便于与崩溃报告里的 tid 对照，
     // 判断异常发生在渲染线程还是主线程。
-    dbgLogInfo("renderThread: started tid=%lu mmcss=%d mode=spsc",
-        (unsigned long)GetCurrentThreadId(), mmcssGuard.handle ? 1 : 0);
+    dbgLogInfo("renderThread: started tid=%lu mode=spsc",
+        (unsigned long)GetCurrentThreadId());
 
     {
         while (true) {

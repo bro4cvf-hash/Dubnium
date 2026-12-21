@@ -68,7 +68,9 @@ final class GpuTerrainCullRenderer {
                 }
             }
         }
-        boolean twoPhaseHiZ = wantHiZ && !cameraMatchesPrevDepth && state.twoPhaseHiZSupported && activeMaxSlot > 0;
+        boolean twoPhaseHiZ = GpuTerrainConstants.TWO_PHASE_HIZ_ENABLED
+                && wantHiZ && !cameraMatchesPrevDepth && state.twoPhaseHiZSupported
+                && activeMaxSlot > 0 && activeMaxSlot >= GpuTerrainConstants.TWO_PHASE_HIZ_MIN_SECTIONS;
         if (twoPhaseHiZ) {
             state.useTwoPhaseThisFrame = true;
             // Phase 1 ignores Hi-Z in the AS shader; Phase 2 (and CUTOUT) test against

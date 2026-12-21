@@ -1,9 +1,14 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.entity.EntityDistanceHelper;
+import com.xgdt.dx12.cull.OcclusionCuller;
+import com.xgdt.dx12.entity.GpuEntityManager;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import java.util.List;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.chunk.RenderRegionCache;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
@@ -29,6 +34,10 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(LevelExtractor.class)
 public class LevelExtractorPerfMixin {
+    @Shadow
+    @Final
+    private Minecraft minecraft;
+
     @Shadow
     @Final
     private LevelRenderState levelRenderState;
@@ -79,6 +88,16 @@ public class LevelExtractorPerfMixin {
 
     @Inject(
             method = "extract(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V",
+            at = @At("HEAD"),
+            remap = false)
+    private void dx12_beginWorldExtract(
+            DeltaTracker deltaTracker, Camera camera, float partialTick, CallbackInfo ci) {
+        OcclusionCuller.updateCamera(Minecraft.getInstance());
+        GpuEntityManager.getInstance().beginWorldExtractFrame();
+    }
+
+    @Inject(
+            method = "extract(Lnet/minecraft/client/DeltaTracker;Lnet/minecraft/client/Camera;F)V",
             at = @At("RETURN"),
             remap = false)
     private void dx12_clearRenderRegionCache(
@@ -90,6 +109,19 @@ public class LevelExtractorPerfMixin {
                 map.clear();
             }
         }
+    }
+
+    @Redirect(
+            method = "extractVisibleEntities",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/world/entity/Entity;setViewScale(D)V"),
+            remap = false)
+    private void dx12_scaleEntityDistanceToChunks(double vanillaScale) {
+        int renderDistChunks = this.minecraft.options.getEffectiveRenderDistance();
+        double scaling = this.minecraft.options.entityDistanceScaling().get();
+        net.minecraft.world.entity.Entity.setViewScale(
+                EntityDistanceHelper.computeViewScale(renderDistChunks, scaling));
     }
 
     @Inject(method = "shouldShowEntityOutlines", at = @At("RETURN"), cancellable = true, remap = false)
@@ -120,5 +152,15 @@ public class LevelExtractorPerfMixin {
             remap = false)
     private long dx12_getCachedBlockEntityMillis() {
         return this.dx12_extractBlockEntityMillis;
+    }
+
+    @Redirect(
+            method = "extractVisibleBlockEntities",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lit/unimi/dsi/fastutil/longs/Long2ObjectMap;get(J)Ljava/lang/Object;"),
+            remap = false)
+    private Object dx12_skipEmptyDestructionLookup(Long2ObjectMap<?> map, long key) {
+        return map.isEmpty() ? null : map.get(key);
     }
 }

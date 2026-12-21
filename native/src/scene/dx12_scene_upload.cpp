@@ -162,6 +162,7 @@ uint64_t submitStaticTerrainCopiesToActiveTerrain(CommandContext* ctx,
             }
 
             if (sectionOpCount > 0 && sectionOps && gScene.sectionStagingPtr && gScene.sectionStaging) {
+                const size_t secCopyStart = gScene.extCopyScratch.size();
                 gScene.extMetaScratch.reserve(static_cast<size_t>(sectionOpCount));
                 for (int i = 0; i < sectionOpCount; ++i) {
                     const SceneSectionOp& s = sectionOps[i];
@@ -194,6 +195,7 @@ uint64_t submitStaticTerrainCopiesToActiveTerrain(CommandContext* ctx,
                     gScene.extCopyScratch.push_back(c);
                     touchSecs = true;
                 }
+                coalesceContiguousCopies(gScene.extCopyScratch, secCopyStart);
             }
 
             if (!gScene.extCopyScratch.empty()) {
@@ -296,6 +298,7 @@ uint64_t submitStaticTerrainCopiesToActiveTerrain(CommandContext* ctx,
 
         gScene.pendingSectionCount.store(
             static_cast<uint32_t>(gScene.pendingSections.size()), std::memory_order_release);
+        coalesceContiguousCopies(gScene.extCopyScratch, 0);
 
         if (!gScene.extCopyScratch.empty()) {
             gpu_terrain::flushExternalCopies(

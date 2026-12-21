@@ -31,9 +31,23 @@ import org.joml.Vector3fc;
  */
 public final class OcclusionCuller {
     private static final double MIN_CULL_DIST_SQ = 36.0;          // 6.0 blocks
+    private static final double CAMERA_MOVE_DIST_SQ = parseMoveThresholdSq();
     private static final long RETRACE_VISIBLE_MS = 100L;
     private static final long RETRACE_OCCLUDED_MS = 30L;
     private static final long STALE_VISIBLE_MS = 600L;
+
+    private static double parseMoveThresholdSq() {
+        String raw = System.getProperty("dx12.occMoveThreshold");
+        if (raw == null || raw.isEmpty()) {
+            return 0.5625; // 0.75^2 blocks
+        }
+        try {
+            double val = Double.parseDouble(raw);
+            return val >= 0.0 && Double.isFinite(val) ? val * val : 0.5625;
+        } catch (NumberFormatException ignored) {
+            return 0.5625;
+        }
+    }
 
     // Particle culling (camera-relative coordinates from QuadParticleRenderState.add)
     private static final float PARTICLE_MAX_DIST_SQ = 4096.0f;    // 64^2 blocks
@@ -146,14 +160,14 @@ public final class OcclusionCuller {
             updateCamera(mc);
             return;
         }
+        if (cameraCheckSkip > 0) {
+            cameraCheckSkip--;
+            return;
+        }
         long ns = System.nanoTime();
         if ((ns - lastFrameNowNs) >= 4_000_000L) {
             lastFrameNowNs = ns;
             frameNowMs = System.currentTimeMillis();
-        }
-        if (cameraCheckSkip > 0) {
-            cameraCheckSkip--;
-            return;
         }
         long now = frameNowMs;
         if ((now - lastCamUpdateMs) >= 4L) {
@@ -178,7 +192,7 @@ public final class OcclusionCuller {
         Vec3 pos = camera.position();
         double nx = pos.x(), ny = pos.y(), nz = pos.z();
         double dx = nx - camX, dy = ny - camY, dz = nz - camZ;
-        if ((dx * dx + dy * dy + dz * dz) > 0.04) { // > 0.2 blocks
+        if ((dx * dx + dy * dy + dz * dz) > CAMERA_MOVE_DIST_SQ) {
             lastCameraMoveMs = now;
             OcclusionWorker.wakeWorker();
         }
@@ -216,12 +230,24 @@ public final class OcclusionCuller {
         boolean occluded = packed != 0L && (packed & 1L) != 0L;
         long lastTraceMs = packed != 0L ? (packed >>> 1) : 0L;
         long retraceInterval = occluded ? RETRACE_OCCLUDED_MS : RETRACE_VISIBLE_MS;
-        if (lastCameraMoveMs > lastTraceMs) retraceInterval = Math.min(retraceInterval, 25L);
+        if (lastCameraMoveMs > lastTraceMs) retraceInterval = Math.min(retraceInterval, 50L);
         if ((packed == 0L || (now - lastTraceMs) >= retraceInterval)
                 && OcclusionTargets.tryUpdateEntityTarget(id, entity.getBoundingBox(), now)) {
             OcclusionWorker.wakeWorker();
         }
         return packed != 0L && (now - lastTraceMs) <= STALE_VISIBLE_MS && occluded;
+    }
+
+    /**
+     * Pure lock-free read-only lookup for cached entity occlusion state.
+     * Never updates camera state, enqueues targets, acquires locks, or wakes the worker.
+     */
+    public static boolean isEntityOccludedReadOnly(int entityId) {
+        if (Dx12Config.getInstance().isOcclusionProfitGate() && !PROFIT_GATE.cullingPays()) return false;
+        long packed = OcclusionWorker.getEntityPacked(entityId);
+        if (packed == 0L || (packed & 1L) == 0L) return false;
+        long now = frameNowMs;
+        return now != 0L && (now - (packed >>> 1)) <= STALE_VISIBLE_MS;
     }
 
     /**
@@ -249,7 +275,7 @@ public final class OcclusionCuller {
         boolean occluded = packed != 0L && (packed & 1L) != 0L;
         long lastTraceMs = packed != 0L ? (packed >>> 1) : 0L;
         long retraceInterval = occluded ? RETRACE_OCCLUDED_MS : RETRACE_VISIBLE_MS;
-        if (lastCameraMoveMs > lastTraceMs) retraceInterval = Math.min(retraceInterval, 25L);
+        if (lastCameraMoveMs > lastTraceMs) retraceInterval = Math.min(retraceInterval, 50L);
         if ((packed == 0L || (now - lastTraceMs) >= retraceInterval)
                 && OcclusionTargets.tryUpdateBeTarget(key, pos, now)) {
             OcclusionWorker.wakeWorker();

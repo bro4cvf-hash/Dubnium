@@ -1,6 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.DlssFrameCapture;
 import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -74,6 +75,7 @@ public class GameRendererShaderPackMixin {
     private GpuBufferSlice dx12_dlssProjection(ProjectionMatrixBuffer buffer,
                                                Matrix4f projection) {
         DlssFrameCapture.applyProjectionJitter(projection);
+        ActiveLevelProjection.set(projection);
         return buffer.getBuffer(projection);
     }
 
@@ -103,5 +105,10 @@ public class GameRendererShaderPackMixin {
         Dx12ShaderPackRenderer.getInstance().renderFrame();
         Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK);
         Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK_HOOK);
+    }
+
+    @Inject(method = "renderLevel", at = @At("RETURN"), remap = false)
+    private void dx12_clearActiveLevelProjection(CallbackInfo ci) {
+        ActiveLevelProjection.clear();
     }
 }

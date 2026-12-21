@@ -29,10 +29,10 @@ void reflexSleepPreciseUs(double sleepUs) {
 
     const double startUs = reflexQpcNowUs();
     const double targetUs = startUs + sleepUs;
-    constexpr double kSpinCushionUs = 1500.0;
+    constexpr double kSpinCushionUs = 3000.0;
 
     double remainingUs = sleepUs;
-    if (remainingUs > kSpinCushionUs + 250.0) {
+    if (remainingUs > kSpinCushionUs + 500.0) {
         HANDLE timer = getWaitableTimer();
         if (timer) {
             LARGE_INTEGER due{};
@@ -67,7 +67,10 @@ void reflexPollCompletedGpuFrames(double nowUs) {
             if (entry.fenceValue > gReflex.lastCompletedFenceValue) {
                 if (gReflex.hasGpuSample && gReflex.lastCompletedGpuTimeUs > 0.0) {
                     const double dtGpuUs = nowUs - gReflex.lastCompletedGpuTimeUs;
-                    if (dtGpuUs > 100.0 && dtGpuUs < 200000.0) {
+                    // Skip updating emaGpuFrameUs from sleep-inflated wall intervals while an FPS cap
+                    // is actively sleeping; otherwise emaGpuFrameUs drifts up to the cap interval
+                    // (e.g. 8,333 us at 120 FPS) even when true GPU time is < 0.5 ms.
+                    if (gReflex.lastCapSleepUs <= 50.0 && dtGpuUs > 100.0 && dtGpuUs < 200000.0) {
                         reflexUpdateEma(gReflex.emaGpuFrameUs, dtGpuUs, 0.25, 0.08);
                         gReflex.lastGpuTimeMs.store(static_cast<float>(gReflex.emaGpuFrameUs * 0.001),
                             std::memory_order_relaxed);
@@ -75,7 +78,7 @@ void reflexPollCompletedGpuFrames(double nowUs) {
                 }
                 // Alignment error: how long before/after GPU completion we submitted this frame.
                 const double errUs = entry.submitTimeUs - gReflex.lastCompletedGpuTimeUs;
-                if (gReflex.hasGpuSample && std::fabs(errUs) < 100000.0) {
+                if (gReflex.hasGpuSample && gReflex.lastCapSleepUs <= 50.0 && std::fabs(errUs) < 100000.0) {
                     reflexUpdateEma(gReflex.emaAlignErrUs, errUs, 0.15, 0.10);
                     gReflex.lastAlignErrMs.store(static_cast<float>(gReflex.emaAlignErrUs * 0.001),
                         std::memory_order_relaxed);
@@ -171,11 +174,24 @@ void reflexBeginFrame(int fpsLimit) {
     } else {
         gReflex.lastCapLimit = 0;
         gReflex.capTargetUs = 0.0;
+        gReflex.lastCapSleepUs = 0.0;
     }
 
-    const double desiredSleepUs = std::max(jitSleepUs, capSleepUs);
+    // When an FPS cap has positive headroom, let capSleepUs own frame-start spacing directly
+    // instead of allowing stale emaGpuFrameUs/lastCompletedGpuTimeUs to over-sleep right after
+    // a single frame hitch. On the first late frame (prevCapSleepUs > 50), recover immediately
+    // with 0 sleep; on sustained GPU-bound frames, re-engage JIT alignment cleanly.
+    const bool prevCappedHeadroom = (normalizedFps > 0 && gReflex.lastCapSleepUs > 50.0);
+    const bool cappedPositive = (normalizedFps > 0 && capSleepUs > 0.0);
+    const double desiredSleepUs = cappedPositive
+        ? capSleepUs
+        : (prevCappedHeadroom ? 0.0 : jitSleepUs);
+    gReflex.lastCapSleepUs = cappedPositive ? capSleepUs : 0.0;
     if (desiredSleepUs > 10.0) {
-        reflexSleepPreciseUs(desiredSleepUs);
+        const double elapsedUs = reflexQpcNowUs() - now0Us;
+        if (desiredSleepUs > elapsedUs + 5.0) {
+            reflexSleepPreciseUs(desiredSleepUs - elapsedUs);
+        }
     }
 
     const double wakeUs = reflexQpcNowUs();

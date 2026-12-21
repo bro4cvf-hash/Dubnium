@@ -115,10 +115,11 @@ final class OcclusionWorker {
     }
 
     static void wakeWorker() {
-        WORK_PENDING.set(true);
-        Thread t = workerThread;
-        if (t != null) {
-            LockSupport.unpark(t);
+        if (!WORK_PENDING.getAndSet(true)) {
+            Thread t = workerThread;
+            if (t != null) {
+                LockSupport.unpark(t);
+            }
         }
     }
 

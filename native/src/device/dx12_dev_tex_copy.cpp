@@ -87,7 +87,8 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
     if (aligned) {
         recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
             (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
-            mip, layer, w, h, 'a');
+            mip, layer, w, h, dstX, dstY, (int)dstZ, dstTex->usage,
+            dstTex->resource.Get(), srcBuf->resource.Get(), (UINT64)srcDesc.Width, 'a');
         D3D12_TEXTURE_COPY_LOCATION src{};
         src.pResource = srcBuf->resource.Get();
         src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -106,7 +107,8 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
     } else if (srcBuf->heapType == D3D12_HEAP_TYPE_UPLOAD && srcBuf->resource) {
         recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
             (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
-            mip, layer, w, h, 's');
+            mip, layer, w, h, dstX, dstY, (int)dstZ, dstTex->usage,
+            dstTex->resource.Get(), srcBuf->resource.Get(), (UINT64)srcDesc.Width, 's');
         // D3D12 requires PlacedFootprint.Offset % 512 == 0 and RowPitch % 256 == 0 even when Height == 1.
         // Repack unaligned CPU-packed uploads (e.g. 16x16 / 18x18 / 32x32 sprites) into the
         // per-slot persistent UPLOAD slab so every CopyTextureRegion is 100% spec-compliant.
@@ -234,7 +236,8 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
         }
         recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
             (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
-            mip, layer, w, h, 'r');
+            mip, layer, w, h, dstX, dstY, (int)dstZ, dstTex->usage,
+            dstTex->resource.Get(), srcBuf->resource.Get(), (UINT64)srcDesc.Width, 'r');
         for (int row = 0; row < h; ++row) {
             D3D12_TEXTURE_COPY_LOCATION src{};
             src.pResource = srcBuf->resource.Get();
@@ -253,8 +256,10 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
         }
         traceCmd(ctx, "copyB2T_r", (uint64_t)dstTex, (uint32_t)w, (uint32_t)h);
     }
-    // Leave dstTex in COPY_DEST; subsequent draws transition it to PSR and endCommandList
-    // transitions all tracked resources back to COMMON.
+    // Transition dstTex back to COMMON immediately after CopyTextureRegion so it is never
+    // left in COPY_DEST across passes/endCommandList (fixes AMD Polaris + D3D12 Close()
+    // E_INVALIDARG 0x80070057 and matches copyTextureToTexture in dx12_dev_tex_copy_extra.cpp).
+    transitionTextureTo(ctx, dstTex, D3D12_RESOURCE_STATE_COMMON);
     return true;
 }
 

@@ -1,6 +1,7 @@
 package com.xgdt.dx12.cull;
 
 import com.xgdt.dx12.config.Dx12Config;
+import com.xgdt.dx12.dx12.RenderThreadFast;
 import net.minecraft.world.phys.AABB;
 
 /**
@@ -9,10 +10,12 @@ import net.minecraft.world.phys.AABB;
  * raw IEEE-754 double bits ({@link Double#doubleToRawLongBits(double)}).
  */
 public final class CullBoxMemo {
+    private static final CullBoxMemo RENDER_MEMO = new CullBoxMemo();
     private static final ThreadLocal<CullBoxMemo> THREAD_LOCAL = ThreadLocal.withInitial(CullBoxMemo::new);
 
     private static final int INFLATE_CACHE_SIZE = 256;
     private static final int INFLATE_CACHE_MASK = INFLATE_CACHE_SIZE - 1;
+    private static final InflateCache RENDER_INFLATE_CACHE = new InflateCache();
     private static final ThreadLocal<InflateCache> INFLATE_CACHE = ThreadLocal.withInitial(InflateCache::new);
 
     private AABB lastMoveBase;
@@ -36,7 +39,7 @@ public final class CullBoxMemo {
      * Returns the single-slot memoizer owned by the current thread.
      */
     public static CullBoxMemo forCurrentThread() {
-        return THREAD_LOCAL.get();
+        return RenderThreadFast.isRenderThread() ? RENDER_MEMO : THREAD_LOCAL.get();
     }
 
     /**
@@ -49,7 +52,7 @@ public final class CullBoxMemo {
         if (!isEnabled()) {
             return base.move(dx, dy, dz);
         }
-        return THREAD_LOCAL.get().move(base, dx, dy, dz);
+        return (RenderThreadFast.isRenderThread() ? RENDER_MEMO : THREAD_LOCAL.get()).move(base, dx, dy, dz);
     }
 
     /**
@@ -63,7 +66,7 @@ public final class CullBoxMemo {
         if (!isEnabled()) {
             return base.inflate(margin);
         }
-        return INFLATE_CACHE.get().inflate(base, margin);
+        return (RenderThreadFast.isRenderThread() ? RENDER_INFLATE_CACHE : INFLATE_CACHE.get()).inflate(base, margin);
     }
 
     /**

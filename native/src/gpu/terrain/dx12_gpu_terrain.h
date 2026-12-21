@@ -198,7 +198,7 @@ void renderPhase2SolidAndCutout(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* samplerObj,
     bool hasDepth, bool flipY, int width, int height);
 
-// Issue sorted translucent (pass=2) ExecuteIndirect draws (read-only depth, alpha blended).
+// Issue sorted translucent (pass=2) ExecuteIndirect draws (alpha blended + depth-only write pass so clouds stay behind water).
 // Always uses the GPU-sorted indirect path (never AS+MS).
 // Restores gCtx.drawHeap / gCtx.samplerHeap and invalidates cached cmd state.
 void renderTranslucent(CommandContext* ctx,

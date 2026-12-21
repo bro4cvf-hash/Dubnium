@@ -1,6 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.xgdt.dx12.cull.BlockEntityCullBox;
+import com.xgdt.dx12.entity.StaticBlockEntityCache;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.AABB;
 import org.spongepowered.asm.mixin.Mixin;
@@ -16,12 +17,15 @@ import org.spongepowered.asm.mixin.Unique;
  * automatically whenever {@link BlockEntityCullBox#RENDERER_EPOCH} bumps.
  */
 @Mixin(value = BlockEntity.class, remap = false)
-public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Holder {
+public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Holder, StaticBlockEntityCache.EntryHolder {
     @Unique
     private AABB dx12$cullBox;
 
     @Unique
     private int dx12$cullBoxEpoch;
+
+    @Unique
+    private StaticBlockEntityCache.CachedEntry dx12$staticBeEntry;
 
     @Override
     @Unique
@@ -40,5 +44,17 @@ public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Hold
     public void dx12$setCachedCullBox(AABB box, int epoch) {
         this.dx12$cullBox = box;
         this.dx12$cullBoxEpoch = epoch;
+    }
+
+    @Override
+    @Unique
+    public StaticBlockEntityCache.CachedEntry dx12$getStaticBeEntry() {
+        return this.dx12$staticBeEntry;
+    }
+
+    @Override
+    @Unique
+    public void dx12$setStaticBeEntry(StaticBlockEntityCache.CachedEntry entry) {
+        this.dx12$staticBeEntry = entry;
     }
 }

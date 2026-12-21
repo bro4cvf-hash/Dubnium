@@ -49,12 +49,42 @@ final class StaticBlockEntityEligibility {
         float poseTx;
         float poseTy;
         float poseTz;
+        float poseM00;
+        float poseM02;
+        float poseM20;
+        float poseM22;
+        Object neighborChest;
+        Object neighborState;
+        long selfSectionKey;
+        long neighborSectionKey;
+        int selfLightGen;
+        int neighborLightGen;
+        Object blockEntity;
     }
 
     static final class ResolvedMeta {
         int modelTypeTag;
         int lightPacked;
         boolean xmasFlag;
+        Object neighborChest;
+        Object neighborState;
+        long selfSectionKey;
+        long neighborSectionKey;
+        int selfLightGen;
+        int neighborLightGen;
+    }
+
+    private static final long XMAS_CACHE_INTERVAL_MS = 5000L;
+    private static long lastXmasCheckMs = 0L;
+    private static boolean cachedXmasFlag = false;
+
+    static boolean cachedXmasTextures() {
+        long now = System.currentTimeMillis();
+        if (lastXmasCheckMs == 0L || (now - lastXmasCheckMs) >= XMAS_CACHE_INTERVAL_MS) {
+            cachedXmasFlag = ChestRenderer.xmasTextures();
+            lastXmasCheckMs = now;
+        }
+        return cachedXmasFlag;
     }
 
     private StaticBlockEntityEligibility() {}
@@ -65,10 +95,17 @@ final class StaticBlockEntityEligibility {
             BlockPos pos,
             BlockState state,
             float partialTick,
+            boolean fastLightUsable,
             BlockPos.MutableBlockPos scratchPos,
             ResolvedMeta out) {
-        int lightPacked = LightCoordsUtil.getLightCoords(level, pos);
+        int lightPacked = BlockEntityLightCache.getLightCoordsCached(level, pos);
+        long selfSec = BlockEntityLightCache.packSection(pos.getX() >> 4, pos.getY() >> 4, pos.getZ() >> 4);
+        int selfGen = fastLightUsable ? BlockEntityLightCache.getGenerationByKey(selfSec) : 0;
         boolean xmasFlag = false;
+        Object neighborChest = null;
+        Object neighborState = null;
+        long neighborSec = 0L;
+        int neighborGen = 0;
         int modelTypeTag;
         if (blockEntity instanceof ChestBlockEntity chest) {
             if (!state.hasProperty(ChestBlock.TYPE) || !state.hasProperty(ChestBlock.FACING)) {
@@ -83,24 +120,28 @@ final class StaticBlockEntityEligibility {
                 Direction connected = ChestBlock.getConnectedDirection(state);
                 scratchPos.setWithOffset(pos, connected);
                 BlockEntity neighborBe = level.getBlockEntity(scratchPos);
-                if (!(neighborBe instanceof ChestBlockEntity neighborChest)) {
+                if (!(neighborBe instanceof ChestBlockEntity neighborChestBe)) {
                     return false;
                 }
-                BlockState neighborState = neighborChest.getBlockState();
-                if (!neighborState.is(state.getBlock())
-                        || !neighborState.hasProperty(ChestBlock.TYPE)
-                        || !neighborState.hasProperty(ChestBlock.FACING)
-                        || neighborState.getValue(ChestBlock.FACING) != state.getValue(ChestBlock.FACING)
-                        || neighborState.getValue(ChestBlock.TYPE) != chestType.getOpposite()
+                BlockState nState = neighborChestBe.getBlockState();
+                if (!nState.is(state.getBlock())
+                        || !nState.hasProperty(ChestBlock.TYPE)
+                        || !nState.hasProperty(ChestBlock.FACING)
+                        || nState.getValue(ChestBlock.FACING) != state.getValue(ChestBlock.FACING)
+                        || nState.getValue(ChestBlock.TYPE) != chestType.getOpposite()
                         || !StaticBlockEntityCache.isDoubleChestEligible(
-                            chest.getOpenNess(partialTick), neighborChest.getOpenNess(partialTick))) {
+                            chest.getOpenNess(partialTick), neighborChestBe.getOpenNess(partialTick))) {
                     return false;
                 }
                 // Matches BrightnessCombiner.acceptDouble(first, second) -> LightCoordsUtil.max(lightA, lightB).
-                lightPacked = LightCoordsUtil.max(lightPacked, LightCoordsUtil.getLightCoords(level, scratchPos));
+                lightPacked = LightCoordsUtil.max(lightPacked, BlockEntityLightCache.getLightCoordsCached(level, scratchPos));
+                neighborChest = neighborChestBe;
+                neighborState = nState;
+                neighborSec = BlockEntityLightCache.packSection(scratchPos.getX() >> 4, scratchPos.getY() >> 4, scratchPos.getZ() >> 4);
+                neighborGen = fastLightUsable ? BlockEntityLightCache.getGenerationByKey(neighborSec) : 0;
             }
             modelTypeTag = StaticBlockEntityCache.TAG_CHEST;
-            xmasFlag = ChestRenderer.xmasTextures();
+            xmasFlag = cachedXmasTextures();
         } else {
             modelTypeTag = getEligibleModelTypeTag(blockEntity, state, partialTick);
             if (modelTypeTag == StaticBlockEntityCache.TAG_NONE) {
@@ -110,7 +151,36 @@ final class StaticBlockEntityEligibility {
         out.modelTypeTag = modelTypeTag;
         out.lightPacked = lightPacked;
         out.xmasFlag = xmasFlag;
+        out.neighborChest = neighborChest;
+        out.neighborState = neighborState;
+        out.selfSectionKey = selfSec;
+        out.neighborSectionKey = neighborSec;
+        out.selfLightGen = selfGen;
+        out.neighborLightGen = neighborGen;
         return true;
+    }
+
+    static boolean validateFastHit(
+            BlockEntity be,
+            BlockState state,
+            StaticBlockEntityCache.CachedEntry entry,
+            float partialTick) {
+        if (entry.modelTypeTag == StaticBlockEntityCache.TAG_CHEST) {
+            if (be instanceof ChestBlockEntity chest) {
+                if (chest.getOpenNess(partialTick) != 0.0f) return false;
+                if (entry.neighborChest != null) {
+                    ChestBlockEntity n = (ChestBlockEntity) entry.neighborChest;
+                    return !n.isRemoved() && n.getBlockState() == entry.neighborState
+                        && n.getOpenNess(partialTick) == 0.0f;
+                }
+                return true;
+            }
+            if (be instanceof EnderChestBlockEntity ec) {
+                return ec.getOpenNess(partialTick) == 0.0f;
+            }
+            return false;
+        }
+        return getEligibleModelTypeTag(be, state, partialTick) == entry.modelTypeTag;
     }
 
     static int getEligibleModelTypeTag(

@@ -161,6 +161,7 @@ public final class Dx12RenderProf {
 
     /** 常开的帧间隔平滑值（毫秒）：prof 关闭时也给 LOD 诊断行一个 FPS 参考。 */
     private static long idleLastFrameNs;
+    private static long lastFrameStartCycles;
     private static volatile double smoothFrameMs;
 
     private Dx12RenderProf() {}
@@ -213,6 +214,14 @@ public final class Dx12RenderProf {
     /** 帧首：累计相邻帧起始的时间差（即真实 frameInterval）。 */
     public static void frameStart() {
         long now = System.nanoTime();
+        long deltaCycles = 0L;
+        if (SPIKE_TRACE && Dx12Native.isLoaded()) {
+            long nowCycles = Dx12Native.dx12QueryThreadCycleTime();
+            if (lastFrameStartCycles != 0L) {
+                deltaCycles = Math.max(0L, nowCycles - lastFrameStartCycles);
+            }
+            lastFrameStartCycles = nowCycles;
+        }
         // 常开：LOD 诊断行用平滑帧间隔判断「帧率低是 CPU 还是纯粹 GPU 慢」。
         if (idleLastFrameNs != 0L) {
             long dtNs = now - idleLastFrameNs;
@@ -224,7 +233,7 @@ public final class Dx12RenderProf {
                 RenderProfSpikeLogger.lastWaitSubmitNs = lastWaitSubmitNs;
                 lastRecordingReadyNs = 0L;
                 lastWaitSubmitNs = 0L;
-                RenderProfSpikeLogger.recordFrame(dtNs, cur);
+                RenderProfSpikeLogger.recordFrame(dtNs, deltaCycles, cur);
             }
         }
         idleLastFrameNs = now;

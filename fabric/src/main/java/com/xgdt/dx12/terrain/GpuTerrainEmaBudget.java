@@ -32,7 +32,7 @@ final class GpuTerrainEmaBudget {
         double clampedFps = Math.max(MIN_TARGET_FPS, Math.min(MAX_TARGET_FPS, targetFps));
         this.targetFrameNs = Math.max(1L, Math.round(1_000_000_000.0 / clampedFps));
         this.minBudgetNs = Math.max(MIN_BUDGET_FLOOR_NS, (long) (this.baseBudgetNs * MIN_BUDGET_FACTOR));
-        this.maxBudgetNs = Math.max(this.minBudgetNs, this.baseBudgetNs * 2L);
+        this.maxBudgetNs = this.baseBudgetNs;
         this.enabled = enabled;
         this.emaFrameNs = this.targetFrameNs;
         this.adaptiveBudgetNs = this.baseBudgetNs;
@@ -62,12 +62,10 @@ final class GpuTerrainEmaBudget {
                 ? baseBudgetNs + headroomNs * 0.25
                 : baseBudgetNs + headroomNs * 0.5;
         long budget = Math.max(minBudgetNs, Math.min(maxBudgetNs, Math.round(desiredNs)));
-        // Never starve chunk upload batching at high FPS: throttling down to 1 upload/frame
-        // stretches chunk-border bursts across dozens of frames, firing residencyEpoch++ and
-        // arena barriers every frame. Drain in one clean batch while under frame target.
+        // Never exceed 1.0x base budget during idle high FPS so movement bursts stay paced.
         adaptiveBudgetNs = budget;
         int uploads = (int) Math.round(baseMaxUploads * ((double) budget / baseBudgetNs));
-        adaptiveMaxUploads = Math.max(1, Math.min(baseMaxUploads * 2, uploads));
+        adaptiveMaxUploads = Math.max(1, Math.min(baseMaxUploads, uploads));
     }
 
     long getBudgetNs() { return adaptiveBudgetNs; }

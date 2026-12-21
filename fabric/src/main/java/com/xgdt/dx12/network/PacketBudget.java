@@ -4,8 +4,8 @@ package com.xgdt.dx12.network;
  * Pure-Java FIFO time budget for {@code PacketProcessor.processQueuedPackets()}.
  *
  * <p>Single-threaded per {@code PacketProcessor} instance (no locks). Always handles at least
- * one packet per call and includes a starvation valve so deferred packets are force-flushed
- * once continuous deferral exceeds {@code maxDeferNs}.
+ * one packet per call and includes a bounded catch-up valve that raises the drain budget
+ * by {@code catchupMult} once continuous deferral exceeds {@code maxDeferNs}.
  */
 public final class PacketBudget {
 
@@ -17,31 +17,47 @@ public final class PacketBudget {
     public static final long MIN_MAX_DEFER_MS = 5L;
     public static final long MAX_MAX_DEFER_MS = 500L;
 
+    public static final int DEFAULT_CATCHUP_MULT = 3;
+    public static final int MIN_CATCHUP_MULT = 1;
+    public static final int MAX_CATCHUP_MULT = 8;
+
+    public static final long SLOW_PACKET_NS = 100_000L;
+
     public static final boolean ENABLED = resolveEnabled(System.getProperty("dx12.packetBudget"));
     public static final long DEFAULT_BUDGET_NS = resolveBudgetNs(
             System.getProperty("dx12.packetBudgetUs"), DEFAULT_BUDGET_US);
     public static final long DEFAULT_MAX_DEFER_NS = resolveMaxDeferNs(
             System.getProperty("dx12.packetMaxDeferMs"), DEFAULT_MAX_DEFER_MS);
+    public static final int CATCHUP_MULT = resolveCatchupMult(
+            System.getProperty("dx12.packetCatchupMult"), DEFAULT_CATCHUP_MULT);
 
     private final boolean enabled;
     private final long budgetNs;
     private final long maxDeferNs;
+    private final int catchupMult;
 
     private long drainStartNs;
     private long deferStartNs;
+    private long effectiveBudgetNs;
     private boolean deferring;
+    private boolean catchupActive;
     private int handledInCall;
-    private boolean forceFlush;
     private long deferredCalls;
 
     public PacketBudget() {
-        this(ENABLED, DEFAULT_BUDGET_NS, DEFAULT_MAX_DEFER_NS);
+        this(ENABLED, DEFAULT_BUDGET_NS, DEFAULT_MAX_DEFER_NS, CATCHUP_MULT);
     }
 
     public PacketBudget(boolean enabled, long budgetNs, long maxDeferNs) {
+        this(enabled, budgetNs, maxDeferNs, CATCHUP_MULT);
+    }
+
+    public PacketBudget(boolean enabled, long budgetNs, long maxDeferNs, int catchupMult) {
         this.enabled = enabled;
         this.budgetNs = budgetNs;
         this.maxDeferNs = maxDeferNs;
+        this.catchupMult = Math.max(MIN_CATCHUP_MULT, Math.min(MAX_CATCHUP_MULT, catchupMult));
+        this.effectiveBudgetNs = budgetNs;
     }
 
     public static boolean resolveEnabled(String prop) {
@@ -81,17 +97,44 @@ public final class PacketBudget {
         return clampedMs * 1_000_000L;
     }
 
+    public static int resolveCatchupMult(String prop, int defaultMult) {
+        int mult = defaultMult;
+        if (prop != null && !prop.isBlank()) {
+            try {
+                mult = Integer.parseInt(prop.trim());
+            } catch (NumberFormatException ignored) {
+                mult = defaultMult;
+            }
+        }
+        return Math.max(MIN_CATCHUP_MULT, Math.min(MAX_CATCHUP_MULT, mult));
+    }
+
+    public static boolean isSlowPacket(long elapsedNs) {
+        return elapsedNs >= SLOW_PACKET_NS;
+    }
+
+    private static long safeMultiply(long base, int mult) {
+        if (base <= 0L || mult <= 1) {
+            return base;
+        }
+        return base > Long.MAX_VALUE / mult ? Long.MAX_VALUE : base * mult;
+    }
+
     public void beginDrain(long nowNs) {
         this.handledInCall = 0;
         this.drainStartNs = nowNs;
-        this.forceFlush = this.deferring && (nowNs - this.deferStartNs >= this.maxDeferNs);
+        this.catchupActive = this.deferring && (nowNs - this.deferStartNs >= this.maxDeferNs);
+        this.effectiveBudgetNs = this.catchupActive
+                ? safeMultiply(this.budgetNs, this.catchupMult)
+                : this.budgetNs;
     }
 
     public void onQueueEmpty() {
         this.drainStartNs = 0L;
         this.deferStartNs = 0L;
         this.deferring = false;
-        this.forceFlush = false;
+        this.catchupActive = false;
+        this.effectiveBudgetNs = this.budgetNs;
     }
 
     /**
@@ -102,7 +145,7 @@ public final class PacketBudget {
             onQueueEmpty();
             return true;
         }
-        if (!this.enabled || this.budgetNs <= 0L || this.forceFlush) {
+        if (!this.enabled || this.budgetNs <= 0L) {
             this.handledInCall++;
             return false;
         }
@@ -111,7 +154,7 @@ public final class PacketBudget {
             this.handledInCall = 1;
             return false;
         }
-        if (nowNs - this.drainStartNs < this.budgetNs) {
+        if (nowNs - this.drainStartNs < this.effectiveBudgetNs) {
             this.handledInCall++;
             return false;
         }
@@ -147,7 +190,15 @@ public final class PacketBudget {
         return this.deferring;
     }
 
-    public boolean isForceFlush() {
-        return this.forceFlush;
+    public long effectiveBudgetNs() {
+        return this.effectiveBudgetNs;
+    }
+
+    public int catchupMult() {
+        return this.catchupMult;
+    }
+
+    public boolean isCatchupActive() {
+        return this.catchupActive;
     }
 }

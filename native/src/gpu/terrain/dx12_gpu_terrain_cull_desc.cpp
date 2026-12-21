@@ -36,6 +36,7 @@ void clearCountsForEmptySceneLocked(CommandContext* ctx) {
         gState.countsZeroed = true;
         gState.translucentSortValid = false;
         gState.indirectCullValid = false;
+        gState.lastSortCamValid = false;
     }
 }
 

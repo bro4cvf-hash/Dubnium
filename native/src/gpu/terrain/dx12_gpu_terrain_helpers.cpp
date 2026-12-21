@@ -249,6 +249,9 @@ void shutdown() {
             for (int r = 0; r < 2; ++r)
                 for (int f = 0; f < 2; ++f)
                     gState.gfxPso[p][d][r][f].Reset();
+    for (int r = 0; r < 2; ++r)
+        for (int f = 0; f < 2; ++f)
+            gState.gfxPsoTransDepth[r][f].Reset();
 
     gState.cmdSig.Reset();
     gState.translucentSortScatterPso.Reset();
@@ -299,15 +302,18 @@ void shutdown() {
 
     tlsfResetLocked();
     gState.deferredFrees.clear();
+    std::memset(gState.stagingPendingCount, 0, sizeof(gState.stagingPendingCount));
     gState.pendingCopies.clear();
     gState.sectionValid.clear();
     gState.sectionHasTranslucent.clear();
     gState.usedVertices = 0;
     gState.activeSections.store(0, std::memory_order_release);
     gState.activeTranslucentSections.store(0, std::memory_order_release);
+    gState.validHighWater.store(0u, std::memory_order_release);
     gState.translucentRevision.store(0, std::memory_order_release);
     gState.translucentSortValid = false;
     gState.indirectCullValid = false;
+    gState.lastSortCamValid = false;
     gState.lastSortTransRev = UINT64_MAX;
     gState.flushedTranslucentSections = 0;
     gState.countsZeroed = false;

@@ -4,6 +4,7 @@ import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12Native;
+import com.xgdt.dx12.dx12.PreciseFramePacer;
 import net.minecraft.client.Minecraft;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
@@ -19,6 +20,20 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(Minecraft.class)
 public class MinecraftRunTickDebugMixin {
+
+    @Inject(
+        method = "runTick",
+        at = @At(
+            value = "INVOKE",
+            target = "Lcom/mojang/blaze3d/platform/Window;setErrorSection(Ljava/lang/String;)V",
+            ordinal = 1
+        ),
+        remap = false
+    )
+    private void dx12_paceBeforeRender(boolean advanceGameTime, CallbackInfo ci) {
+        Minecraft mc = (Minecraft) (Object) this;
+        PreciseFramePacer.paceBeforeRender(mc.getFramerateLimitTracker().getFramerateLimit());
+    }
 
     @Inject(method = "runTick", at = @At("HEAD"), remap = false)
     private void dx12_runTickDebug(boolean advanceGameTime, CallbackInfo ci) {

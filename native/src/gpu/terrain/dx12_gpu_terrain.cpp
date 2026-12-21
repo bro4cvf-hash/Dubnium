@@ -240,11 +240,14 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.sectionHasTranslucent.assign(static_cast<size_t>(gState.maxSections), 0);
         gState.activeSections.store(0, std::memory_order_release);
         gState.activeTranslucentSections.store(0, std::memory_order_release);
+        gState.validHighWater.store(0u, std::memory_order_release);
         gState.translucentRevision.store(0, std::memory_order_release);
+        std::memset(gState.stagingPendingCount, 0, sizeof(gState.stagingPendingCount));
         gState.pendingCopies.clear();
     }
     gState.translucentSortValid = false;
     gState.indirectCullValid = false;
+    gState.lastSortCamValid = false;
     gState.lastSortTransRev = UINT64_MAX;
     gState.hizValid = false;
     gState.lastCmdCtx = nullptr;

@@ -153,4 +153,11 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12IsListOpen(
     return dx12mc::isListOpen(reinterpret_cast<dx12mc::CommandContext*>(ctx)) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jlong JNICALL
+Java_com_xgdt_dx12_dx12_Dx12Native_dx12QueryThreadCycleTime(JNIEnv*, jclass) {
+    ULONG64 cycles = 0;
+    QueryThreadCycleTime(GetCurrentThread(), &cycles);
+    return static_cast<jlong>(cycles);
+}
+
 }  // extern "C"

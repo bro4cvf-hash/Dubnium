@@ -108,6 +108,7 @@ void flushExternalCopies(CommandContext* ctx,
                 if (wasValid != nowValid) {
                     gState.sectionValid[m.sectionSlot] = nowValid;
                     gState.activeSections.fetch_add(nowValid ? 1 : -1, std::memory_order_release);
+                    updateValidHighWaterLocked(m.sectionSlot, nowValid != 0u);
                 }
                 uint8_t wasTrans = gState.sectionHasTranslucent[m.sectionSlot];
                 uint8_t nowTrans = (nowValid && m.hasTranslucent) ? 1u : 0u;

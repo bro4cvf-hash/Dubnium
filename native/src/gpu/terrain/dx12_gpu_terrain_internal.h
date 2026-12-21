@@ -58,6 +58,7 @@ struct TerrainState {
     std::vector<uint8_t> sectionHasTranslucent;
     std::atomic<int> activeSections{ 0 };
     std::atomic<int> activeTranslucentSections{ 0 };
+    std::atomic<uint32_t> validHighWater{ 0 };
     std::atomic<uint64_t> translucentRevision{ 0 };
 
     // Cached translucent cull + bitonic sort state (mesh) & indirect cull state (non-mesh); protected by mutex
@@ -71,12 +72,9 @@ struct TerrainState {
     uint32_t lastSortSectionCount = 0;
     uint32_t lastSortFlags = 0;
     float lastSortViewProj[16] = {};
-    int32_t lastSortCamSecX = 0;
-    int32_t lastSortCamSecY = 0;
-    int32_t lastSortCamSecZ = 0;
-    float lastSortCamFracX = 0.0f;
-    float lastSortCamFracY = 0.0f;
-    float lastSortCamFracZ = 0.0f;
+    bool lastSortCamValid = false;
+    int32_t lastSortPosSec[3] = {};
+    float lastSortPosFrac[3] = {};
     ID3D12Resource* lastSortTransSortedRes = nullptr;
     ID3D12Resource* lastSortCountRes = nullptr;
     ID3D12Resource* lastSortHizRes = nullptr;
@@ -147,6 +145,7 @@ struct TerrainState {
     std::vector<OverflowBuf> overflowPool;
     uint64_t overflowPoolBytes = 0;
     UINT activeUploadSlot = 0;
+    uint32_t stagingPendingCount[kFrameSlots] = {};
     std::vector<PendingCopy> pendingCopies;
 
     // Dedicated CPU-only descriptor heap for ClearUnorderedAccessViewUint
@@ -188,6 +187,8 @@ struct TerrainState {
     ComPtr<ID3D12CommandSignature> cmdSig;
     // [pass: 0=solid, 1=cutout, 2=translucent][hasDepth: 0/1][reverseZ: 0/1][flipY: 0/1]
     ComPtr<ID3D12PipelineState> gfxPso[3][2][2][2];
+    // Depth-only pass for translucent terrain so water occludes clouds without self-depth striping.
+    ComPtr<ID3D12PipelineState> gfxPsoTransDepth[2][2];
 
     // SM 6.5 Amplification + Mesh Shader fast path state
     bool meshShaderEnvDisabled = false;
@@ -234,6 +235,7 @@ void tlsfInsertFreeBlockLocked(int offset, int count);
 int tlsfFindSuitableLocked(int reqCount);
 void reclaimDeferredFreesLocked();
 void recycleStagingSlotIfDoneLocked(UINT slot);
+void updateValidHighWaterLocked(uint32_t slot, bool nowValid);
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,
     ID3D12Resource*& outRes, uint64_t& outOffset);
 

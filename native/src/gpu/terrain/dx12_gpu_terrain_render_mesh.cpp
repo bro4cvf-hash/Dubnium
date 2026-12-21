@@ -196,9 +196,15 @@ void recordMeshPassesLocked(CommandContext* ctx, const int* passes, int passCoun
     }
 
     const int liveActive = gState.activeSections.load(std::memory_order_acquire);
+    const uint32_t validHw = gState.validHighWater.load(std::memory_order_acquire);
     uint32_t dispatchSections = gState.lastSectionCount > 0
         ? gState.lastSectionCount
         : static_cast<uint32_t>(std::max(0, liveActive));
+    if (validHw > 0u) {
+        dispatchSections = std::min(dispatchSections, validHw);
+    } else if (liveActive <= 0) {
+        dispatchSections = 0u;
+    }
     dispatchSections = std::min(dispatchSections, static_cast<uint32_t>(gState.maxSections));
 
     if (diagPeriodic || (dispatchSections == 0u && !(sEarlyRetMask & (1u << 12)))) {

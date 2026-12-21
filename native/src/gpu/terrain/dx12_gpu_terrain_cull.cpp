@@ -6,6 +6,33 @@ namespace dx12mc::gpu_terrain {
 
 using namespace detail;
 
+namespace {
+
+float translucentSortEps() {
+    static const float sEps = []() {
+        char* env = nullptr;
+        size_t len = 0;
+        if (_dupenv_s(&env, &len, "DX12_TRANS_SORT_EPS") == 0 && env) {
+            const float v = static_cast<float>(std::strtod(env, nullptr));
+            std::free(env);
+            if (v >= 0.0f && std::isfinite(v)) return v;
+        }
+        return 0.25f;
+    }();
+    return sEps;
+}
+
+double camPosDistSq(int32_t ax, int32_t ay, int32_t az,
+    float afx, float afy, float afz,
+    const int32_t bSec[3], const float bFrac[3]) {
+    const double dx = static_cast<double>(ax - bSec[0]) * 16.0 + static_cast<double>(afx - bFrac[0]);
+    const double dy = static_cast<double>(ay - bSec[1]) * 16.0 + static_cast<double>(afy - bFrac[1]);
+    const double dz = static_cast<double>(az - bSec[2]) * 16.0 + static_cast<double>(afz - bFrac[2]);
+    return dx * dx + dy * dy + dz * dz;
+}
+
+}  // namespace
+
 void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     if (!ctx || !ctx->commandList || maxSectionCount <= 0) return;
     { std::string flushErr; flushPendingEndRenderPass(ctx, flushErr); }
@@ -27,6 +54,10 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     }
 
     UINT clampedCount = static_cast<UINT>(std::min(maxSectionCount, gState.maxSections));
+    const uint32_t validHw = gState.validHighWater.load(std::memory_order_acquire);
+    if (validHw > 0u) {
+        clampedCount = std::min(clampedCount, validHw);
+    }
     gState.lastSectionCount = clampedCount;
 
     if (useMesh && !hasTranslucent) {
@@ -34,22 +65,26 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     }
 
     const uint64_t transRevSnapshot = gState.translucentRevision.load(std::memory_order_acquire);
-    const bool cameraAndHizMatch = gState.hasLastFrameCamera
+    const double sortEps = static_cast<double>(translucentSortEps());
+    const bool transPosMatch = gState.hasLastFrameCamera
+        && gState.lastSortCamValid
+        && gState.lastSortTransRev == transRevSnapshot
+        && gState.lastSortSectionCount == clampedCount
+        && camPosDistSq(gState.lastFrameCamSecX, gState.lastFrameCamSecY, gState.lastFrameCamSecZ,
+               gState.lastFrameCamFracX, gState.lastFrameCamFracY, gState.lastFrameCamFracZ,
+               gState.lastSortPosSec, gState.lastSortPosFrac) <= sortEps * sortEps;
+    const bool transSortDirty = !transPosMatch;
+    // Frustum / Hi-Z culling stays strictly tied to exact viewProj so turning the camera never misses geometry.
+    const bool frustumAndHizMatch = gState.hasLastFrameCamera
         && gState.lastSortTransRev == transRevSnapshot
         && gState.lastSortSectionCount == clampedCount
         && gState.lastSortFlags == gState.lastFrameFlags
-        && gState.lastSortCamSecX == gState.lastFrameCamSecX
-        && gState.lastSortCamSecY == gState.lastFrameCamSecY
-        && gState.lastSortCamSecZ == gState.lastFrameCamSecZ
-        && gState.lastSortCamFracX == gState.lastFrameCamFracX
-        && gState.lastSortCamFracY == gState.lastFrameCamFracY
-        && gState.lastSortCamFracZ == gState.lastFrameCamFracZ
         && gState.lastSortTransSortedRes == gState.translucentSortedArgBuffer.Get()
         && gState.lastSortCountRes == gState.countBuffer.Get()
         && gState.lastSortHizRes == gState.hizTex.Get()
         && gState.lastSortHizRev == gState.hizBuiltGeometryRevision
         && std::memcmp(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj)) == 0;
-    if (useMesh && hasTranslucent && gState.translucentSortValid && cameraAndHizMatch) {
+    if (useMesh && hasTranslucent && gState.translucentSortValid && frustumAndHizMatch && !transSortDirty) {
         syncCommandListGeneration(ctx);
         transitionBuf(ctx->commandList, gState.translucentSortedArgBuffer.Get(),
             gState.translucentSortedArgState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -57,7 +92,8 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
             gState.countState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         return;
     }
-    if (!useMesh && gState.indirectCullValid && cameraAndHizMatch
+    if (!useMesh && gState.indirectCullValid && frustumAndHizMatch
+        && (!hasTranslucent || !transSortDirty)
         && gState.lastCullGeomRev == gState.geometryRevision
         && gState.lastCullHasTranslucent == hasTranslucent
         && gState.lastCullSolidRes == gState.solidArgBuffer.Get()
@@ -167,9 +203,10 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     }
 
     // Sort translucent draw commands back-to-front.
-    // Fast path (<= 2048): single-dispatch LDS bitonic sort.
-    // Large path (> 2048): multi-pass global bitonic sort up to sortKeyCapacity.
-    if (hasTranslucent) {
+    // Whenever cull ran (groups > 0), translucentArgBuffer & translucentSortKeys
+    // were rewritten unsorted, so we must run the sort even if camera only rotated.
+    const bool cullRan = (groups > 0);
+    if (hasTranslucent && (transSortDirty || cullRan)) {
         queueTransition(gState.translucentArgBuffer.Get(), gState.translucentArgState,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
         queueTransition(gState.countBuffer.Get(), gState.countState,
@@ -186,6 +223,15 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         flushBarriers();
 
         dispatchTranslucentSortLocked(list, slot, transUpperBound);
+        if (gState.hasLastFrameCamera) {
+            gState.lastSortCamValid = true;
+            gState.lastSortPosSec[0] = gState.lastFrameCamSecX;
+            gState.lastSortPosSec[1] = gState.lastFrameCamSecY;
+            gState.lastSortPosSec[2] = gState.lastFrameCamSecZ;
+            gState.lastSortPosFrac[0] = gState.lastFrameCamFracX;
+            gState.lastSortPosFrac[1] = gState.lastFrameCamFracY;
+            gState.lastSortPosFrac[2] = gState.lastFrameCamFracZ;
+        }
     }
 
     // Transition outputs to INDIRECT_ARGUMENT for ExecuteIndirect
@@ -214,12 +260,6 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.lastSortSectionCount = clampedCount;
         gState.lastSortFlags = gState.lastFrameFlags;
         std::memcpy(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj));
-        gState.lastSortCamSecX = gState.lastFrameCamSecX;
-        gState.lastSortCamSecY = gState.lastFrameCamSecY;
-        gState.lastSortCamSecZ = gState.lastFrameCamSecZ;
-        gState.lastSortCamFracX = gState.lastFrameCamFracX;
-        gState.lastSortCamFracY = gState.lastFrameCamFracY;
-        gState.lastSortCamFracZ = gState.lastFrameCamFracZ;
         gState.lastCullSolidRes = gState.solidArgBuffer.Get();
         gState.lastCullCutoutRes = gState.cutoutArgBuffer.Get();
         gState.lastSortTransSortedRes = gState.translucentSortedArgBuffer.Get();
@@ -229,6 +269,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     } else if ((useMesh && hasTranslucent) || !useMesh) {
         gState.translucentSortValid = false;
         gState.indirectCullValid = false;
+        gState.lastSortCamValid = false;
     }
 
     ctx->currentPipeline = nullptr;

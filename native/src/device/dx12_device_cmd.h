@@ -219,6 +219,13 @@ struct CommandContext {
         int layer;
         int copyW;
         int copyH;
+        int dstX;
+        int dstY;
+        int dstZ;
+        int dstUsage;
+        const void* dstRes;
+        const void* srcRes;
+        UINT64 srcResWidth;
         char mode;
     };
     static constexpr UINT kCopyB2TTraceSize = 8;

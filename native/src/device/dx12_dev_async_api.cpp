@@ -151,9 +151,111 @@ void clearAsyncRenderCtx() {
     gAsyncRenderCtx = nullptr;
 }
 
+namespace {
+
+const std::vector<PROCESSOR_NUMBER>& getPhysicalCoreProcessors() {
+    static const std::vector<PROCESSOR_NUMBER> sCores = []() {
+        std::vector<PROCESSOR_NUMBER> out;
+        DWORD bufLen = 0;
+        GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bufLen);
+        if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || bufLen == 0) {
+            return out;
+        }
+        std::vector<BYTE> buf(bufLen);
+        if (!GetLogicalProcessorInformationEx(
+                RelationProcessorCore,
+                reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data()),
+                &bufLen)) {
+            return out;
+        }
+        DWORD offset = 0;
+        while (offset < bufLen) {
+            auto* info = reinterpret_cast<PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX>(buf.data() + offset);
+            if (info->Size == 0) break;
+            if (info->Relationship == RelationProcessorCore && info->Processor.GroupCount > 0) {
+                const GROUP_AFFINITY& ga = info->Processor.GroupMask[0];
+                KAFFINITY mask = ga.Mask;
+                if (mask != 0) {
+                    unsigned int firstBit = 0;
+                    while ((mask & static_cast<KAFFINITY>(1)) == 0) {
+                        mask >>= 1;
+                        ++firstBit;
+                    }
+                    PROCESSOR_NUMBER pn{};
+                    pn.Group = ga.Group;
+                    pn.Number = static_cast<BYTE>(firstBit);
+                    pn.Reserved = 0;
+                    out.push_back(pn);
+                }
+            }
+            offset += info->Size;
+        }
+        return out;
+    }();
+    return sCores;
+}
+
+void applyIdealCoreForRole(const char* role) {
+    if (!role) return;
+    static const bool sEnabled = []() {
+        const char* e = std::getenv("DX12_IDEAL_CORE");
+        return !(e && e[0] == '0');
+    }();
+    if (!sEnabled) return;
+
+    size_t coreIdx = 0;
+    bool isMain = false;
+    if (std::strcmp(role, "main") == 0) {
+        coreIdx = 0;
+        isMain = true;
+    } else if (std::strcmp(role, "render") == 0) {
+        coreIdx = 1;
+    } else {
+        return;
+    }
+
+    const auto& cores = getPhysicalCoreProcessors();
+    const size_t physCores = cores.size();
+    static std::atomic<bool> sLoggedMain{false};
+    static std::atomic<bool> sLoggedRender{false};
+    std::atomic<bool>& logged = isMain ? sLoggedMain : sLoggedRender;
+
+    if (physCores == 0) return;
+    if (!isMain && physCores < 2) {
+        if (!logged.exchange(true, std::memory_order_relaxed)) {
+            dbgLogInfo("idealCore: role=%s tid=%lu skipped (physCores=%zu)",
+                role, (unsigned long)GetCurrentThreadId(), physCores);
+        }
+        return;
+    }
+
+    PROCESSOR_NUMBER target = cores[coreIdx % physCores];
+    PROCESSOR_NUMBER prev{};
+    const BOOL ok = SetThreadIdealProcessorEx(GetCurrentThread(), &target, &prev);
+    if (!logged.exchange(true, std::memory_order_relaxed)) {
+        if (ok) {
+            dbgLogInfo("idealCore: role=%s tid=%lu group=%u proc=%u physCores=%zu",
+                role,
+                (unsigned long)GetCurrentThreadId(),
+                (unsigned)target.Group,
+                (unsigned)target.Number,
+                physCores);
+        } else {
+            dbgLogInfo("idealCore: role=%s tid=%lu SetThreadIdealProcessorEx failed err=%lu physCores=%zu",
+                role,
+                (unsigned long)GetCurrentThreadId(),
+                (unsigned long)GetLastError(),
+                physCores);
+        }
+    }
+}
+
+}  // namespace
+
 void boostCurrentThreadMmcss(const char* role) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     thread_local MmcssGuard tMmcssGuard;
+    applyIdealCoreForRole(role);
     dbgLogInfo("boostCurrentThreadMmcss: role=%s tid=%lu mmcss=%d",
         role ? role : "unknown",
         (unsigned long)GetCurrentThreadId(),

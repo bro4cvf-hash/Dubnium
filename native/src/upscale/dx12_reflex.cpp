@@ -24,6 +24,7 @@ void reflexSetConfig(const ReflexConfig& cfg) {
         gReflex.latencyRevision.fetch_add(1, std::memory_order_release);
         // Reset phase-lock state on mode transitions to prevent burst/stall.
         gReflex.capTargetUs = 0.0;
+        gReflex.lastCapSleepUs = 0.0;
         gReflex.lastCapLimit = 0;
     }
 

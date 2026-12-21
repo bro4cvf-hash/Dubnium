@@ -14,7 +14,7 @@ void renderParts(CommandContext* ctx, int passMode,
                  Dx12Object* lightmapView, bool hasDepth, bool /*flipY*/,
                  int width, int height) {
     if (!ctx || !ctx->commandList || !instances || instanceCount <= 0) return;
-    if (passMode < kPassOpaque || passMode > kPassDecal) passMode = kPassOpaque;
+    if (passMode < kPassOpaque || passMode >= kPassCount) passMode = kPassOpaque;
     if (renderPartsTier1IfNeeded(ctx, passMode, instances, instanceCount, lightmapView, hasDepth, width, height)) return;
     renderPartsWindow(ctx, passMode, instances, instanceCount, lightmapView, hasDepth, width, height, 0u);
 }

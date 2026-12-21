@@ -148,6 +148,7 @@ void queueTransition(ID3D12GraphicsCommandList* list,
                      D3D12_RESOURCE_STATES nextState);
 void flushPendingInlineCopiesLocked(ID3D12GraphicsCommandList* list);
 void flushDirtySectionCopiesLocked(ID3D12GraphicsCommandList* list);
+void coalesceContiguousCopies(std::vector<CopyBufferRegionOp>& ops, size_t startIdx);
 int pollCompletedStaticCopiesLocked();
 
 // dx12_scene_commands.cpp

@@ -201,9 +201,10 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
                     if (hasDepth) {
                         gpsd.DSVFormat = DXGI_FORMAT_D32_FLOAT;
                         gpsd.DepthStencilState.DepthEnable = TRUE;
+                        // Translucent color keeps depth write OFF (no ladder striping from double-sided
+                        // water); gfxPsoTransDepth writes depth afterward so clouds stay occluded.
                         gpsd.DepthStencilState.DepthWriteMask = (pass == kPassTranslucent)
-                            ? D3D12_DEPTH_WRITE_MASK_ZERO
-                            : D3D12_DEPTH_WRITE_MASK_ALL;
+                            ? D3D12_DEPTH_WRITE_MASK_ZERO : D3D12_DEPTH_WRITE_MASK_ALL;
                         gpsd.DepthStencilState.DepthFunc = revZ
                             ? D3D12_COMPARISON_FUNC_GREATER_EQUAL
                             : D3D12_COMPARISON_FUNC_LESS_EQUAL;
@@ -222,6 +223,31 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
                         return false;
                     }
                 }
+            }
+        }
+    }
+    static const char kGfxTransDepthRsId[] = "gpu_terrain_trans_depth_v1";
+    for (int r = 0; r < 2; ++r) {
+        for (int f = 0; f < 2; ++f) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC d{};
+            d.pRootSignature = univRs;
+            d.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
+            d.PS = { nullptr, 0 };  // Zero pixel shader cost; color write mask is 0.
+            d.BlendState.RenderTarget[0].RenderTargetWriteMask = 0;
+            d.SampleMask = UINT_MAX;
+            d.RasterizerState = { D3D12_FILL_MODE_SOLID, D3D12_CULL_MODE_BACK, f ? FALSE : TRUE, 0, 0.0f, 0.0f, TRUE };
+            d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            d.NumRenderTargets = 1;
+            d.RTVFormats[0] = DXGI_FORMAT_R8G8B8A8_UNORM;
+            d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
+            d.SampleDesc.Count = 1;
+            d.InputLayout = gState.use20ByteVerts ? D3D12_INPUT_LAYOUT_DESC{ layout20, _countof(layout20) } : D3D12_INPUT_LAYOUT_DESC{ layout16, _countof(layout16) };
+            d.DepthStencilState.DepthEnable = TRUE;
+            d.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+            d.DepthStencilState.DepthFunc = r ? D3D12_COMPARISON_FUNC_GREATER_EQUAL : D3D12_COMPARISON_FUNC_LESS_EQUAL;
+            const auto key = psocache::computeGraphicsPsoKey(d, kGfxTransDepthRsId, sizeof(kGfxTransDepthRsId) - 1, static_cast<uint32_t>((r << 1) | f));
+            if (FAILED(psocache::getOrCreateGraphicsPso(dev, key, d, IID_PPV_ARGS(&gState.gfxPsoTransDepth[r][f])))) {
+                setErr("CreateGraphicsPipelineState (transDepth) failed"); return false;
             }
         }
     }

@@ -120,6 +120,13 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
         list->SetPipelineState(pso);
         list->ExecuteIndirect(gState.cmdSig.Get(), tightMaxArgs, argBuf, 0,
             gState.countBuffer.Get(), countOffset);
+        if (pass == kPassTranslucent && hasDepth) {
+            if (ID3D12PipelineState* depthPso = gState.gfxPsoTransDepth[revZ][flipYIdx].Get()) {
+                list->SetPipelineState(depthPso);
+                list->ExecuteIndirect(gState.cmdSig.Get(), tightMaxArgs, argBuf, 0,
+                    gState.countBuffer.Get(), countOffset);
+            }
+        }
     }
 
     // Wave 5B: invalidate only state mutated by the indirect pass (root sig, PSO,

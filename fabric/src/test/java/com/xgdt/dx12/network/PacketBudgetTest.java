@@ -42,6 +42,21 @@ final class PacketBudgetTest {
     }
 
     @Test
+    void resolveCatchupMultParsesAndClamps() {
+        assertEquals(PacketBudget.DEFAULT_CATCHUP_MULT, PacketBudget.resolveCatchupMult(null, 3));
+        assertEquals(PacketBudget.DEFAULT_CATCHUP_MULT, PacketBudget.resolveCatchupMult("bad", 3));
+        assertEquals(PacketBudget.MIN_CATCHUP_MULT, PacketBudget.resolveCatchupMult("0", 3));
+        assertEquals(PacketBudget.MAX_CATCHUP_MULT, PacketBudget.resolveCatchupMult("99", 3));
+        assertEquals(5, PacketBudget.resolveCatchupMult("5", 3));
+    }
+
+    @Test
+    void isSlowPacketRespectsThreshold() {
+        assertFalse(PacketBudget.isSlowPacket(PacketBudget.SLOW_PACKET_NS - 1L));
+        assertTrue(PacketBudget.isSlowPacket(PacketBudget.SLOW_PACKET_NS));
+    }
+
+    @Test
     void disabledModeNeverStopsNonEmptyQueue() {
         PacketBudget budget = new PacketBudget(false, 100_000L, 40_000_000L);
         budget.beginDrain(0L);
@@ -72,38 +87,53 @@ final class PacketBudgetTest {
     }
 
     @Test
-    void starvationValveForceFlushesAfterMaxDeferAndResetsOnEmpty() {
-        PacketBudget budget = new PacketBudget(true, 100_000L, 10_000_000L);
+    void starvationValveUsesBoundedCatchupAfterMaxDeferAndResetsOnEmpty() {
+        PacketBudget budget = new PacketBudget(true, 100_000L, 10_000_000L, 3);
 
         // Initial defer starts at t = 0L (also tests zero timestamp edge case).
         budget.beginDrain(0L);
         assertFalse(budget.shouldStop(false, 0L));
         assertTrue(budget.shouldStop(false, 200_000L));
         assertTrue(budget.isDeferring());
-        assertFalse(budget.isForceFlush());
+        assertFalse(budget.isCatchupActive());
 
-        // Before maxDeferNs -> still budgets.
+        // Before maxDeferNs -> still uses base budget.
         budget.beginDrain(9_000_000L);
-        assertFalse(budget.isForceFlush());
+        assertFalse(budget.isCatchupActive());
+        assertEquals(100_000L, budget.effectiveBudgetNs());
         assertFalse(budget.shouldStop(false, 9_000_000L));
         assertTrue(budget.shouldStop(false, 9_200_000L));
 
-        // At/after maxDeferNs -> forceFlush bypasses budget until queue drains empty.
+        // At/after maxDeferNs -> bounded catch-up raises budget to budgetNs * catchupMult.
         budget.beginDrain(10_200_000L);
-        assertTrue(budget.isForceFlush());
+        assertTrue(budget.isCatchupActive());
+        assertEquals(300_000L, budget.effectiveBudgetNs());
         assertFalse(budget.shouldStop(false, 10_200_000L));
-        assertFalse(budget.shouldStop(false, 50_000_000L));
+        assertFalse(budget.shouldStop(false, 10_400_000L));
+        assertTrue(budget.shouldStop(false, 10_500_000L));
 
-        // Draining empty resets starvation state.
+        // Draining empty resets starvation and catch-up state.
         budget.onQueueEmpty();
         assertFalse(budget.isDeferring());
-        assertFalse(budget.isForceFlush());
+        assertFalse(budget.isCatchupActive());
+        assertEquals(100_000L, budget.effectiveBudgetNs());
 
         // Next drain is budgeted again.
         budget.beginDrain(60_000_000L);
-        assertFalse(budget.isForceFlush());
+        assertFalse(budget.isCatchupActive());
         assertFalse(budget.shouldStop(false, 60_000_000L));
         assertTrue(budget.shouldStop(false, 60_100_000L));
+    }
+
+    @Test
+    void catchupMultiplyGuardsAgainstLongOverflow() {
+        PacketBudget budget = new PacketBudget(true, Long.MAX_VALUE / 2L, 10_000_000L, 4);
+        budget.beginDrain(0L);
+        assertFalse(budget.shouldStop(false, 0L));
+        assertTrue(budget.shouldStop(false, Long.MAX_VALUE / 2L + 1L));
+        budget.beginDrain(Long.MAX_VALUE / 2L + 10_000_001L);
+        assertTrue(budget.isCatchupActive());
+        assertEquals(Long.MAX_VALUE, budget.effectiveBudgetNs());
     }
 
     @Test
@@ -116,6 +146,6 @@ final class PacketBudgetTest {
 
         assertTrue(budget.shouldStop(true, 2_000_000L));
         assertFalse(budget.isDeferring());
-        assertFalse(budget.isForceFlush());
+        assertFalse(budget.isCatchupActive());
     }
 }

@@ -1,5 +1,6 @@
 package com.xgdt.dx12.gui;
 
+import com.xgdt.dx12.entity.EntityDistanceHelper;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -205,6 +206,10 @@ final class VideoSettingsTypes {
 
         Component valueText() {
             Object current = this.option.get();
+            if (this.option == this.options.entityDistanceScaling() && current instanceof Double scaling) {
+                int chunks = this.options.getEffectiveRenderDistance();
+                return Component.literal(EntityDistanceHelper.formatOptionValue(scaling, chunks));
+            }
             if (this.probe == null || !Objects.equals(this.probeValue, current)) {
                 this.probe = this.option.createButton(this.options, 0, 0, 100);
                 this.probeValue = current;

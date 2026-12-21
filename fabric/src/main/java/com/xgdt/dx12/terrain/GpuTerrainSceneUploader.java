@@ -162,6 +162,8 @@ final class GpuTerrainSceneUploader {
                 ? Math.min(Math.max(baseMaxUploads * 2, 8), 16)
                 : baseMaxUploads;
         int uploaded = 0;
+        int bytesUploadedThisFrame = 0;
+        final int maxUploadBytes = GpuTerrainConstants.MAX_UPLOAD_BYTES_PER_FRAME;
 
         boolean prioritize = Double.isFinite(state.prevCamX)
                 && Double.isFinite(state.prevCamY)
@@ -193,6 +195,7 @@ final class GpuTerrainSceneUploader {
                 if (queue.stagedByNode.get(op.sectionNode) == op) {
                     queue.stagedByNode.remove(op.sectionNode);
                 }
+                boolean recycleOp = true;
                 try {
                     int solidBytes = op.solidVertCount * op.stride;
                     int cutoutBytes = op.cutoutVertCount * op.stride;
@@ -203,15 +206,20 @@ final class GpuTerrainSceneUploader {
                     int totalAligned = alignedSolid + alignedCutout + alignedTrans;
                     boolean payloadOk = (totalAligned == 0)
                             || (op.payload != null && op.payload.capacity() >= solidBytes + cutoutBytes + transBytes);
-                    boolean fitsSlab = op.stride == expectedStride
-                            && payloadOk
-                            && (sceneSlabCursor <= slabSlotBytes - totalAligned);
-
-                    if (!fitsSlab) {
+                    boolean canUseSlab = op.stride == expectedStride && payloadOk && totalAligned <= slabSlotBytes;
+                    if (canUseSlab && sceneSlabCursor > slabSlotBytes - totalAligned) {
+                        // Slab slot full for this frame: defer op intact instead of synchronous legacy fallback.
+                        queue.stagedByNode.put(op.sectionNode, op);
+                        queue.appendStaged(op);
+                        recycleOp = false;
+                        break;
+                    }
+                    if (!canUseSlab) {
                         if (GpuTerrainLegacyUploader.applyUpload(op, state, queue, fadeController)) {
                             anyDirty = true;
                             needLegacyFlush = true;
                             uploaded++;
+                            bytesUploadedThisFrame += solidBytes + cutoutBytes + transBytes;
                         }
                     } else {
                         ensureSceneOpCapacity(secOpCount + 1, copyOpCount + 3);
@@ -224,13 +232,17 @@ final class GpuTerrainSceneUploader {
                             copyOpCount = bc.copyOpCount;
                             anyDirty = true;
                             uploaded++;
+                            bytesUploadedThisFrame += totalAligned;
                         }
                     }
                 } finally {
-                    queue.recycleOp(op);
+                    if (recycleOp) {
+                        queue.recycleOp(op);
+                    }
                 }
                 if (uploaded >= maxUploads
-                        || (uploaded > 0 && (System.nanoTime() - startNs) >= budgetNs)) {
+                        || (uploaded > 0 && (bytesUploadedThisFrame >= maxUploadBytes
+                                || (System.nanoTime() - startNs) >= budgetNs))) {
                     break;
                 }
             }

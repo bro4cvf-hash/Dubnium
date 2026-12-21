@@ -4,15 +4,27 @@ import com.mojang.blaze3d.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.state.OptionsRenderState;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.resources.Identifier;
+import net.minecraft.util.Util;
 import org.joml.Matrix4fc;
 
 /**
  * Per-atlas direct staging buffers and uniform packing helpers for {@link GpuItemManager}.
  */
 final class GpuItemBuffers {
+    // Exact MC 26.2 TextureTransform.setupGlintTexturing() constants (matches GpuEntityUniformsAndSort).
+    private static final float GLINT_ROT_RAD = 0.17453292f; // 10 degrees
+    private static final float GLINT_COS = (float) Math.cos(GLINT_ROT_RAD);
+    private static final float GLINT_SIN = (float) Math.sin(GLINT_ROT_RAD);
+    private static final float ITEM_GLINT_SCALE = 0.5f;
+    private static final double GLINT_SPEED_MULT = 8.0;
+    private static final long GLINT_U_PERIOD = 110000L;
+    private static final long GLINT_V_PERIOD = 30000L;
+
     static final class AtlasBucket {
         final Identifier atlasLocation;
         final int capacity;
@@ -173,25 +185,53 @@ final class GpuItemBuffers {
         u.putFloat(l0x).putFloat(l0y).putFloat(l0z).putFloat(0.0f);
         // lightDir1[4] (16B @80)
         u.putFloat(l1x).putFloat(l1y).putFloat(l1z).putFloat(0.0f);
-        // glintTransform[4] (16B @96)
+        // MC 26.2 TextureTransform.setupGlintTexturing(scale):
+        //   T(-uShift, vShift, 0) * Rz(10 deg) * S(scale)
         float gox, goy, gsx, gsy;
+        float r0x, r0y, r0z, r0w, r1x, r1y, r1z;
         if (glintTransformExplicit) {
             gox = glintOffsetX;
             goy = glintOffsetY;
             gsx = glintScaleX;
             gsy = glintScaleY;
+            r0x = glintScaleX; r0y = 0.0f;        r0z = glintOffsetX; r0w = 1.0f;
+            r1x = 0.0f;        r1y = glintScaleY; r1z = glintOffsetY;
         } else {
-            double t = (System.nanoTime() * 1.0e-9) % 1000.0;
-            gox = (float) ((t * 0.125) % 1.0);
-            goy = (float) ((t * 0.0625) % 1.0);
-            gsx = 1.0f;
-            gsy = 1.0f;
+            double glintSpeed = 1.0;
+            float glintStrength = 0.75f;
+            Minecraft mc = Minecraft.getInstance();
+            if (mc != null && mc.gameRenderer != null && mc.gameRenderer.gameRenderState() != null) {
+                OptionsRenderState opts = mc.gameRenderer.gameRenderState().optionsRenderState;
+                if (opts != null) {
+                    glintSpeed = opts.glintSpeed;
+                    glintStrength = (float) opts.glintStrength;
+                }
+            }
+            long tMs = (long) ((double) Util.getMillis() * glintSpeed * GLINT_SPEED_MULT);
+            float uShift = (float) (tMs % GLINT_U_PERIOD) / (float) GLINT_U_PERIOD;
+            float vShift = (float) (tMs % GLINT_V_PERIOD) / (float) GLINT_V_PERIOD;
+            gox = -uShift;
+            goy = vShift;
+            gsx = ITEM_GLINT_SCALE;
+            gsy = ITEM_GLINT_SCALE;
+            r0x = ITEM_GLINT_SCALE * GLINT_COS;
+            r0y = -ITEM_GLINT_SCALE * GLINT_SIN;
+            r0z = -uShift;
+            r0w = glintStrength;
+            r1x = ITEM_GLINT_SCALE * GLINT_SIN;
+            r1y = ITEM_GLINT_SCALE * GLINT_COS;
+            r1z = vShift;
         }
+        // glintTransform[4] (16B @96)
         u.putFloat(gox).putFloat(goy).putFloat(gsx).putFloat(gsy);
         // alphaCutoff (4B @112), flags (4B @116), _pad[2] (8B @120)
         u.putFloat(alphaCutoff).putInt(frameFlags).putInt(0).putInt(0);
-        // _reserved[32] (128B @128)
-        for (int i = 0; i < 32; i++) {
+        // glintRow0[4] (16B @128): (m00, m01, tx, glintStrength)
+        u.putFloat(r0x).putFloat(r0y).putFloat(r0z).putFloat(r0w);
+        // glintRow1[4] (16B @144): (m10, m11, ty, 0)
+        u.putFloat(r1x).putFloat(r1y).putFloat(r1z).putFloat(0.0f);
+        // _reserved[24] (96B @160)
+        for (int i = 0; i < 24; i++) {
             u.putInt(0);
         }
         u.flip();

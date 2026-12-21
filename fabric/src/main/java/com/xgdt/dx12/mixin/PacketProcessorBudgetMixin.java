@@ -29,6 +29,12 @@ public abstract class PacketProcessorBudgetMixin {
     @Unique
     private int dx12_pktCounter;
 
+    @Unique
+    private long dx12_lastCheckNs;
+
+    @Unique
+    private boolean dx12_slowMode;
+
     @Inject(method = "processQueuedPackets()V", at = @At("HEAD"), remap = false)
     private void dx12_beginPacketBudget(CallbackInfo ci) {
         if (!PacketBudget.ENABLED || PacketBudget.DEFAULT_BUDGET_NS <= 0L) {
@@ -43,7 +49,10 @@ public abstract class PacketProcessorBudgetMixin {
             this.dx12_budget = budget;
         }
         this.dx12_pktCounter = 0;
-        budget.beginDrain(System.nanoTime());
+        this.dx12_slowMode = false;
+        long now = System.nanoTime();
+        this.dx12_lastCheckNs = now;
+        budget.beginDrain(now);
     }
 
     @Redirect(
@@ -61,9 +70,17 @@ public abstract class PacketProcessorBudgetMixin {
             return true;
         }
         int count = this.dx12_pktCounter++;
-        if (count != 0 && (count & 7) != 0) {
+        if (!this.dx12_slowMode && count != 0 && (count & 7) != 0) {
             return false;
         }
-        return budget.shouldStop(false, System.nanoTime());
+        long now = System.nanoTime();
+        if (!this.dx12_slowMode && count != 0) {
+            long elapsed = now - this.dx12_lastCheckNs;
+            if (PacketBudget.isSlowPacket(elapsed >> 3) || elapsed >= (budget.budgetNs() >> 2)) {
+                this.dx12_slowMode = true;
+            }
+        }
+        this.dx12_lastCheckNs = now;
+        return budget.shouldStop(false, now);
     }
 }

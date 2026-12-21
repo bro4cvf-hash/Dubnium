@@ -25,6 +25,8 @@ public final class GpuEntityManager {
     public static final int PASS_TRANSLUCENT = 2;
     public static final int PASS_GLINT = 3;
     public static final int PASS_DECAL = 4;
+    public static final int PASS_CUTOUT_CULL = 5;
+    public static final int PASS_COUNT = 6;
 
     public static final int FLAG_CUTOUT_DISCARD = 1;
     public static final int FLAG_NO_BACKFACE_CULL = 1 << 1;
@@ -43,12 +45,8 @@ public final class GpuEntityManager {
     public static final int PART_INSTANCE_BYTES = 96;
     public static final int SHADOW_INSTANCE_BYTES = 80;
     public static final int FRAME_UNIFORMS_BYTES = 256;
-
     private static final GpuEntityManager INSTANCE = new GpuEntityManager();
-
-    public static GpuEntityManager getInstance() {
-        return INSTANCE;
-    }
+    public static GpuEntityManager getInstance() { return INSTANCE; }
 
     private final GpuEntityGeometryCache geometryCache = new GpuEntityGeometryCache();
     private final GpuEntitySkinRegistry skinRegistry = new GpuEntitySkinRegistry();
@@ -57,12 +55,7 @@ public final class GpuEntityManager {
     private final int[] skinFlagsOut = new int[1];
     private static boolean nativeSortAvailable = true;
 
-    /**
-     * Native C++ stable back-to-front sort for 96-byte {@code GpuEntityPartInstance} records.
-     *
-     * @return {@code 1} if sorted output was written to {@code dst}, {@code 0} if {@code src} was
-     *         already sorted descending ({@code dst} untouched), or {@code -1} on invalid args.
-     */
+    /** Native C++ stable back-to-front sort for 96-byte {@code GpuEntityPartInstance} records. */
     private static native int sortTranslucentNative(ByteBuffer src, ByteBuffer dst, int count);
 
     private long frameSerial = 1L;
@@ -70,6 +63,7 @@ public final class GpuEntityManager {
     private boolean initAttempted = false;
     private boolean initialized = false;
     private boolean inFrame = false;
+    private boolean worldExtractActive = false;
     private boolean dirtyUploads = false;
     private boolean bootstrapFlushed = false;
 
@@ -83,9 +77,7 @@ public final class GpuEntityManager {
     private float glintScaleX = 1.0f, glintScaleY = 1.0f;
     private boolean glintTransformExplicit = false;
 
-    private GpuEntityManager() {
-        this.buffers = new GpuEntityBuffers(GpuEntityConfig.MAX_INSTANCES, GpuEntityConfig.MAX_SHADOWS);
-    }
+    private GpuEntityManager() { this.buffers = new GpuEntityBuffers(GpuEntityConfig.MAX_INSTANCES, GpuEntityConfig.MAX_SHADOWS); }
 
     public boolean ensureInitialized() {
         if (this.initialized) return Dx12GpuEntitiesNative.isReady();
@@ -106,18 +98,14 @@ public final class GpuEntityManager {
     }
 
     public void setFrameLighting(float d0x, float d0y, float d0z, float d1x, float d1y, float d1z) {
-        this.l0x = d0x; this.l0y = d0y; this.l0z = d0z;
-        this.l1x = d1x; this.l1y = d1y; this.l1z = d1z;
+        this.l0x = d0x; this.l0y = d0y; this.l0z = d0z; this.l1x = d1x; this.l1y = d1y; this.l1z = d1z;
     }
-
     public void setFrameFog(float r, float g, float b, float a, float start, float end, float cutoff) {
         this.fogR = r; this.fogG = g; this.fogB = b; this.fogA = a;
         this.fogStart = start; this.fogEnd = end; this.alphaCutoff = cutoff;
     }
-
     public void setGlintTransform(float ox, float oy, float sx, float sy) {
-        this.glintOffsetX = ox; this.glintOffsetY = oy;
-        this.glintScaleX = sx; this.glintScaleY = sy;
+        this.glintOffsetX = ox; this.glintOffsetY = oy; this.glintScaleX = sx; this.glintScaleY = sy;
         this.glintTransformExplicit = true;
     }
 
@@ -131,23 +119,45 @@ public final class GpuEntityManager {
     public void beginFrame() {
         this.frameSerial++;
         this.inFrame = true;
+        this.worldExtractActive = false;
         if (this.skinRegistry.drainPendingSkinCloses(this.initialized)) this.cacheEpoch++;
         this.buffers.reset();
         StaticBlockEntityCache.getInstance().syncFrameAndEpoch(this.frameSerial, this.cacheEpoch);
     }
 
-    /**
-     * Emits pre-baked 96-byte part records directly into the matching pass staging buffers,
-     * adding {@code (dx, dy, dz)} to each record's translation floats {@code m03, m13, m23}.
-     */
-    public boolean emitPrebakedInstance(byte[] records, int[] passes, int partCount, float dx, float dy, float dz) {
-        if (!this.inFrame || partCount <= 0 || records == null || passes == null) return false;
-        return this.buffers.emitPrebakedInstance(records, passes, partCount, dx, dy, dz);
+    public void beginWorldExtractFrame() {
+        if (!GpuEntityConfig.shouldUseGpuEntities() || !ensureInitialized()) {
+            this.inFrame = false;
+            this.worldExtractActive = false;
+            return;
+        }
+        beginFrame();
+        this.worldExtractActive = true;
     }
 
-    public void rollbackShadows(int savedCount) {
-        this.buffers.rollbackShadows(savedCount);
+    public void beginPrepareFrame() {
+        if (this.worldExtractActive) {
+            this.worldExtractActive = false;
+            return;
+        }
+        beginFrame();
     }
+
+    public boolean emitPrebakedEntry(StaticBlockEntityCache.CachedEntry hit, float dx, float dy, float dz) {
+        if (!this.inFrame || hit == null || hit.partCount <= 0 || hit.records == null) return false;
+        if (hit.uniformPass >= 0) {
+            return this.buffers.emitPrebakedUniform(hit.records, hit.baseTx, hit.baseTy, hit.baseTz, hit.uniformPass, hit.partCount, dx, dy, dz);
+        }
+        return this.buffers.emitPrebakedInstance(hit.records, hit.passes, hit.partCount, dx, dy, dz);
+    }
+
+    /** Emits pre-baked 96-byte part records directly into the matching pass staging buffers. */
+    public boolean emitPrebakedInstance(byte[] records, int[] passes, int partCount, float dx, float dy, float dz) {
+        return this.inFrame && partCount > 0 && records != null && passes != null
+            && this.buffers.emitPrebakedInstance(records, passes, partCount, dx, dy, dz);
+    }
+
+    public void rollbackShadows(int savedCount) { this.buffers.rollbackShadows(savedCount); }
 
     public boolean tryCaptureModel(Model<?> model, Object state, Matrix4fc pose,
                                    long textureViewHandle, int lightCoords, int overlayCoords,
@@ -172,7 +182,8 @@ public final class GpuEntityManager {
         int pass = ((flags & FLAG_GLINT) != 0) ? PASS_GLINT
             : ((flags & FLAG_DEPTH_BIAS) != 0) ? PASS_DECAL
             : ((flags & FLAG_TRANSLUCENT) != 0) ? PASS_TRANSLUCENT
-            : ((flags & (FLAG_CUTOUT_DISCARD | FLAG_NO_BACKFACE_CULL)) != 0) ? PASS_CUTOUT
+            : ((flags & FLAG_NO_BACKFACE_CULL) != 0) ? PASS_CUTOUT
+            : ((flags & FLAG_CUTOUT_DISCARD) != 0) ? PASS_CUTOUT_CULL
             : PASS_SOLID;
         ByteBuffer dst = this.buffers.passBuffers[pass];
         this.partWalker.loadRootPose(pose);
@@ -230,7 +241,7 @@ public final class GpuEntityManager {
 
     public void renderCapturedPass(long cmdCtx, int pass, long lightmapViewHandle,
                                    boolean hasDepth, boolean flipY, int width, int height) {
-        if (!this.initialized || cmdCtx == 0L || pass < 0 || pass >= 5) return;
+        if (!this.initialized || cmdCtx == 0L || pass < 0 || pass >= PASS_COUNT) return;
         int count = this.buffers.passCounts[pass];
         if (count <= 0) return;
         this.buffers.passCounts[pass] = 0;
@@ -287,15 +298,10 @@ public final class GpuEntityManager {
     public static void notifyTextureViewClosed(long viewHandle) {
         if (viewHandle != 0L && INSTANCE.initialized) INSTANCE.skinRegistry.notifyTextureViewClosed(viewHandle);
     }
-
     public static void clearAllIfInitialized() {
         if (INSTANCE.initialized || INSTANCE.inFrame || !INSTANCE.skinRegistry.isEmpty()) INSTANCE.clearAll();
     }
-
-    public static void shutdownIfInitialized() {
-        if (INSTANCE.initialized) INSTANCE.shutdown();
-    }
-
+    public static void shutdownIfInitialized() { if (INSTANCE.initialized) INSTANCE.shutdown(); }
     public void onTextureClosed(long textureViewHandle) {
         if (this.skinRegistry.onTextureClosed(textureViewHandle, this.initialized)) this.cacheEpoch++;
     }
@@ -306,6 +312,7 @@ public final class GpuEntityManager {
         this.skinRegistry.clear(this.initialized);
         this.dirtyUploads = false;
         this.inFrame = false;
+        this.worldExtractActive = false;
         this.buffers.reset();
     }
 
@@ -315,11 +322,13 @@ public final class GpuEntityManager {
         this.initialized = false;
         this.initAttempted = false;
         this.inFrame = false;
+        this.worldExtractActive = false;
         this.bootstrapFlushed = false;
     }
 
     public int getSolidCount() { return this.buffers.passCounts[PASS_SOLID]; }
     public int getCutoutCount() { return this.buffers.passCounts[PASS_CUTOUT]; }
+    public int getCutoutCullCount() { return this.buffers.passCounts[PASS_CUTOUT_CULL]; }
     public int getTranslucentCount() { return this.buffers.passCounts[PASS_TRANSLUCENT]; }
     public int getGlintCount() { return this.buffers.passCounts[PASS_GLINT]; }
     public int getDecalCount() { return this.buffers.passCounts[PASS_DECAL]; }

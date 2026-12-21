@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.xgdt.dx12.dx12.Dx12FrameGenStats;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
+import com.xgdt.dx12.dx12.RenderThreadFast;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.DebugScreenOverlay;
 import org.spongepowered.asm.mixin.Mixin;
@@ -21,6 +22,7 @@ public class MinecraftRenderFrameProfMixin {
 
     @Inject(method = "renderFrame", at = @At("HEAD"), remap = false)
     private void dx12_profFrameHead(boolean advanceGameTime, CallbackInfo ci) {
+        RenderThreadFast.bindRenderThreadIfUnset();
         Dx12RenderProf.frameStart();
         Dx12RenderProf.begin(Dx12RenderProf.FRAME);
     }

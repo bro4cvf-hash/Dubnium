@@ -92,6 +92,7 @@ bool uploadVertices(const void* data, size_t byteSize, int dstVertexOffset, int 
         static_cast<uint64_t>(dstVertexOffset) * gState.vertexStride,
         needed
     });
+    ++gState.stagingPendingCount[gState.activeUploadSlot];
     return true;
 }
 
@@ -113,12 +114,14 @@ bool updateSection(int sectionIdx, const GpuSectionDesc& desc) {
         static_cast<uint64_t>(sectionIdx) * sizeof(GpuSectionDesc),
         sizeof(GpuSectionDesc)
     });
+    ++gState.stagingPendingCount[gState.activeUploadSlot];
 
     uint8_t wasValid = gState.sectionValid[sectionIdx];
     uint8_t nowValid = (desc.flags & kSectionFlagValid) ? 1u : 0u;
     if (wasValid != nowValid) {
         gState.sectionValid[sectionIdx] = nowValid;
         gState.activeSections.fetch_add(nowValid ? 1 : -1, std::memory_order_release);
+        updateValidHighWaterLocked(static_cast<uint32_t>(sectionIdx), nowValid != 0u);
     }
     uint8_t wasTrans = gState.sectionHasTranslucent[sectionIdx];
     uint8_t nowTrans = (nowValid && (desc.flags & kSectionFlagHasTranslucent) && desc.translucentQuadCount > 0u) ? 1u : 0u;
@@ -155,6 +158,7 @@ void flushUploads(CommandContext* ctx) {
         std::lock_guard<std::mutex> ulock(gState.uploadMutex);
         if (gState.pendingCopies.empty()) return;
         copies.swap(gState.pendingCopies);
+        std::memset(gState.stagingPendingCount, 0, sizeof(gState.stagingPendingCount));
         activeTransSnapshot = gState.activeTranslucentSections.load(std::memory_order_relaxed);
         flushedSlot = gState.activeUploadSlot;
         markSlotUsed(flushedSlot);

@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
@@ -54,7 +55,7 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
             }
             GpuEntityManager mgr = GpuEntityManager.getInstance();
             if (mgr.ensureInitialized()) {
-                mgr.beginFrame();
+                mgr.beginPrepareFrame();
             }
         } catch (Throwable t) {
             if (!dx12_beginErrorLogged) {
@@ -106,7 +107,8 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                 GpuEntityManager mgr = GpuEntityManager.getInstance();
                 boolean hasSolid = mgr.getSolidCount() > 0;
                 boolean hasCutout = mgr.getCutoutCount() > 0;
-                if (!hasSolid && !hasCutout) {
+                boolean hasCutoutCull = mgr.getCutoutCullCount() > 0;
+                if (!hasSolid && !hasCutout && !hasCutoutCull) {
                     return;
                 }
 
@@ -136,7 +138,7 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                     return;
                 }
 
-                camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+                ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
                 long depthHandle = (rt.getDepthTexture() instanceof Dx12GpuTexture depthTex)
                         ? depthTex.handle()
                         : 0L;
@@ -162,6 +164,11 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                         if (hasCutout) {
                             mgr.renderCapturedPass(
                                     cmdCtx, GpuEntityManager.PASS_CUTOUT,
+                                    lightmapHandle, hasDepth, flipY, rt.width, rt.height);
+                        }
+                        if (hasCutoutCull) {
+                            mgr.renderCapturedPass(
+                                    cmdCtx, GpuEntityManager.PASS_CUTOUT_CULL,
                                     lightmapHandle, hasDepth, flipY, rt.width, rt.height);
                         }
                     } catch (Throwable t) {
@@ -225,7 +232,7 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                     return;
                 }
 
-                camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+                ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
                 long depthHandle = (rt.getDepthTexture() instanceof Dx12GpuTexture depthTex)
                         ? depthTex.handle()
                         : 0L;

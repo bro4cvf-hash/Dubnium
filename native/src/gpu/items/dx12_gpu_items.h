@@ -19,6 +19,7 @@
 #endif
 
 #include <d3d12.h>
+#include <cstddef>
 #include <cstdint>
 
 namespace dx12mc {
@@ -76,9 +77,13 @@ struct GpuItemFrameUniforms {
     float alphaCutoff;         // 4B  @112
     uint32_t flags;            // 4B  @116 - bit0=FlipY, bit1=ReverseZ
     uint32_t _pad[2];          // 8B  @120
-    uint32_t _reserved[32];    // 128B @128
+    float glintRow0[4];        // 16B @128 - (m00, m01, tx, glintStrength); all-0 -> fallback
+    float glintRow1[4];        // 16B @144 - (m10, m11, ty, 0)
+    uint32_t _reserved[24];    // 96B @160
 };
 static_assert(sizeof(GpuItemFrameUniforms) == 256, "GpuItemFrameUniforms must be 256 bytes");
+static_assert(offsetof(GpuItemFrameUniforms, glintRow0) == 128, "glintRow0 offset mismatch");
+static_assert(offsetof(GpuItemFrameUniforms, glintRow1) == 144, "glintRow1 offset mismatch");
 
 // Render passes
 static constexpr int kPassOpaque      = 0;

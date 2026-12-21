@@ -1,5 +1,6 @@
 package com.xgdt.dx12.entity;
 
+import com.xgdt.dx12.dx12.RenderThreadFast;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
@@ -23,6 +24,7 @@ public final class CubeModel {
     private final int[] polyOffsets;
     private final int[] polyCornerIndices;
 
+    private static final Scratch RENDER_SCRATCH = new Scratch();
     private static final ThreadLocal<Scratch> SCRATCH = ThreadLocal.withInitial(Scratch::new);
 
     private CubeModel(float[] cornerPos, int cornerCount, int[] polyOffsets, int[] polyCornerIndices) {
@@ -108,7 +110,7 @@ public final class CubeModel {
     }
 
     public Scratch acquireScratch() {
-        Scratch s = SCRATCH.get();
+        Scratch s = RenderThreadFast.isRenderThread() ? RENDER_SCRATCH : SCRATCH.get();
         s.ensureCapacity(this.cornerCount);
         return s;
     }

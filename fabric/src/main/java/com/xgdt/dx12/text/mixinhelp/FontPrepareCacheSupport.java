@@ -1,6 +1,7 @@
 package com.xgdt.dx12.text.mixinhelp;
 
 import com.xgdt.dx12.dx12.PerfClock;
+import com.xgdt.dx12.dx12.RenderThreadFast;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.client.gui.Font;
 import net.minecraft.util.FormattedCharSequence;
@@ -20,6 +21,7 @@ public final class FontPrepareCacheSupport {
 
     private static final AtomicInteger NEXT_FONT_ID = new AtomicInteger(1);
 
+    private static final CacheSlot RENDER_CACHE_SLOT = new CacheSlot();
     private static final ThreadLocal<CacheSlot> THREAD_CACHE =
             ThreadLocal.withInitial(CacheSlot::new);
 
@@ -29,8 +31,12 @@ public final class FontPrepareCacheSupport {
         return NEXT_FONT_ID.getAndIncrement();
     }
 
+    private static CacheSlot currentCacheSlot() {
+        return RenderThreadFast.isRenderThread() ? RENDER_CACHE_SLOT : THREAD_CACHE.get();
+    }
+
     private static CacheSlot slotForCurrentFont(int fontId) {
-        CacheSlot slot = THREAD_CACHE.get();
+        CacheSlot slot = currentCacheSlot();
         int gen = PerfClock.fontGeneration;
         if (slot.fontGen != gen || slot.fontId != fontId) {
             slot.clearAll();
@@ -80,7 +86,7 @@ public final class FontPrepareCacheSupport {
             boolean dropShadow,
             int backgroundColor,
             Font.PreparedText result) {
-        CacheSlot slot = THREAD_CACHE.get();
+        CacheSlot slot = currentCacheSlot();
         if (!slot.strStoreOnReturn) {
             return;
         }
@@ -152,7 +158,7 @@ public final class FontPrepareCacheSupport {
             int color,
             int backgroundColor,
             Font.PreparedText result) {
-        CacheSlot slot = THREAD_CACHE.get();
+        CacheSlot slot = currentCacheSlot();
         if (!slot.seqStoreOnReturn) {
             return;
         }

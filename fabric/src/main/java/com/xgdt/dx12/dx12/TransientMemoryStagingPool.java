@@ -9,7 +9,7 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
 /**
- * P54: 3-slot UPLOAD staging block pool for {@link Dx12TransientMemory}.
+ * P54：4 路 UPLOAD staging 块池（匹配 {@code kCommandRingSize = 4}）。
  */
 @Environment(EnvType.CLIENT)
 final class TransientMemoryStagingPool {
@@ -31,16 +31,16 @@ final class TransientMemoryStagingPool {
     // 早期实现每帧 rotate() 都把 stagingBlock 置空 → 下一帧首次上传必然
     // new Dx12GpuBuffer → 每帧至少一次 CreateCommittedResource（P53 采样中
     // dx12CreateBuffer 仍占 ~9%）。改为 3 路块池轮转：帧 N 用完的块归还到 P[N%3]，
-    // 该池最早在帧 N+3 才再次被取用，天然保证「块被复用时 GPU 早已执行完帧 N 的
-    // 拷贝」（3 > FRAMES_IN_FLIGHT=2，与既有 frames 队列的退役语义一致）。
-    private static final int STAGING_POOL_COUNT = 3;
+    // 该池最早在帧 N+4 才再次被取用，天然保证「块被复用时 GPU 早已执行完帧 N 的
+    // 拷贝」（4 == kCommandRingSize，> FRAMES_IN_FLIGHT=2，与 native 4 槽命令环一致）。
+    private static final int STAGING_POOL_COUNT = 4;
     /** 单路池常驻字节上限：超出者不入池，改走 frame 生命周期延迟释放，防止常驻内存失控。 */
     private static final long MAX_POOL_BYTES_PER_POOL = 12L * 1024L * 1024L;
     /** 超过该大小的单次上传块不入池，避免个别超大上传把常驻内存抬上去。 */
     private static final long MAX_POOLED_BLOCK_SIZE = 8L * 1024L * 1024L;
 
     private final List<ArrayDeque<Dx12GpuBuffer>> stagingPools = List.of(
-        new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>());
+        new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>(), new ArrayDeque<>());
     /** 各池当前常驻字节数（与 {@link #stagingPools} 一一对应，用于容量控制）。 */
     private final long[] stagingPoolBytes = new long[STAGING_POOL_COUNT];
     private int stagingPoolIdx = 0;
@@ -128,7 +128,7 @@ final class TransientMemoryStagingPool {
 
     /**
      * P54：把本帧用过的入池 staging 块归还到本路池，并轮转 {@link #stagingPoolIdx}。
-     * 本路下一次被取用是在 {@link #STAGING_POOL_COUNT}（=3）帧之后，晚于
+     * 本路下一次被取用是在 {@link #STAGING_POOL_COUNT}（=4）帧之后，晚于
      * {@link Dx12TransientMemory#FRAMES_IN_FLIGHT}（=2），因此块被复用时 GPU 早已执行完引用它的拷贝命令。
      * 超出 {@link #MAX_POOL_BYTES_PER_POOL} 的块不入池，改登记进本帧延迟释放，避免常驻内存失控。
      */

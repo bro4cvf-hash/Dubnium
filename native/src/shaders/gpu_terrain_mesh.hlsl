@@ -75,7 +75,7 @@ void ASMain(uint tid : SV_GroupThreadID, uint3 groupId : SV_GroupID) {
                 survivingMask |= (1u << b);
                 totalQuads += qCount;
             }
-            numMeshlets = (totalQuads + (MAX_QUADS_PER_MESHLET - 1u)) >> 6u;
+            numMeshlets = (totalQuads + (MAX_QUADS_PER_MESHLET - 1u)) >> 5u;
         }
     }
 
@@ -108,13 +108,13 @@ void ASMain(uint tid : SV_GroupThreadID, uint3 groupId : SV_GroupID) {
     }
     GroupMemoryBarrierWithGroupSync();
 
-    // Clamp to D3D12 DispatchMesh X-dimension limit (65,535 * 64 = 4.19M quads per 32 sections).
+    // Clamp to D3D12 DispatchMesh X-dimension limit (65,535 * 32 = 2.09M quads per 32 sections).
     uint dispatchCount = min(totalMeshlets, 65535u);
     DispatchMesh(dispatchCount, 1u, 1u, sPayload);
 }
 
 // ---------------------------------------------------------------------------
-// Mesh Shader (up to 64 quads = 256 verts, 128 tris per threadgroup)
+// Mesh Shader (up to 32 quads = 128 verts, 64 tris per threadgroup)
 // ---------------------------------------------------------------------------
 float4 unpackColor(uint c) {
     return float4(
@@ -129,29 +129,26 @@ struct PrimAttr {
     bool cull : SV_CullPrimitive;
 };
 
-bool isBackfacingOrDegenerate(float4 c0, float4 c1, float4 c2) {
+bool isBackfacingOrDegenerate(float2 p0, float2 p1, float2 p2, bool anyBehind) {
     // Guard against vertices on or behind the near plane (w <= 0).
-    if (c0.w <= 0.0 || c1.w <= 0.0 || c2.w <= 0.0) {
+    if (anyBehind) {
         return false;
     }
-    float2 p0 = c0.xy / c0.w;
-    float2 p1 = c1.xy / c1.w;
-    float2 p2 = c2.xy / c2.w;
     // Signed area in pre-flipY Y-up NDC: FrontCounterClockwise=TRUE (or FALSE after flipY)
     // means front-facing iff signed area > 0 in both modes.
     float area = (p1.x - p0.x) * (p2.y - p0.y) - (p1.y - p0.y) * (p2.x - p0.x);
     return area <= 0.0;
 }
 
-[numthreads(64, 1, 1)]
+[numthreads(32, 1, 1)]
 [outputtopology("triangle")]
 void MSMain(
     uint tid : SV_GroupThreadID,
     uint gid : SV_GroupID,
     in payload MeshPayload pl,
-    out vertices MSOut verts[256],
-    out indices uint3 tris[128],
-    out primitives PrimAttr prims[128])
+    out vertices MSOut verts[128],
+    out indices uint3 tris[64],
+    out primitives PrimAttr prims[64])
 {
     uint survivingCount = pl.survivingCount;
     // 5-step branchless binary search over pl.meshletEnd[0..survivingCount-1]
@@ -217,7 +214,8 @@ void MSMain(
     float fadeFactor = ((flags & kFlagChunkFadeIn) != 0u) ? saturate(asfloat(sec._tPad0)) : 1.0;
 
     uint vDst = tid * 4u;
-    float4 preClip[4];
+    float2 ndc[4];
+    uint behindMask = 0u;
 
     [unroll]
     for (uint i = 0u; i < 4u; ++i) {
@@ -231,7 +229,12 @@ void MSMain(
         float3 relPos = secOrigin + localPos;
 
         float4 clipPos = mul(float4(relPos, 1.0), viewProj);
-        preClip[i] = clipPos;
+        if (clipPos.w <= 0.0) {
+            behindMask |= (1u << i);
+            ndc[i] = float2(0.0, 0.0);
+        } else {
+            ndc[i] = clipPos.xy * (1.0 / clipPos.w);
+        }
         if (flipY) {
             clipPos.y = -clipPos.y;
         }
@@ -252,11 +255,11 @@ void MSMain(
     tris[tDst + 1u] = uint3(vDst + 2u, vDst + 3u, vDst + 0u);
 
     PrimAttr pa0;
-    pa0.cull = isBackfacingOrDegenerate(preClip[0], preClip[1], preClip[2]);
+    pa0.cull = isBackfacingOrDegenerate(ndc[0], ndc[1], ndc[2], (behindMask & 0x7u) != 0u);
     prims[tDst + 0u] = pa0;
 
     PrimAttr pa1;
-    pa1.cull = isBackfacingOrDegenerate(preClip[2], preClip[3], preClip[0]);
+    pa1.cull = isBackfacingOrDegenerate(ndc[2], ndc[3], ndc[0], (behindMask & 0xDu) != 0u);
     prims[tDst + 1u] = pa1;
 }
 

@@ -143,6 +143,25 @@ bool ensureDevice(std::string& errorOut) {
             dbgLog("device: DXR tier %d reported but ID3D12Device5 unavailable",
                 gCtx.raytracingTier);
         }
+        // Probe Enhanced Barriers (Options12) & Work Graphs (Options21) — log only.
+        int enhancedBarriers = -1;
+        int workGraphsTier = -1;
+#if defined(__ID3D12GraphicsCommandList7_INTERFACE_DEFINED__)
+        D3D12_FEATURE_DATA_D3D12_OPTIONS12 opts12{};
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS12,
+                &opts12, sizeof(opts12)))) {
+            enhancedBarriers = opts12.EnhancedBarriersSupported ? 1 : 0;
+        }
+#endif
+#if defined(__ID3D12Device14_INTERFACE_DEFINED__)
+        D3D12_FEATURE_DATA_D3D12_OPTIONS21 opts21{};
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS21,
+                &opts21, sizeof(opts21)))) {
+            workGraphsTier = (int)opts21.WorkGraphsTier;
+        }
+#endif
+        dbgLog("device: enhancedBarriers=%d workGraphsTier=%d",
+            enhancedBarriers, workGraphsTier);
     }
     // 存储与 device 绑定的 DXGI adapter，查询专用显存、ResourceBindingTier 与 UMA 状态。
     {

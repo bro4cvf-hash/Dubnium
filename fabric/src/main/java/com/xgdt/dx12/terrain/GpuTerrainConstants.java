@@ -45,13 +45,17 @@ final class GpuTerrainConstants {
     static final int MAX_POOLED_OPS = 256;
     static final int MAX_POOLED_REMOVE_OPS = 512;
     static final int MAX_POOLED_SECTION_ENTRIES = 2048;
-    static final int MAX_PRIORITY_SCAN = 512;
-    static final int MAX_UPLOADS_PER_FRAME = Math.max(1, getIntProp("dx12.gpuTerrainMaxUploadsPerFrame", 32));
+    static final int MAX_PRIORITY_SCAN = Math.max(1, getIntProp("dx12.gpuTerrainMaxPriorityScan", 128));
+    static final int MAX_UPLOADS_PER_FRAME = Math.max(1, getIntProp("dx12.gpuTerrainMaxUploadsPerFrame", 16));
+    static final int MAX_UPLOAD_BYTES_PER_FRAME = Math.max(
+            65536, getIntProp("dx12.gpuTerrainMaxUploadBytesPerFrame", 4 * 1024 * 1024));
     static final long MAX_UPLOAD_BUDGET_NS = Math.max(
             100_000L, (long) (getDoubleProp("dx12.gpuTerrainUploadBudgetMs", 1.5) * 1_000_000.0));
     static final double TARGET_FPS = getDoubleProp("dx12.gpuTerrainTargetFps", GpuTerrainEmaBudget.DEFAULT_TARGET_FPS);
     static final boolean ADAPTIVE_UPLOAD_BUDGET = getBooleanProp("dx12.adaptiveUploadBudget", true);
     static final boolean SCENE_TERRAIN_UPLOAD = getBooleanProp("dx12.sceneTerrainUpload", true);
+    static final boolean TWO_PHASE_HIZ_ENABLED = getBooleanProp("dx12.gpuTerrainTwoPhaseHiZ", true);
+    static final int TWO_PHASE_HIZ_MIN_SECTIONS = Math.max(0, getIntProp("dx12.gpuTerrainTwoPhaseMinSections", 0));
     static final int MIN_POOLED_PAYLOAD_BYTES = 16 * 1024;
     static final int MAX_POOLED_PAYLOAD_BYTES = 2 * 1024 * 1024;
 

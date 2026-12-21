@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
@@ -135,7 +136,7 @@ public class QuadParticleRenderStateGpuMixin {
                     return;
                 }
 
-                camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+                ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
                 long depthHandle = (rt.getDepthTexture() instanceof Dx12GpuTexture depthTex)
                     ? depthTex.handle()
                     : 0L;

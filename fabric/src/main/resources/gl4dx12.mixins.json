@@ -178,6 +178,7 @@
         "CameraFrustumReuseMixin",
         "CameraFluidFastMixin",
         "RenderRegionCacheAccessor",
+        "RotatingSectionStorageFastMixin",
         "ModelViewCopyReuseMixin$QuadParticleMvMixin",
         "ModelViewCopyReuseMixin$SkyDiscMvMixin",
         "GuiRenderStateNodePresizeMixin",
@@ -188,7 +189,8 @@
         "PalettedStorageAccessors$BiMapAccessor",
         "PalettedStorageAccessors$SingleValuePaletteAccessor",
         "PalettedContainerFastMixin",
-        "EntityShouldRenderFastMixin"
+        "EntityShouldRenderFastMixin",
+        "ClientLevelEntityTickProfMixin"
     ],
     "injectors": {
         "defaultRequire": 1

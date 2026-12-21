@@ -11,15 +11,16 @@ static void dumpCopyB2TTrace(const CommandContext* ctx) {
     if (count == 0) return;
     const UINT start = total - count;
     std::string out;
-    char buf[160];
+    char buf[240];
     UINT shown = 0;
     for (UINT i = 0; i < count; ++i) {
         const auto& r = ctx->copyB2TTrace[(start + i) & (CommandContext::kCopyB2TTraceSize - 1u)];
         snprintf(buf, sizeof(buf),
-            " [%c heap=%d off=%lld srb=%u fmt=%u dst=%llux%u mip=%d lyr=%d sz=%dx%d]",
-            r.mode ? r.mode : '?', r.heapType, r.srcOffset, r.srcRowBytes,
-            r.dxgiFormat, (unsigned long long)r.dstWidth, r.dstHeight,
-            r.mip, r.layer, r.copyW, r.copyH);
+            " [%c heap=%d src=%p(%llu) off=%lld srb=%u fmt=%u dstRes=%p dst=%llux%u u=0x%x mip=%d lyr=%d at=(%d,%d,%d) sz=%dx%d]",
+            r.mode ? r.mode : '?', r.heapType, r.srcRes, (unsigned long long)r.srcResWidth,
+            r.srcOffset, r.srcRowBytes, r.dxgiFormat, r.dstRes,
+            (unsigned long long)r.dstWidth, r.dstHeight, (unsigned)r.dstUsage,
+            r.mip, r.layer, r.dstX, r.dstY, r.dstZ, r.copyW, r.copyH);
         out += buf;
         ++shown;
     }
@@ -37,6 +38,7 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
         ID3D12Resource* res;
         D3D12_RESOURCE_STATES before;
         D3D12_RESOURCE_STATES after;
+        bool isBuffer;
     };
     static constexpr UINT kEndBarrierLogCap = 64;
     EndBarrierLog endBarrierLog[kEndBarrierLogCap];
@@ -77,7 +79,7 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
             b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             b.Transition.StateBefore = cur;
             b.Transition.StateAfter = target;
-            endBarrierLog[endBarrierTotal & (kEndBarrierLogCap - 1u)] = { res, cur, target };
+            endBarrierLog[endBarrierTotal & (kEndBarrierLogCap - 1u)] = { res, cur, target, entry.isBuffer };
             ++endBarrierTotal;
         }
         if (barrierCount > 0) {
@@ -108,11 +110,19 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
             const UINT bCount = endBarrierTotal < kEndBarrierLogCap ? endBarrierTotal : kEndBarrierLogCap;
             const UINT bStart = endBarrierTotal - bCount;
             std::string bStr;
-            char bbuf[80];
+            char bbuf[160];
             for (UINT i = 0; i < bCount; ++i) {
                 const auto& eb = endBarrierLog[(bStart + i) & (kEndBarrierLogCap - 1u)];
-                snprintf(bbuf, sizeof(bbuf), " (%p:0x%x->0x%x)",
-                    (void*)eb.res, (unsigned)eb.before, (unsigned)eb.after);
+                D3D12_RESOURCE_DESC d{};
+                D3D12_HEAP_PROPERTIES hp{};
+                if (eb.res) {
+                    d = eb.res->GetDesc();
+                    eb.res->GetHeapProperties(&hp, nullptr);
+                }
+                snprintf(bbuf, sizeof(bbuf), " (%p:0x%x->0x%x buf=%d dim=%d %llux%u f=%u h=%d fl=0x%x)",
+                    (void*)eb.res, (unsigned)eb.before, (unsigned)eb.after, (int)eb.isBuffer,
+                    (int)d.Dimension, (unsigned long long)d.Width, (UINT)d.Height,
+                    (UINT)d.Format, (int)hp.Type, (UINT)d.Flags);
                 bStr += bbuf;
             }
             dbgLog("endCommandList: flushedEndBarriers=%u (shown=%u):%s",
