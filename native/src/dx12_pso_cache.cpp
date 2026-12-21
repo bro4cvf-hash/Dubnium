@@ -651,6 +651,23 @@ bool shouldFlushNow(const std::atomic<bool>& dirty,
     return last == 0 || (nowTickMs - last) >= minIntervalMs;
 }
 
+// D3D12Core.dll can throw 0xC0000005 inside ID3D12PipelineLibrary::Serialize() when
+// serializing a loaded library that grew via StorePipeline (observed with stale/large
+// pso_library.bin on RTX 5060). Keep this C-POD helper free of C++ unwindables for /EHsc.
+HRESULT safeSerializePipelineLibrary(ID3D12PipelineLibrary1* lib,
+                                     void* dst,
+                                     SIZE_T size,
+                                     DWORD* outExceptionCode) {
+    if (outExceptionCode) *outExceptionCode = 0;
+    if (!lib || !dst || size == 0) return E_INVALIDARG;
+    __try {
+        return lib->Serialize(dst, size);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        if (outExceptionCode) *outExceptionCode = GetExceptionCode();
+        return E_FAIL;
+    }
+}
+
 bool serializePipelineLibrarySnapshot(CacheState& st,
                                       std::vector<uint8_t>& outBuf,
                                       CacheHeader& outIdentity,
@@ -673,7 +690,19 @@ bool serializePipelineLibrarySnapshot(CacheState& st,
     }
 
     outBuf.resize(serializedSize);
-    const HRESULT hr = st.pipelineLib->Serialize(outBuf.data(), serializedSize);
+    DWORD sehCode = 0;
+    const HRESULT hr = safeSerializePipelineLibrary(st.pipelineLib.Get(), outBuf.data(), serializedSize, &sehCode);
+    if (sehCode != 0) {
+        dbgLog("[PSOCache] PipelineLibrary::Serialize crashed (SEH 0x%08lX); removing stale pso_library.bin",
+               static_cast<unsigned long>(sehCode));
+        outBuf.clear();
+        if (st.diskEnabled && !st.psoLibPath.empty()) {
+            DeleteFileW(st.psoLibPath.c_str());
+        }
+        st.pipelineLibAvailable = false;
+        st.dirty.store(false, std::memory_order_release);
+        return false;
+    }
     if (FAILED(hr)) {
         dbgLog("[PSOCache] PipelineLibrary::Serialize failed hr=0x%08X", static_cast<unsigned>(hr));
         outBuf.clear();
@@ -773,7 +802,18 @@ bool flushLocked(CacheState& st) {
     }
 
     std::vector<uint8_t> buf(serializedSize);
-    const HRESULT hr = st.pipelineLib->Serialize(buf.data(), serializedSize);
+    DWORD sehCode = 0;
+    const HRESULT hr = safeSerializePipelineLibrary(st.pipelineLib.Get(), buf.data(), serializedSize, &sehCode);
+    if (sehCode != 0) {
+        dbgLog("[PSOCache] PipelineLibrary::Serialize crashed (SEH 0x%08lX); removing stale pso_library.bin",
+               static_cast<unsigned long>(sehCode));
+        if (st.diskEnabled && !st.psoLibPath.empty()) {
+            DeleteFileW(st.psoLibPath.c_str());
+        }
+        st.pipelineLibAvailable = false;
+        st.dirty.store(false, std::memory_order_release);
+        return false;
+    }
     if (FAILED(hr)) {
         dbgLog("[PSOCache] PipelineLibrary::Serialize failed hr=0x%08X", static_cast<unsigned>(hr));
         return false;

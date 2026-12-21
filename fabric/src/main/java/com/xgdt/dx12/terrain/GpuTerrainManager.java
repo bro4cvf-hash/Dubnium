@@ -5,6 +5,8 @@ import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTerrainNative;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
+import com.xgdt.dx12.dx12.Dx12Scene;
+import com.xgdt.dx12.dx12.Dx12SceneNative;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
@@ -73,6 +75,7 @@ public final class GpuTerrainManager {
     private static final long MAX_UPLOAD_BUDGET_NS = Math.max(100_000L, (long) (getDoubleProp("dx12.gpuTerrainUploadBudgetMs", 0.65) * 1_000_000.0));
     private static final double TARGET_FPS = getDoubleProp("dx12.gpuTerrainTargetFps", EmaUploadBudget.DEFAULT_TARGET_FPS);
     private static final boolean ADAPTIVE_UPLOAD_BUDGET = getBooleanProp("dx12.adaptiveUploadBudget", true);
+    private static final boolean SCENE_TERRAIN_UPLOAD = getBooleanProp("dx12.sceneTerrainUpload", true);
     private static final int MIN_POOLED_PAYLOAD_BYTES = 16 * 1024;
     private static final int MAX_POOLED_PAYLOAD_BYTES = 2 * 1024 * 1024;
     private static final GpuTerrainManager INSTANCE = new GpuTerrainManager();
@@ -121,9 +124,23 @@ public final class GpuTerrainManager {
     private String lastInitError = "";
 
     private final ByteBuffer descStaging = ByteBuffer.allocateDirect(DESC_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    private final MemorySegment descStagingSeg = MemorySegment.ofBuffer(descStaging);
     private final ByteBuffer frameUniformsStaging = ByteBuffer.allocateDirect(FRAME_UNIFORMS_BYTES).order(ByteOrder.LITTLE_ENDIAN);
     private final EmaUploadBudget uploadBudget = new EmaUploadBudget(
             MAX_UPLOAD_BUDGET_NS, MAX_UPLOADS_PER_FRAME, TARGET_FPS, ADAPTIVE_UPLOAD_BUDGET);
+
+    // dx12_scene batched terrain upload state (render-thread owned; rollback via -Ddx12.sceneTerrainUpload=false)
+    private Dx12Scene scene;
+    private boolean sceneUploadDisabled = false;
+    private ByteBuffer sceneSectionOpsBuf;
+    private MemorySegment sceneSectionOpsSeg;
+    private ByteBuffer sceneCopyOpsBuf;
+    private MemorySegment sceneCopyOpsSeg;
+    private final byte[] sceneZeroDesc = new byte[Dx12Scene.SECTION_DESC_BYTES];
+    private int sceneSlabSlot = 0;
+    private int sceneSlabCursor = 0;
+    private boolean sceneSlabAdvancedThisFrame = false;
+    private final ArrayList<PendingAsyncSection> pendingAsyncSections = new ArrayList<>();
 
     private GpuTerrainManager() {}
 
@@ -159,22 +176,38 @@ public final class GpuTerrainManager {
         int cfgArenaVerts = GpuTerrainConfig.getArenaVertexCapacity();
         boolean cfgUse20B = GpuTerrainConfig.use20ByteVerts();
 
+        // Initialize dx12_scene FIRST so dx12_gpu_terrain::init() immediately aliases
+        // its DEFAULT VRAM vertexArena & sectionBuffer (zero duplicate 128-160MB allocation).
+        initSceneBatchUploader(cfgArenaVerts, cfgMaxSections, cfgUse20B);
+
         boolean ok;
         try {
             ok = Dx12GpuTerrainNative.init(cfgArenaVerts, cfgMaxSections, cfgUse20B);
         } catch (UnsatisfiedLinkError e) {
             lastInitError = "Missing JNI symbol: " + e.getMessage();
             System.err.println("[dx12-terrain] " + lastInitError);
+            if (this.scene != null) {
+                try { this.scene.shutdown(); } catch (Throwable ignored) {}
+                this.scene = null;
+            }
             return false;
         } catch (Throwable t) {
             lastInitError = t.getClass().getSimpleName() + ": " + t.getMessage();
             System.err.println("[dx12-terrain] init exception: " + lastInitError);
+            if (this.scene != null) {
+                try { this.scene.shutdown(); } catch (Throwable ignored) {}
+                this.scene = null;
+            }
             return false;
         }
 
         if (!ok) {
             lastInitError = safeLastError();
             System.err.println("[dx12-terrain] init failed: " + lastInitError);
+            if (this.scene != null) {
+                try { this.scene.shutdown(); } catch (Throwable ignored) {}
+                this.scene = null;
+            }
             return false;
         }
 
@@ -200,9 +233,62 @@ public final class GpuTerrainManager {
         System.out.println("[dx12-terrain] Initialized (maxSections=" + cfgMaxSections
                 + ", arenaVerts=" + cfgArenaVerts
                 + ", vertexBytes=" + (cfgUse20B ? 20 : 16)
+                + ", sceneBatch=" + (this.scene != null && this.scene.isReady())
                 + ", meshTier=" + Dx12GpuTerrainNative.getMeshShaderTier()
                 + ", rtTier=" + Dx12GpuTerrainNative.getRaytracingTier() + ")");
         return true;
+    }
+
+    private void initSceneBatchUploader(int arenaVerts, int cfgMaxSections, boolean cfgUse20B) {
+        if (!SCENE_TERRAIN_UPLOAD || sceneUploadDisabled) {
+            return;
+        }
+        try {
+            if (!Dx12SceneNative.isLoaded()) {
+                return;
+            }
+            Dx12Scene s = new Dx12Scene();
+            if (!s.initNative(arenaVerts, cfgMaxSections, 65536, cfgUse20B)) {
+                sceneUploadDisabled = true;
+                return;
+            }
+            int expectedStride = cfgUse20B ? 20 : 16;
+            if (Dx12SceneNative.getVertexStrideBytes() != expectedStride) {
+                s.shutdown();
+                sceneUploadDisabled = true;
+                return;
+            }
+            this.scene = s;
+            ensureSceneOpCapacity(64, 128);
+            this.sceneSlabSlot = 0;
+            this.sceneSlabCursor = 0;
+            this.sceneSlabAdvancedThisFrame = false;
+        } catch (UnsatisfiedLinkError e) {
+            sceneUploadDisabled = true;
+            this.scene = null;
+        } catch (Throwable t) {
+            sceneUploadDisabled = true;
+            this.scene = null;
+        }
+    }
+
+    private void ensureSceneOpCapacity(int minSectionOps, int minCopyOps) {
+        int secNeedBytes = minSectionOps * Dx12Scene.SECTION_OP_BYTES;
+        if (sceneSectionOpsBuf == null || sceneSectionOpsBuf.capacity() < secNeedBytes) {
+            int newCap = Math.max(secNeedBytes, sceneSectionOpsBuf != null ? sceneSectionOpsBuf.capacity() * 2 : 64 * Dx12Scene.SECTION_OP_BYTES);
+            sceneSectionOpsBuf = ByteBuffer.allocateDirect(newCap).order(ByteOrder.LITTLE_ENDIAN);
+            sceneSectionOpsSeg = MemorySegment.ofBuffer(sceneSectionOpsBuf);
+        }
+        int copyNeedBytes = minCopyOps * Dx12Scene.COPY_OP_BYTES;
+        if (sceneCopyOpsBuf == null || sceneCopyOpsBuf.capacity() < copyNeedBytes) {
+            int newCap = Math.max(copyNeedBytes, sceneCopyOpsBuf != null ? sceneCopyOpsBuf.capacity() * 2 : 128 * Dx12Scene.COPY_OP_BYTES);
+            sceneCopyOpsBuf = ByteBuffer.allocateDirect(newCap).order(ByteOrder.LITTLE_ENDIAN);
+            sceneCopyOpsSeg = MemorySegment.ofBuffer(sceneCopyOpsBuf);
+        }
+    }
+
+    private boolean canUseSceneBatch() {
+        return SCENE_TERRAIN_UPLOAD && !sceneUploadDisabled && scene != null && scene.isReady();
     }
 
     /** Returns {@code true} iff GPU-driven terrain is initialized, native-ready, and enabled (cached volatile read, zero JNI). */
@@ -535,11 +621,23 @@ public final class GpuTerrainManager {
      */
     public boolean beginPrepareFrame() {
         uploadBudget.onFrameStart(System.nanoTime());
+        sceneSlabAdvancedThisFrame = false;
         if (!refreshActive()) {
             return false;
         }
         if (clearRequested.getAndSet(false)) {
             clearAllOnRenderThread();
+        }
+        if (!pendingAsyncSections.isEmpty() && canUseSceneBatch()) {
+            Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
+            if (encoder != null && !encoder.dx12HasActiveRenderPass()) {
+                long cmdCtx = encoder.dx12NativeHandle();
+                if (cmdCtx != 0L) {
+                    Dx12StickyPass.flushIfOpen(encoder);
+                    encoder.dx12EnsureListOpen();
+                    pollAndPromoteAsyncSections(cmdCtx);
+                }
+            }
         }
 
         PendingOp op;
@@ -824,12 +922,22 @@ public final class GpuTerrainManager {
         lastHizHeight = 0;
         lastHizDepthHandle = 0L;
         prevCamX = Double.NaN;
+        pendingAsyncSections.clear();
+        sceneSlabCursor = 0;
+        sceneSlabAdvancedThisFrame = false;
         if (initialized) {
             initialized = false;
             try {
                 Dx12GpuTerrainNative.shutdown();
             } catch (Throwable ignored) {}
         }
+        if (this.scene != null) {
+            try {
+                this.scene.shutdown();
+            } catch (Throwable ignored) {}
+            this.scene = null;
+        }
+        sceneUploadDisabled = false;
         initAttempted = false;
     }
 
@@ -858,6 +966,9 @@ public final class GpuTerrainManager {
         lastHizHeight = 0;
         lastHizDepthHandle = 0L;
         prevCamX = Double.NaN;
+        pendingAsyncSections.clear();
+        sceneSlabCursor = 0;
+        sceneSlabAdvancedThisFrame = false;
         freeTop = maxSections;
         for (int i = 0; i < maxSections; i++) {
             freeSlots[i] = maxSections - 1 - i;
@@ -865,6 +976,468 @@ public final class GpuTerrainManager {
     }
 
     private void drainStagedUploads(long cmdCtx) {
+        if (canUseSceneBatch()) {
+            drainStagedUploadsBatched(cmdCtx);
+            return;
+        }
+        drainStagedUploadsLegacy(cmdCtx);
+    }
+
+    private void drainStagedUploadsBatched(long cmdCtx) {
+        final boolean asyncCopyQueue = Dx12SceneNative.isAsyncCopyQueueActive();
+        final int expectedStride = use20ByteVerts ? 20 : 16;
+        final int slabSlotBytes = scene.getStaticSlabSlotBytes();
+        if (!sceneSlabAdvancedThisFrame) {
+            sceneSlabSlot = (sceneSlabSlot + 1) & (Dx12Scene.FRAME_SLOTS - 1);
+            sceneSlabCursor = 0;
+            sceneSlabAdvancedThisFrame = true;
+        }
+        final long slabBase = scene.getStaticSlabSlotBase(sceneSlabSlot);
+        final MemorySegment slabSeg = scene.getStaticSlab();
+
+        int secOpCount = 0;
+        int copyOpCount = 0;
+        int asyncStartIdx = pendingAsyncSections.size();
+        boolean anyDirty = false;
+        boolean needLegacyFlush = false;
+
+        if (!deferredRemoveNodes.isEmpty()) {
+            ensureSceneOpCapacity(secOpCount + deferredRemoveNodes.size(), copyOpCount);
+            for (int i = 0; i < deferredRemoveNodes.size(); i++) {
+                long node = deferredRemoveNodes.getLong(i);
+                residentFlagsByNode.remove(node);
+                SectionEntry removed = sections.remove(node);
+                if (removed != null) {
+                    int slot = removed.slot;
+                    freeEntryNoNativeRemove(removed);
+                    Dx12Scene.writeSectionOp(sceneSectionOpsSeg, secOpCount++, slot, 0, 0, sceneZeroDesc);
+                    residencyEpoch++;
+                    anyDirty = true;
+                }
+            }
+            deferredRemoveNodes.clear();
+        }
+
+        boolean coldRamp = (highWaterSlot == 0 || !hizBuiltOnce);
+        long startNs = System.nanoTime();
+        long baseBudgetNs = uploadBudget.getBudgetNs();
+        int baseMaxUploads = uploadBudget.getMaxUploads();
+        long budgetNs = coldRamp
+                ? Math.min(Math.max(baseBudgetNs * 2L, 1_000_000L), 1_500_000L)
+                : baseBudgetNs;
+        int maxUploads = coldRamp
+                ? Math.min(Math.max(baseMaxUploads * 2, 8), 16)
+                : baseMaxUploads;
+        int uploaded = 0;
+
+        boolean prioritize = Double.isFinite(prevCamX)
+                && Double.isFinite(prevCamY)
+                && Double.isFinite(prevCamZ)
+                && stagedCount > maxUploads;
+        int priorityIdx = 0;
+        int priorityCount = 0;
+        if (prioritize) {
+            int camSecX = (int) Math.floor(prevCamX / 16.0);
+            int camSecY = (int) Math.floor(prevCamY / 16.0);
+            int camSecZ = (int) Math.floor(prevCamZ / 16.0);
+            priorityCount = buildPriorityWindow(camSecX, camSecY, camSecZ, maxUploads);
+        }
+
+        try {
+            while (stagedCount > 0) {
+                PendingOp op;
+                if (priorityIdx < priorityCount) {
+                    op = priorityWindowOps[priorityIdx];
+                    priorityWindowOps[priorityIdx] = null;
+                    priorityIdx++;
+                    unlinkStaged(op);
+                } else {
+                    op = pollStagedHead();
+                }
+                if (op == null) {
+                    break;
+                }
+                if (stagedByNode.get(op.sectionNode) == op) {
+                    stagedByNode.remove(op.sectionNode);
+                }
+                try {
+                    int solidBytes = op.solidVertCount * op.stride;
+                    int cutoutBytes = op.cutoutVertCount * op.stride;
+                    int transBytes = op.translucentVertCount * op.stride;
+                    int alignedSolid = (solidBytes + 15) & ~15;
+                    int alignedCutout = (cutoutBytes + 15) & ~15;
+                    int alignedTrans = (transBytes + 15) & ~15;
+                    int totalAligned = alignedSolid + alignedCutout + alignedTrans;
+                    boolean payloadOk = (totalAligned == 0)
+                            || (op.payload != null && op.payload.capacity() >= solidBytes + cutoutBytes + transBytes);
+                    boolean fitsSlab = op.stride == expectedStride
+                            && payloadOk
+                            && (sceneSlabCursor <= slabSlotBytes - totalAligned);
+
+                    if (!fitsSlab) {
+                        if (applyUpload(op)) {
+                            anyDirty = true;
+                            needLegacyFlush = true;
+                            uploaded++;
+                        }
+                    } else {
+                        ensureSceneOpCapacity(secOpCount + 1, copyOpCount + 3);
+                        BatchedCounts bc = stageUploadBatched(
+                                op, slabSeg, slabBase,
+                                secOpCount, copyOpCount,
+                                solidBytes, cutoutBytes, transBytes,
+                                alignedSolid, alignedCutout, alignedTrans,
+                                asyncCopyQueue);
+                        if (bc != null) {
+                            secOpCount = bc.secOpCount;
+                            copyOpCount = bc.copyOpCount;
+                            anyDirty = true;
+                            uploaded++;
+                        }
+                    }
+                } finally {
+                    recycleOp(op);
+                }
+                if (uploaded >= maxUploads
+                        || (uploaded > 0 && (System.nanoTime() - startNs) >= budgetNs)) {
+                    break;
+                }
+            }
+        } finally {
+            if (priorityWindowSize > 0 && priorityWindowOps != null) {
+                for (int i = priorityIdx; i < priorityWindowSize; i++) {
+                    priorityWindowOps[i] = null;
+                }
+                priorityWindowSize = 0;
+            }
+        }
+
+        if (secOpCount > 0 || copyOpCount > 0) {
+            try {
+                long copyFence = Dx12SceneNative.submitStaticTerrainCopiesToActiveTerrain(
+                        cmdCtx, sceneSlabSlot,
+                        secOpCount, sceneSectionOpsBuf,
+                        copyOpCount, sceneCopyOpsBuf);
+                if (copyFence > 0L && pendingAsyncSections.size() > asyncStartIdx) {
+                    for (int i = asyncStartIdx; i < pendingAsyncSections.size(); i++) {
+                        pendingAsyncSections.get(i).copyFence = copyFence;
+                    }
+                } else if (copyFence == 0L && pendingAsyncSections.size() > asyncStartIdx) {
+                    // Synchronous/immediate promotion fallback (e.g. copy queue returned 0).
+                    for (int i = asyncStartIdx; i < pendingAsyncSections.size(); i++) {
+                        commitPendingAsyncSection(pendingAsyncSections.get(i));
+                    }
+                    pendingAsyncSections.subList(asyncStartIdx, pendingAsyncSections.size()).clear();
+                }
+            } catch (UnsatisfiedLinkError e) {
+                sceneUploadDisabled = true;
+            }
+        }
+        if (needLegacyFlush) {
+            Dx12GpuTerrainNative.flushUploads(cmdCtx);
+        }
+        if (anyDirty) {
+            hizDirty = true;
+            hizValidForPrevDepth = false;
+        }
+    }
+
+    private static final class BatchedCounts {
+        int secOpCount;
+        int copyOpCount;
+    }
+
+    private final BatchedCounts batchedCountsScratch = new BatchedCounts();
+
+    private static final class PendingAsyncSection {
+        long sectionNode;
+        SectionEntry entry;
+        SectionEntry oldEntryToFree;
+        boolean isNew;
+        int prevMask;
+        int translucentVertCount;
+        boolean startFade;
+        long copyFence;
+    }
+
+    private BatchedCounts stageUploadBatched(
+            PendingOp op,
+            MemorySegment slabSeg,
+            long slabBase,
+            int secOpCount,
+            int copyOpCount,
+            int solidBytes,
+            int cutoutBytes,
+            int transBytes,
+            int alignedSolid,
+            int alignedCutout,
+            int alignedTrans,
+            boolean asyncCopyQueue) {
+        SectionEntry existing = sections.get(op.sectionNode);
+        boolean isNew = (existing == null);
+        int prevMask = 0;
+        SectionEntry entry;
+        SectionEntry oldEntryToFree = null;
+
+        if (isNew) {
+            int slot = allocSlot();
+            if (slot < 0) {
+                return null;
+            }
+            entry = acquireSectionEntry(slot);
+        } else if (asyncCopyQueue) {
+            // Keep existing section resident until async COPY queue fence signals (zero holes).
+            prevMask = existing.translucentVertexCount > 0
+                    ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                    : RESIDENT_OPAQUE;
+            entry = acquireSectionEntry(existing.slot);
+            oldEntryToFree = existing;
+        } else {
+            entry = existing;
+            prevMask = entry.translucentVertexCount > 0
+                    ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                    : RESIDENT_OPAQUE;
+            freeArena(entry);
+        }
+
+        int solidStart = -1;
+        if (op.solidVertCount > 0) {
+            solidStart = Dx12GpuTerrainNative.allocVertices(op.solidVertCount);
+            if (solidStart < 0) {
+                if (!isNew && !asyncCopyQueue) {
+                    sections.remove(op.sectionNode);
+                    residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
+                    freeEntry(entry);
+                } else if (isNew) {
+                    freeEntry(entry);
+                } else {
+                    recycleSectionEntry(entry);
+                }
+                return null;
+            }
+        }
+
+        int cutoutStart = -1;
+        if (op.cutoutVertCount > 0) {
+            cutoutStart = Dx12GpuTerrainNative.allocVertices(op.cutoutVertCount);
+            if (cutoutStart < 0) {
+                if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
+                if (!isNew && !asyncCopyQueue) {
+                    sections.remove(op.sectionNode);
+                    residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
+                    freeEntry(entry);
+                } else if (isNew) {
+                    freeEntry(entry);
+                } else {
+                    recycleSectionEntry(entry);
+                }
+                return null;
+            }
+        }
+
+        int translucentStart = -1;
+        if (op.translucentVertCount > 0) {
+            translucentStart = Dx12GpuTerrainNative.allocVertices(op.translucentVertCount);
+            if (translucentStart < 0) {
+                if (cutoutStart >= 0) Dx12GpuTerrainNative.freeVertices(cutoutStart, op.cutoutVertCount);
+                if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
+                if (!isNew && !asyncCopyQueue) {
+                    sections.remove(op.sectionNode);
+                    residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
+                    freeEntry(entry);
+                } else if (isNew) {
+                    freeEntry(entry);
+                } else {
+                    recycleSectionEntry(entry);
+                }
+                return null;
+            }
+        }
+
+        MemorySegment srcSeg = (op.payload != null && (solidBytes + cutoutBytes + transBytes) > 0)
+                ? MemorySegment.ofBuffer(op.payload)
+                : null;
+        if (op.solidVertCount > 0 && srcSeg != null) {
+            long srcSlabOff = sceneSlabCursor;
+            MemorySegment.copy(srcSeg, 0L, slabSeg, slabBase + srcSlabOff, solidBytes);
+            Dx12Scene.writeCopyOp(sceneCopyOpsSeg, copyOpCount++, srcSlabOff, (long) solidStart * op.stride, solidBytes);
+            sceneSlabCursor += alignedSolid;
+        }
+        if (op.cutoutVertCount > 0 && srcSeg != null) {
+            long srcSlabOff = sceneSlabCursor;
+            MemorySegment.copy(srcSeg, solidBytes, slabSeg, slabBase + srcSlabOff, cutoutBytes);
+            Dx12Scene.writeCopyOp(sceneCopyOpsSeg, copyOpCount++, srcSlabOff, (long) cutoutStart * op.stride, cutoutBytes);
+            sceneSlabCursor += alignedCutout;
+        }
+        if (op.translucentVertCount > 0 && srcSeg != null) {
+            long srcSlabOff = sceneSlabCursor;
+            MemorySegment.copy(srcSeg, (long) solidBytes + cutoutBytes, slabSeg, slabBase + srcSlabOff, transBytes);
+            Dx12Scene.writeCopyOp(sceneCopyOpsSeg, copyOpCount++, srcSlabOff, (long) translucentStart * op.stride, transBytes);
+            sceneSlabCursor += alignedTrans;
+        }
+
+        entry.solidVertexStart = solidStart;
+        entry.solidVertexCount = op.solidVertCount;
+        entry.cutoutVertexStart = cutoutStart;
+        entry.cutoutVertexCount = op.cutoutVertCount;
+        entry.translucentVertexStart = translucentStart;
+        entry.translucentVertexCount = op.translucentVertCount;
+
+        int translucentQuadCount = op.translucentVertCount >>> 2;
+        int flags = FLAG_VALID;
+        if (op.solidVertCount > 0) flags |= FLAG_HAS_SOLID;
+        if (op.cutoutVertCount > 0) flags |= FLAG_HAS_CUTOUT;
+        if (op.hasTranslucent || translucentQuadCount > 0) flags |= FLAG_HAS_TRANSLUCENT;
+        if (op.isFullCube) flags |= FLAG_FULL_CUBE;
+
+        descStaging.clear();
+        descStaging.putInt(0, op.secX);
+        descStaging.putInt(4, op.secY);
+        descStaging.putInt(8, op.secZ);
+        descStaging.putInt(12, flags);
+        descStaging.putFloat(16, op.localMinX);
+        descStaging.putFloat(20, op.localMinY);
+        descStaging.putFloat(24, op.localMinZ);
+        descStaging.putInt(28, op.solidBucketMask);
+        descStaging.putFloat(32, op.localMaxX);
+        descStaging.putFloat(36, op.localMaxY);
+        descStaging.putFloat(40, op.localMaxZ);
+        descStaging.putInt(44, op.cutoutBucketMask);
+
+        int sBase = solidStart >= 0 ? solidStart : 0;
+        int cBase = cutoutStart >= 0 ? cutoutStart : 0;
+        for (int b = 0; b < GpuTerrainVertexPacker.BUCKET_COUNT; b++) {
+            descStaging.putInt(48 + b * 4, op.solidBucketQuads[b] > 0 ? sBase + op.solidBucketOffsets[b] : 0);
+            descStaging.putInt(76 + b * 4, op.solidBucketQuads[b]);
+            descStaging.putInt(104 + b * 4, op.cutoutBucketQuads[b] > 0 ? cBase + op.cutoutBucketOffsets[b] : 0);
+            descStaging.putInt(132 + b * 4, op.cutoutBucketQuads[b]);
+        }
+
+        boolean startFade = isNew && isTerrainFadeInEnabled();
+        int fadeBits = startFade
+                ? 0
+                : (entry.inFadingList ? entry.lastFadeBits : FADE_ONE_BITS);
+        int tBase = translucentStart >= 0 ? translucentStart : 0;
+        descStaging.putInt(160, translucentQuadCount > 0 ? tBase : 0);
+        descStaging.putInt(164, translucentQuadCount);
+        descStaging.putInt(168, fadeBits);
+        descStaging.putInt(172, 0);
+
+        Dx12Scene.writeSectionOp(sceneSectionOpsSeg, secOpCount, entry.slot, flags, sBase, null);
+        long dstDescOff = (long) secOpCount * Dx12Scene.SECTION_OP_BYTES + 16L;
+        MemorySegment.copy(descStagingSeg, 0L, sceneSectionOpsSeg, dstDescOff, Dx12Scene.SECTION_DESC_BYTES);
+        secOpCount++;
+
+        if (asyncCopyQueue) {
+            PendingAsyncSection pa = new PendingAsyncSection();
+            pa.sectionNode = op.sectionNode;
+            pa.entry = entry;
+            pa.oldEntryToFree = oldEntryToFree;
+            pa.isNew = isNew;
+            pa.prevMask = prevMask;
+            pa.translucentVertCount = op.translucentVertCount;
+            pa.startFade = startFade;
+            if (startFade || entry.inFadingList) {
+                captureFadeDesc(entry);
+            }
+            pendingAsyncSections.add(pa);
+        } else {
+            if (startFade) {
+                entry.fadeStartNs = System.nanoTime();
+                entry.lastFadeBits = 0;
+                captureFadeDesc(entry);
+                if (!entry.inFadingList) {
+                    entry.inFadingList = true;
+                    activeFadingSections.add(entry);
+                }
+            } else if (entry.inFadingList) {
+                captureFadeDesc(entry);
+            } else {
+                entry.fadeStartNs = 0L;
+                entry.lastFadeBits = FADE_ONE_BITS;
+            }
+            if (isNew) {
+                sections.put(op.sectionNode, entry);
+            }
+            residentFlagsByNode.put(op.sectionNode,
+                    op.translucentVertCount > 0 ? BOXED_RESIDENT_FULL : BOXED_RESIDENT_OPAQUE);
+            int newMask = op.translucentVertCount > 0
+                    ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                    : RESIDENT_OPAQUE;
+            if (isNew || newMask != prevMask) {
+                residencyEpoch++;
+            }
+            if (translucentQuadCount > 0) {
+                Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_TRANSLUCENT, 1, 0,
+                        (long) op.translucentVertCount * op.stride);
+            }
+        }
+
+        batchedCountsScratch.secOpCount = secOpCount;
+        batchedCountsScratch.copyOpCount = copyOpCount;
+        return batchedCountsScratch;
+    }
+
+    private void pollAndPromoteAsyncSections(long cmdCtx) {
+        Dx12SceneNative.flushPendingStaticCopies(cmdCtx);
+        long completed = Dx12SceneNative.getCompletedCopyFence();
+        if (completed == -1L) {
+            return;
+        }
+        boolean anyPromoted = false;
+        for (int i = pendingAsyncSections.size() - 1; i >= 0; i--) {
+            PendingAsyncSection pa = pendingAsyncSections.get(i);
+            if (pa.copyFence <= completed) {
+                commitPendingAsyncSection(pa);
+                int last = pendingAsyncSections.size() - 1;
+                if (i != last) {
+                    pendingAsyncSections.set(i, pendingAsyncSections.get(last));
+                }
+                pendingAsyncSections.remove(last);
+                anyPromoted = true;
+            }
+        }
+        if (anyPromoted) {
+            hizDirty = true;
+            hizValidForPrevDepth = false;
+        }
+    }
+
+    private void commitPendingAsyncSection(PendingAsyncSection pa) {
+        SectionEntry entry = pa.entry;
+        if (pa.oldEntryToFree != null) {
+            if (pa.oldEntryToFree.inFadingList) {
+                removeFadingEntry(pa.oldEntryToFree);
+            }
+            freeArena(pa.oldEntryToFree);
+            recycleSectionEntry(pa.oldEntryToFree);
+        }
+        if (pa.startFade) {
+            entry.fadeStartNs = System.nanoTime();
+            entry.lastFadeBits = 0;
+            if (!entry.inFadingList) {
+                entry.inFadingList = true;
+                activeFadingSections.add(entry);
+            }
+        } else if (!entry.inFadingList) {
+            entry.fadeStartNs = 0L;
+            entry.lastFadeBits = FADE_ONE_BITS;
+        }
+        sections.put(pa.sectionNode, entry);
+        residentFlagsByNode.put(pa.sectionNode,
+                pa.translucentVertCount > 0 ? BOXED_RESIDENT_FULL : BOXED_RESIDENT_OPAQUE);
+        int newMask = pa.translucentVertCount > 0
+                ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                : RESIDENT_OPAQUE;
+        if (pa.isNew || newMask != pa.prevMask) {
+            residencyEpoch++;
+        }
+    }
+
+    private void drainStagedUploadsLegacy(long cmdCtx) {
         boolean anyDirty = false;
         if (!deferredRemoveNodes.isEmpty()) {
             for (int i = 0; i < deferredRemoveNodes.size(); i++) {
@@ -1135,6 +1708,19 @@ public final class GpuTerrainManager {
         entry.lastFadeBits = FADE_ONE_BITS;
         freeArena(entry);
         Dx12GpuTerrainNative.removeSection(entry.slot);
+        if (freeTop < freeSlots.length) {
+            freeSlots[freeTop++] = entry.slot;
+        }
+        recycleSectionEntry(entry);
+    }
+
+    private void freeEntryNoNativeRemove(SectionEntry entry) {
+        if (entry.inFadingList) {
+            removeFadingEntry(entry);
+        }
+        entry.fadeStartNs = 0L;
+        entry.lastFadeBits = FADE_ONE_BITS;
+        freeArena(entry);
         if (freeTop < freeSlots.length) {
             freeSlots[freeTop++] = entry.slot;
         }

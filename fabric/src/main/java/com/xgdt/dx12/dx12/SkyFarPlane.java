@@ -197,10 +197,15 @@ public final class SkyFarPlane {
      * {@code SkyRenderer}.
      */
     public static boolean isSkyPipeline(RenderPipeline pipeline) {
-        if (pipeline == null || pipeline.getLocation() == null) {
+        if (pipeline == null) {
             return false;
         }
-        return isSkyPipelineLocation(pipeline.getLocation().toString());
+        Identifier loc = pipeline.getLocation();
+        if (loc == null) {
+            return false;
+        }
+        return "minecraft".equals(loc.getNamespace())
+                && VANILLA_SKY_PIPELINE_PATHS.contains(loc.getPath());
     }
 
     /**
@@ -208,13 +213,32 @@ public final class SkyFarPlane {
      * sky pipeline used by {@code SkyRenderer}.
      */
     public static boolean isSkyPipelineLocation(String location) {
-        if (location == null || location.isBlank()) {
+        if (location == null || location.isEmpty()) {
             return false;
         }
         int colon = location.indexOf(':');
-        String namespace = colon >= 0 ? location.substring(0, colon) : "minecraft";
-        String path = colon >= 0 ? location.substring(colon + 1) : location;
-        return "minecraft".equals(namespace) && VANILLA_SKY_PIPELINE_PATHS.contains(path);
+        int pathStart;
+        if (colon >= 0) {
+            if (colon != 9 || !location.startsWith("minecraft")) {
+                return false;
+            }
+            pathStart = colon + 1;
+        } else {
+            pathStart = 0;
+        }
+        return isSkyPipelinePathRegion(location, pathStart);
+    }
+
+    private static boolean isSkyPipelinePathRegion(String location, int pathStart) {
+        int remaining = location.length() - pathStart;
+        return switch (remaining) {
+            case 12 -> location.regionMatches(pathStart, "pipeline/sky", 0, 12);
+            case 14 -> location.regionMatches(pathStart, "pipeline/stars", 0, 14);
+            case 16 -> location.regionMatches(pathStart, "pipeline/end_sky", 0, 16);
+            case 18 -> location.regionMatches(pathStart, "pipeline/celestial", 0, 18);
+            case 23 -> location.regionMatches(pathStart, "pipeline/sunrise_sunset", 0, 23);
+            default -> false;
+        };
     }
 
     /**

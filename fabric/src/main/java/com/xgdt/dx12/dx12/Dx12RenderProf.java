@@ -127,8 +127,19 @@ public final class Dx12RenderProf {
     public static final int TICK_CHUNKS = 37;
     /** Dx12GpuSurface.ensureAcquired: deferred back-buffer acquire wait before blit. */
     public static final int ACQUIRE = 38;
+    public static final int TICK_BLOCK_ENTITIES = 39;
+    public static final int TICK_ANIMATE = 40;
+    public static final int TICK_PACKETS = 41;
+    public static final int TICK_PICK = 42;
+    public static final int TICK_SOUND = 43;
+    public static final int TICK_GAME_RENDERER = 44;
+    public static final int TICK_GUI = 45;
+    /** Per-frame slicer drain time (separate from pure Minecraft.tick() sub-timers). */
+    public static final int SLICER_DRAIN = 46;
+    /** Minecraft.runAllTasks() scheduled executables time inside runTick(Z)V. */
+    public static final int TICK_TASKS = 47;
 
-    private static final int N = 39;
+    private static final int N = 48;
     private static final long[] cur = new long[N];
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
@@ -388,6 +399,16 @@ public final class Dx12RenderProf {
                     + " extGui=" + ms(st[EXT_GUI]) + "ms"
                     + " extLm=" + ms(st[EXT_LIGHTMAP]) + "ms"
                     + " tEnt=" + ms(st[TICK_ENTITIES]) + "ms"
+                    + (st[TICK_BLOCK_ENTITIES] != 0L ? " tBe=" + ms(st[TICK_BLOCK_ENTITIES]) + "ms" : "")
+                    + (st[TICK_ANIMATE] != 0L ? " tAnim=" + ms(st[TICK_ANIMATE]) + "ms" : "")
+                    + (st[TICK_PACKETS] != 0L ? " tPkt=" + ms(st[TICK_PACKETS]) + "ms" : "")
+                    + (st[TICK_TASKS] >= 5_000L ? " tTask=" + ms(st[TICK_TASKS]) + "ms" : "")
+                    + (st[TICK_CHUNKS] >= 5_000L ? " tChk=" + ms(st[TICK_CHUNKS]) + "ms" : "")
+                    + (st[TICK_PICK] >= 5_000L ? " tPick=" + ms(st[TICK_PICK]) + "ms" : "")
+                    + (st[TICK_SOUND] >= 5_000L ? " tSnd=" + ms(st[TICK_SOUND]) + "ms" : "")
+                    + (st[TICK_GAME_RENDERER] >= 5_000L ? " tGr=" + ms(st[TICK_GAME_RENDERER]) + "ms" : "")
+                    + (st[TICK_GUI] >= 5_000L ? " tGui=" + ms(st[TICK_GUI]) + "ms" : "")
+                    + (st[SLICER_DRAIN] >= 5_000L ? " tDrn=" + ms(st[SLICER_DRAIN]) + "ms" : "")
                     + " tPt=" + ms(st[TICK_PARTICLES]) + "ms"
                     + " gc500=" + dGcC + "/" + dGcMs + "ms");
                 readSeq = w;
@@ -470,9 +491,18 @@ public final class Dx12RenderProf {
             + " gui=" + ms(localAcc[EXT_GUI] * inv)
             + " lm=" + ms(localAcc[EXT_LIGHTMAP] * inv) + "]ms"
             + " tick[ent=" + ms(localAcc[TICK_ENTITIES] * inv)
+            + " be=" + ms(localAcc[TICK_BLOCK_ENTITIES] * inv)
+            + " anim=" + ms(localAcc[TICK_ANIMATE] * inv)
+            + " pkt=" + ms(localAcc[TICK_PACKETS] * inv)
+            + " task=" + ms(localAcc[TICK_TASKS] * inv)
             + " light=" + ms(localAcc[TICK_LIGHT] * inv)
             + " pt=" + ms(localAcc[TICK_PARTICLES] * inv)
-            + " chunks=" + ms(localAcc[TICK_CHUNKS] * inv) + "]ms");
+            + " chunks=" + ms(localAcc[TICK_CHUNKS] * inv)
+            + " pick=" + ms(localAcc[TICK_PICK] * inv)
+            + " snd=" + ms(localAcc[TICK_SOUND] * inv)
+            + " gr=" + ms(localAcc[TICK_GAME_RENDERER] * inv)
+            + " gui=" + ms(localAcc[TICK_GUI] * inv)
+            + " drn=" + ms(localAcc[SLICER_DRAIN] * inv) + "]ms");
         if (STACK_SAMPLE_ENABLED) {
             System.err.println(Dx12StackSampler.report(10));
         }

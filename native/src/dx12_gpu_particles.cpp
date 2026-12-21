@@ -6,6 +6,7 @@
 #include "dx12_gpu_terrain.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
@@ -32,7 +34,6 @@ static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxBatchesPerFrame = 16;
 static constexpr UINT kDescStride = 4;  // t0=instances, t1=atlas, t2=lightmap, slot3=spare
 static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 192
-static_assert(kTotalDescCount <= kGpuParticlesDescCount, "gpu_particles exceeds drawHeap partition");
 static constexpr UINT kMaxFrameCbvSlots = 64;
 
 static constexpr UINT kDescInstances = 0;  // t0
@@ -333,6 +334,9 @@ struct State {
     bool hasFrameUniforms = false;
 
     ComPtr<ID3D12RootSignature> rootSig;
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
+    bool useSharedWhiteTex = false;
     // [translucent: 0=opaqueCutout, 1=translucent][hasDepth: 0,1][revZ: 0,1]
     ComPtr<ID3D12PipelineState> psos[2][2][2];
 
@@ -418,11 +422,43 @@ ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* t
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuParticlesDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        h.ptr += static_cast<SIZE_T>(scene::kBindlessParticlesBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-particles] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuParticlesDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        h.ptr += static_cast<UINT64>(scene::kBindlessParticlesBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-particles] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE cullDescCpu(UINT index) {
+    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+    h.ptr += static_cast<SIZE_T>(scene::kBindlessParticlesCullBase + index) * scene::getSrvDescSize();
+    return h;
+}
+
+D3D12_GPU_DESCRIPTOR_HANDLE cullDescGpu(UINT index) {
+    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+    h.ptr += static_cast<UINT64>(scene::kBindlessParticlesCullBase + index) * scene::getSrvDescSize();
+    return h;
 }
 
 UINT batchDescBase(UINT slot, UINT batchIdx) {
@@ -430,7 +466,15 @@ UINT batchDescBase(UINT slot, UINT batchIdx) {
 }
 
 void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (gState.whiteTexUploaded || !gState.whiteTex || !gState.whiteUploadBuf || !ctx || !ctx->commandList) {
+    if (gState.whiteTexUploaded || !ctx || !ctx->commandList) {
+        return;
+    }
+    if (gState.useSharedWhiteTex) {
+        scene::ensureWhiteTexUploaded(ctx->commandList);
+        gState.whiteTexUploaded = true;
+        return;
+    }
+    if (!gState.whiteTex || !gState.whiteUploadBuf) {
         return;
     }
     ID3D12GraphicsCommandList* list = ctx->commandList;
@@ -475,6 +519,15 @@ void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
 }
 
 bool createRootSignatureLocked(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_particles");
+            return false;
+        }
+        gState.rootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+        return true;
+    }
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange.NumDescriptors = 3;  // t0=instances, t1=atlas, t2=lightmap
@@ -614,7 +667,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                 }
 
-                static const char kPartRsId[] = "gpu_particles_v2";
+                static const char kPartRsId[] = "gpu_particles_v3";
                 const uint32_t partVariant = static_cast<uint32_t>((t << 2) | (hd << 1) | rz);
                 const psocache::Key128 partKey = psocache::computeGraphicsPsoKey(
                     gpsd, kPartRsId, sizeof(kPartRsId) - 1, partVariant);
@@ -659,67 +712,75 @@ bool createCullPipelineLocked(ID3D12Device* dev) {
         return false;
     }
 
-    // Root signature:
-    //   [0] Root CBV (b0)       : FrameCB (viewProj, flags)
-    //   [1] Root 32-bit (b1)    : CullParams (8 DWORDs)
-    //   [2] Root SRV (t0)       : input GpuParticleInstance buffer slice
-    //   [3] Root UAV (u0)       : compacted output GpuParticleInstance buffer slice
-    //   [4] Root UAV (u1)       : D3D12_DRAW_ARGUMENTS ({6, aliveCount, 0, 0})
-    //   [5] Desc Table SRV (t1) : gHiZ Texture2D<float>
-    D3D12_DESCRIPTOR_RANGE hizRange{};
-    hizRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    hizRange.NumDescriptors = 1;
-    hizRange.BaseShaderRegister = 1;
-    hizRange.RegisterSpace = 0;
-    hizRange.OffsetInDescriptorsFromTableStart = 0;
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            return false;
+        }
+        gState.cullRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+    } else {
+        // Root signature:
+        //   [0] Root CBV (b0)       : FrameCB (viewProj, flags)
+        //   [1] Root 32-bit (b1)    : CullParams (8 DWORDs)
+        //   [2] Root SRV (t0)       : input GpuParticleInstance buffer slice
+        //   [3] Root UAV (u0)       : compacted output GpuParticleInstance buffer slice
+        //   [4] Root UAV (u1)       : D3D12_DRAW_ARGUMENTS ({6, aliveCount, 0, 0})
+        //   [5] Desc Table SRV (t1) : gHiZ Texture2D<float>
+        D3D12_DESCRIPTOR_RANGE hizRange{};
+        hizRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        hizRange.NumDescriptors = 1;
+        hizRange.BaseShaderRegister = 1;
+        hizRange.RegisterSpace = 0;
+        hizRange.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_ROOT_PARAMETER params[6] = {};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[0].Descriptor.ShaderRegister = 0;
-    params[0].Descriptor.RegisterSpace = 0;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_PARAMETER params[6] = {};
+        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
+        params[0].Descriptor.ShaderRegister = 0;
+        params[0].Descriptor.RegisterSpace = 0;
+        params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants.ShaderRegister = 1;
-    params[1].Constants.RegisterSpace = 0;
-    params[1].Constants.Num32BitValues = 8;
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params[1].Constants.ShaderRegister = 1;
+        params[1].Constants.RegisterSpace = 0;
+        params[1].Constants.Num32BitValues = 8;
+        params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
-    params[2].Descriptor.ShaderRegister = 0;
-    params[2].Descriptor.RegisterSpace = 0;
-    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[2].Descriptor.ShaderRegister = 0;
+        params[2].Descriptor.RegisterSpace = 0;
+        params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    params[3].Descriptor.ShaderRegister = 0;
-    params[3].Descriptor.RegisterSpace = 0;
-    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[3].Descriptor.ShaderRegister = 0;
+        params[3].Descriptor.RegisterSpace = 0;
+        params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
-    params[4].Descriptor.ShaderRegister = 1;
-    params[4].Descriptor.RegisterSpace = 0;
-    params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[4].ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV;
+        params[4].Descriptor.ShaderRegister = 1;
+        params[4].Descriptor.RegisterSpace = 0;
+        params[4].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[5].DescriptorTable.NumDescriptorRanges = 1;
-    params[5].DescriptorTable.pDescriptorRanges = &hizRange;
-    params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params[5].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params[5].DescriptorTable.NumDescriptorRanges = 1;
+        params[5].DescriptorTable.pDescriptorRanges = &hizRange;
+        params[5].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 6;
-    rsd.pParameters = params;
-    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+        D3D12_ROOT_SIGNATURE_DESC rsd{};
+        rsd.NumParameters = 6;
+        rsd.pParameters = params;
+        rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
-    ComPtr<ID3DBlob> sigBlob;
-    ComPtr<ID3DBlob> errBlob;
-    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
-    if (FAILED(hr)) {
-        return false;
-    }
-    hr = dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
-        IID_PPV_ARGS(&gState.cullRootSig));
-    if (FAILED(hr)) {
-        return false;
+        ComPtr<ID3DBlob> sigBlob;
+        ComPtr<ID3DBlob> errBlob;
+        HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
+        if (FAILED(hr)) {
+            return false;
+        }
+        hr = dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
+            IID_PPV_ARGS(&gState.cullRootSig));
+        if (FAILED(hr)) {
+            return false;
+        }
     }
 
     ComPtr<ID3DBlob> cs = compileShader(kParticleCullCsSrc, "CSMain", "cs_5_1", "gpu_particles_cull_cs");
@@ -732,10 +793,10 @@ bool createCullPipelineLocked(ID3D12Device* dev) {
     cpsd.pRootSignature = gState.cullRootSig.Get();
     cpsd.CS = { cs->GetBufferPointer(), cs->GetBufferSize() };
 
-    static const char kCullRsId[] = "gpu_particles_cull_v1";
+    static const char kCullRsId[] = "gpu_particles_cull_v2";
     const psocache::Key128 cullKey = psocache::computeComputePsoKey(
         cpsd, kCullRsId, sizeof(kCullRsId) - 1, 0);
-    hr = psocache::getOrCreateComputePso(dev, cullKey, cpsd, IID_PPV_ARGS(&gState.cullPso));
+    HRESULT hr = psocache::getOrCreateComputePso(dev, cullKey, cpsd, IID_PPV_ARGS(&gState.cullPso));
     if (FAILED(hr)) {
         gState.cullRootSig.Reset();
         return false;
@@ -861,6 +922,9 @@ void shutdownLocked() {
     gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
 
     gState.rootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
+    gState.useSharedWhiteTex = false;
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
     gState.hasFrameUniforms = false;
@@ -888,9 +952,18 @@ bool init(uint32_t maxParticlesPerFrame) {
         : kDefaultMaxParticlesPerFrame;
     gState.lastError.clear();
 
-    // 1. Uses shared drawHeap partition [gpuParticlesDescBase(), +kGpuParticlesDescCount)
-    if (!dc.drawHeap) {
-        setErr("Shared drawHeap is not initialized for gpu_particles");
+    // 1. Prefer dx12_scene universal root signature, bindlessHeap, and shared whiteTex.
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
+    if (!gState.useBindlessHeap) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-particles] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap unavailable for gpu_particles");
         return false;
     }
 
@@ -936,39 +1009,45 @@ bool init(uint32_t maxParticlesPerFrame) {
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
     }
 
-    // 4. 1x1 white fallback Texture2D + upload staging buffer
-    D3D12_HEAP_PROPERTIES defaultHeap{};
-    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex when ready)
+    if (gState.useSharedWhiteTex) {
+        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
+        gState.whiteUploadBuf.Reset();
+        gState.whiteTexUploaded = false;
+    } else {
+        D3D12_HEAP_PROPERTIES defaultHeap{};
+        defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
-    D3D12_RESOURCE_DESC texDesc{};
-    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    texDesc.Width = 1;
-    texDesc.Height = 1;
-    texDesc.DepthOrArraySize = 1;
-    texDesc.MipLevels = 1;
-    texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    texDesc.SampleDesc.Count = 1;
-    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        D3D12_RESOURCE_DESC texDesc{};
+        texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texDesc.Width = 1;
+        texDesc.Height = 1;
+        texDesc.DepthOrArraySize = 1;
+        texDesc.MipLevels = 1;
+        texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texDesc.SampleDesc.Count = 1;
+        texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-    if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
-            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
-        setErr("Failed to create gpu_particles white fallback texture");
-        shutdownLocked();
-        return false;
-    }
+        if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
+            setErr("Failed to create gpu_particles white fallback texture");
+            shutdownLocked();
+            return false;
+        }
 
-    gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    if (!gState.whiteUploadBuf) {
-        setErr("Failed to create gpu_particles white upload buffer");
-        shutdownLocked();
-        return false;
-    }
-    void* whiteMapped = nullptr;
-    D3D12_RANGE zeroRange{ 0, 0 };
-    if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
-        uint32_t whitePixel = 0xFFFFFFFFu;
-        std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
-        gState.whiteUploadBuf->Unmap(0, nullptr);
+        gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        if (!gState.whiteUploadBuf) {
+            setErr("Failed to create gpu_particles white upload buffer");
+            shutdownLocked();
+            return false;
+        }
+        void* whiteMapped = nullptr;
+        D3D12_RANGE zeroRange{ 0, 0 };
+        if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
+            uint32_t whitePixel = 0xFFFFFFFFu;
+            std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
+            gState.whiteUploadBuf->Unmap(0, nullptr);
+        }
     }
 
     gState.whiteSrvDesc = {};
@@ -990,6 +1069,17 @@ bool init(uint32_t maxParticlesPerFrame) {
     createCullPipelineLocked(dev);
 
     gState.ready = true;
+    static bool sLoggedInit = false;
+    if (!sLoggedInit) {
+        sLoggedInit = true;
+        std::fprintf(stderr,
+            "[dx12-particles] initialized: univRootSig=%d bindlessHeap=%d sharedWhiteTex=%d base=%u cullBase=%u\n",
+            gState.useUnivRootSig ? 1 : 0,
+            gState.useBindlessHeap ? 1 : 0,
+            gState.useSharedWhiteTex ? 1 : 0,
+            scene::kBindlessParticlesBase,
+            scene::kBindlessParticlesCullBase);
+    }
     return true;
 }
 
@@ -1050,13 +1140,17 @@ bool renderBatch(CommandContext* ctx,
                  uint32_t width,
                  uint32_t height) {
     if (!ctx || !ctx->commandList || !instances || count == 0) return false;
-    if (!ensureDrawHeapBound(ctx)) return false;
 
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
     ID3D12PipelineState* pso = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
     D3D12_GPU_DESCRIPTOR_HANDLE batchDescGpu{};
+    D3D12_GPU_DESCRIPTOR_HANDLE cullSrvGpu{};
+    D3D12_GPU_DESCRIPTOR_HANDLE cullUavGpu{};
+    bool useBindless = false;
+    bool useUnivRs = false;
+    ID3D12DescriptorHeap* bindlessHeap = nullptr;
     uint32_t drawCount = 0;
 
     bool doGpuCull = false;
@@ -1175,18 +1269,60 @@ bool renderBatch(CommandContext* ctx,
         }
 
         if (doGpuCull) {
-            // Reuse spare descriptor slot 3 for gHiZ (t1 in cs_5_1); cache per (slot, batchIdx).
-            if (gState.cachedHiZTex[slot][batchIdx] != hizInfo.texture
-                || gState.cachedHiZMipCount[slot][batchIdx] != hizInfo.mipCount) {
+            if (gState.useUnivRootSig && gState.useBindlessHeap) {
+                // Dedicated cull descriptor block: +0=t0 inInst, +1=t1 gHiZ, +2=u0 outInst, +3=u1 drawArgs
+                D3D12_SHADER_RESOURCE_VIEW_DESC inSrv{};
+                inSrv.Format = DXGI_FORMAT_UNKNOWN;
+                inSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                inSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                inSrv.Buffer.FirstElement = instOffset;
+                inSrv.Buffer.NumElements = drawCount;
+                inSrv.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
+                dev->CreateShaderResourceView(gState.instanceBuf[slot].Get(), &inSrv, cullDescCpu(base + 0));
+
                 D3D12_SHADER_RESOURCE_VIEW_DESC hizSrv{};
                 hizSrv.Format = DXGI_FORMAT_R32_FLOAT;
                 hizSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                 hizSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
                 hizSrv.Texture2D.MostDetailedMip = 0;
                 hizSrv.Texture2D.MipLevels = hizInfo.mipCount;
-                dev->CreateShaderResourceView(hizInfo.texture, &hizSrv, descCpu(base + kDescHiZ));
+                dev->CreateShaderResourceView(hizInfo.texture, &hizSrv, cullDescCpu(base + 1));
                 gState.cachedHiZTex[slot][batchIdx] = hizInfo.texture;
                 gState.cachedHiZMipCount[slot][batchIdx] = hizInfo.mipCount;
+
+                D3D12_UNORDERED_ACCESS_VIEW_DESC outUav{};
+                outUav.Format = DXGI_FORMAT_UNKNOWN;
+                outUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                outUav.Buffer.FirstElement = instOffset;
+                outUav.Buffer.NumElements = drawCount;
+                outUav.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
+                dev->CreateUnorderedAccessView(gState.culledInstanceBuf[slot].Get(), nullptr, &outUav, cullDescCpu(base + 2));
+
+                D3D12_UNORDERED_ACCESS_VIEW_DESC argsUav{};
+                argsUav.Format = DXGI_FORMAT_R32_TYPELESS;
+                argsUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                argsUav.Buffer.FirstElement = (static_cast<UINT64>(batchIdx) * kIndirectArgsStride) / 4u;
+                argsUav.Buffer.NumElements = 4;
+                argsUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                dev->CreateUnorderedAccessView(gState.indirectArgsBuf[slot].Get(), nullptr, &argsUav, cullDescCpu(base + 3));
+
+                cullSrvGpu = cullDescGpu(base + 0);
+                cullUavGpu = cullDescGpu(base + 2);
+            } else {
+                // Reuse spare descriptor slot 3 for gHiZ (t1 in cs_5_1); cache per (slot, batchIdx).
+                if (gState.cachedHiZTex[slot][batchIdx] != hizInfo.texture
+                    || gState.cachedHiZMipCount[slot][batchIdx] != hizInfo.mipCount) {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC hizSrv{};
+                    hizSrv.Format = DXGI_FORMAT_R32_FLOAT;
+                    hizSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                    hizSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    hizSrv.Texture2D.MostDetailedMip = 0;
+                    hizSrv.Texture2D.MipLevels = hizInfo.mipCount;
+                    dev->CreateShaderResourceView(hizInfo.texture, &hizSrv, descCpu(base + kDescHiZ));
+                    gState.cachedHiZTex[slot][batchIdx] = hizInfo.texture;
+                    gState.cachedHiZMipCount[slot][batchIdx] = hizInfo.mipCount;
+                }
+                hizDescGpu = descGpu(base + kDescHiZ);
             }
 
             cullRootSig = gState.cullRootSig.Get();
@@ -1202,7 +1338,6 @@ bool renderBatch(CommandContext* ctx,
             outInstGpuAddr = culledBuf->GetGPUVirtualAddress() + instByteOff;
             argsByteOffset = static_cast<UINT64>(batchIdx) * kIndirectArgsStride;
             argsGpuAddr = indirectArgsBuf->GetGPUVirtualAddress() + argsByteOffset;
-            hizDescGpu = descGpu(base + kDescHiZ);
 
             cullConsts[0] = drawCount;
             cullConsts[1] = static_cast<uint32_t>(hizInfo.width);
@@ -1230,13 +1365,23 @@ bool renderBatch(CommandContext* ctx,
         int rzIdx = frameRevZ ? 1 : 0;
 
         rootSig = gState.rootSig.Get();
+        useBindless = gState.useBindlessHeap;
+        useUnivRs = gState.useUnivRootSig;
+        bindlessHeap = useBindless ? scene::getBindlessHeap() : nullptr;
         pso = gState.psos[tIdx][hdIdx][rzIdx].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuParticleFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording: targeted invalidation (shared drawHeap, IA VB/IB, and OM targets stay intact).
+    // Lock-free command recording: targeted invalidation.
+    if (useBindless && bindlessHeap) {
+        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
+        list->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+    } else {
+        if (!ensureDrawHeapBound(ctx)) return false;
+    }
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
@@ -1288,12 +1433,19 @@ bool renderBatch(CommandContext* ctx,
 
         list->SetComputeRootSignature(cullRootSig);
         list->SetPipelineState(cullPso);
-        list->SetComputeRootConstantBufferView(0, frameCbvAddr);
-        list->SetComputeRoot32BitConstants(1, 8, cullConsts, 0);
-        list->SetComputeRootShaderResourceView(2, inInstGpuAddr);
-        list->SetComputeRootUnorderedAccessView(3, outInstGpuAddr);
-        list->SetComputeRootUnorderedAccessView(4, argsGpuAddr);
-        list->SetComputeRootDescriptorTable(5, hizDescGpu);
+        if (useUnivRs) {
+            list->SetComputeRoot32BitConstants(0, 8, cullConsts, 0);
+            list->SetComputeRootConstantBufferView(1, frameCbvAddr);
+            list->SetComputeRootDescriptorTable(2, cullSrvGpu);
+            list->SetComputeRootDescriptorTable(3, cullUavGpu);
+        } else {
+            list->SetComputeRootConstantBufferView(0, frameCbvAddr);
+            list->SetComputeRoot32BitConstants(1, 8, cullConsts, 0);
+            list->SetComputeRootShaderResourceView(2, inInstGpuAddr);
+            list->SetComputeRootUnorderedAccessView(3, outInstGpuAddr);
+            list->SetComputeRootUnorderedAccessView(4, argsGpuAddr);
+            list->SetComputeRootDescriptorTable(5, hizDescGpu);
+        }
         list->Dispatch((drawCount + 63u) / 64u, 1u, 1u);
 
         D3D12_RESOURCE_BARRIER postBarriers[2] = {};
@@ -1321,8 +1473,8 @@ bool renderBatch(CommandContext* ctx,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRootDescriptorTable(1, batchDescGpu);
+    list->SetGraphicsRootConstantBufferView(useUnivRs ? 1 : 0, frameCbvAddr);
+    list->SetGraphicsRootDescriptorTable(useUnivRs ? 2 : 1, batchDescGpu);
     if (doGpuCull) {
         list->ExecuteIndirect(cullCmdSig, 1, indirectArgsBuf, argsByteOffset, nullptr, 0);
     } else {

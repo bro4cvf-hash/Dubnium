@@ -1,0 +1,145 @@
+package com.xgdt.dx12.world;
+
+import com.xgdt.dx12.entity.ClientTickSlicer;
+
+/**
+ * Pure-Java intra-tick time-slicer for {@code ClientLevel.animateTick(int, int, int)}.
+ *
+ * <p>Vanilla executes a fixed {@value #PAIRS_PER_TICK} pairs (radius 16 + radius 32 = 1,334
+ * block + fluid lookups) synchronously inside a single 20 Hz tick. This slicer spreads those
+ * pairs across multiple render frames while flushing leftovers if the next tick arrives early.
+ *
+ * <p>Toggle via {@code -Ddx12.animateTickSlicer=false} and tune slice count via
+ * {@code -Ddx12.animateTickSlices=N} (default {@code 8}, clamped to {@code 1..32}).
+ */
+public final class AnimateTickSlicer {
+
+    public static final boolean ENABLED =
+        ClientTickSlicer.resolveEnabled(System.getProperty("dx12.animateTickSlicer"));
+    public static final int DEFAULT_SLICES =
+        ClientTickSlicer.resolveSlices(System.getProperty("dx12.animateTickSlices"), 8);
+    public static final int PAIRS_PER_TICK = 667;
+
+    private static final AnimateTickSlicer SHARED = new AnimateTickSlicer(DEFAULT_SLICES);
+
+    @FunctionalInterface
+    public interface PairTicker {
+        void tickPair(int x, int y, int z, Object markerTarget);
+    }
+
+    /** Duck interface implemented by {@code ClientLevelAnimateTickSlicerMixin}. */
+    public interface SlicedLevel {
+        int dx12_drainAnimateTickSlice();
+    }
+
+    private final int slices;
+    private Object activeLevel;
+    private int originX;
+    private int originY;
+    private int originZ;
+    private Object markerTarget;
+    private int remaining;
+    private int budget;
+
+    public AnimateTickSlicer(int slices) {
+        this.slices = slices < 1 ? 1 : Math.min(slices, 32);
+    }
+
+    public static void beginSharedTick(
+            Object level, int x, int y, int z, Object markerTarget, PairTicker flushTicker) {
+        SHARED.beginTick(level, x, y, z, markerTarget, flushTicker);
+    }
+
+    public static int drainSharedSlice(Object level, PairTicker ticker) {
+        return SHARED.drainSlice(level, ticker);
+    }
+
+    public static void clearShared() {
+        SHARED.clear();
+    }
+
+    public void beginTick(
+            Object level, int x, int y, int z, Object markerTarget, PairTicker flushTicker) {
+        if (this.activeLevel != level) {
+            clear();
+        } else if (this.remaining > 0 && flushTicker != null) {
+            flushRemaining(level, flushTicker);
+        }
+        this.activeLevel = level;
+        this.originX = x;
+        this.originY = y;
+        this.originZ = z;
+        this.markerTarget = markerTarget;
+        this.remaining = PAIRS_PER_TICK;
+        this.budget = this.slices == 1
+            ? PAIRS_PER_TICK
+            : (PAIRS_PER_TICK + this.slices - 1) / this.slices;
+        if (this.slices == 1 && flushTicker != null) {
+            flushRemaining(level, flushTicker);
+        }
+    }
+
+    public int drainSlice(Object level, PairTicker ticker) {
+        if (this.remaining <= 0) {
+            return 0;
+        }
+        if (this.activeLevel != level || ticker == null) {
+            clear();
+            return 0;
+        }
+        return drainCount(Math.min(this.remaining, this.budget), ticker);
+    }
+
+    public int flushRemaining(Object level, PairTicker ticker) {
+        if (this.remaining <= 0) {
+            return 0;
+        }
+        if (this.activeLevel != level || ticker == null) {
+            clear();
+            return 0;
+        }
+        return drainCount(this.remaining, ticker);
+    }
+
+    private int drainCount(int count, PairTicker ticker) {
+        int x = this.originX;
+        int y = this.originY;
+        int z = this.originZ;
+        Object target = this.markerTarget;
+        int drained = 0;
+        while (drained < count && this.remaining > 0) {
+            this.remaining--;
+            drained++;
+            ticker.tickPair(x, y, z, target);
+        }
+        if (this.remaining <= 0) {
+            this.remaining = 0;
+            this.budget = 0;
+            this.markerTarget = null;
+        }
+        return drained;
+    }
+
+    public void clear() {
+        this.remaining = 0;
+        this.budget = 0;
+        this.activeLevel = null;
+        this.markerTarget = null;
+    }
+
+    public int remaining() {
+        return this.remaining;
+    }
+
+    public int budget() {
+        return this.budget;
+    }
+
+    public boolean hasRemaining() {
+        return this.remaining > 0;
+    }
+
+    public Object activeLevel() {
+        return this.activeLevel;
+    }
+}

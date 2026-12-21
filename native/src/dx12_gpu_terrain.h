@@ -16,6 +16,7 @@
 
 namespace dx12mc {
 struct CommandContext;
+struct CopyBufferRegionOp;
 struct Dx12Object;
 }  // namespace dx12mc
 
@@ -196,6 +197,14 @@ void renderTranslucent(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* samplerObj,
     bool hasDepth, bool flipY, int width, int height);
 
+// Internal helpers for dx12_scene::executeFrameGraph (single bindlessHeap + universal root sig).
+void renderOpaqueInScene(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView,
+    bool hasDepth, bool flipY, int width, int height);
+void renderTranslucentInScene(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView,
+    bool hasDepth, bool flipY, int width, int height);
+
 // Diagnostics / stats
 int getArenaUsedVertices();
 int getArenaCapacityVertices();
@@ -214,5 +223,34 @@ struct HiZPyramidInfo {
     bool valid = false;
 };
 HiZPyramidInfo getHiZPyramidInfo();
+
+// Read-only view of active DEFAULT terrain buffers for external batched uploaders (e.g. dx12_scene).
+struct ActiveTargetInfo {
+    ID3D12Resource* vertexArena = nullptr;
+    ID3D12Resource* sectionBuffer = nullptr;
+    uint64_t vertexArenaBytes = 0;
+    uint32_t maxSections = 0;
+    uint32_t vertexStride = 0;
+    bool ready = false;
+    bool meshShaderActive = false;
+    bool sharedArena = false;
+    bool univRootSig = false;
+    bool useBindlessHeap = false;
+};
+ActiveTargetInfo getActiveTargetInfo();
+
+// Per-section state delta applied alongside flushExternalCopies().
+struct ExternalSectionMeta {
+    uint32_t sectionSlot = 0;
+    uint8_t valid = 0;
+    uint8_t hasTranslucent = 0;
+};
+
+// Record externally staged CopyBufferRegionOp entries targeting active vertexArena/sectionBuffer
+// under gState.mutex with a single barrier pair and consistent state tracking.
+void flushExternalCopies(CommandContext* ctx,
+    const CopyBufferRegionOp* copyOps, size_t copyCount,
+    bool touchVerts, bool touchSecs,
+    const ExternalSectionMeta* sectionMeta, size_t sectionMetaCount);
 
 }  // namespace dx12mc::gpu_terrain

@@ -5,12 +5,14 @@
 #include "dx12_device.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -29,7 +31,6 @@ static constexpr UINT kFrameSlots = 4;
 static constexpr UINT kMaxBatchesPerFrame = 16;
 static constexpr UINT kDescStride = 4;  // t0=columns, t1=weatherTex, t2=lightmap, slot3=spare
 static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 192
-static_assert(kTotalDescCount <= kGpuWeatherDescCount, "gpu_weather exceeds drawHeap partition");
 static constexpr UINT kMaxFrameCbvSlots = 64;
 
 static constexpr UINT kDescColumns    = 0;  // t0
@@ -65,8 +66,8 @@ StructuredBuffer<GpuWeatherColumn> gColumns : register(t0);
 Texture2D gWeatherTex : register(t1);
 Texture2D gLightmap : register(t2);
 
-SamplerState gWeatherSampler  : register(s0);  // linear + wrap
-SamplerState gLightmapSampler : register(s1);  // linear + clamp
+SamplerState gWeatherSampler  : register(s2);  // linear + wrap (universal RS s2)
+SamplerState gLightmapSampler : register(s1);  // linear + clamp (universal RS s1)
 
 static const uint kFrameFlipY = 1u;
 
@@ -164,6 +165,9 @@ struct State {
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> rootSig;
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
+    bool useSharedWhiteTex = false;
     // [hasDepth: 0,1][revZ: 0,1]
     ComPtr<ID3D12PipelineState> psos[2][2];
 
@@ -229,11 +233,31 @@ ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* t
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuWeatherDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        h.ptr += static_cast<SIZE_T>(scene::kBindlessWeatherBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-weather] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuWeatherDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        h.ptr += static_cast<UINT64>(scene::kBindlessWeatherBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-weather] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 UINT batchDescBase(UINT slot, UINT batchIdx) {
@@ -241,7 +265,15 @@ UINT batchDescBase(UINT slot, UINT batchIdx) {
 }
 
 void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (gState.whiteTexUploaded || !gState.whiteTex || !gState.whiteUploadBuf || !ctx || !ctx->commandList) {
+    if (gState.whiteTexUploaded || !ctx || !ctx->commandList) {
+        return;
+    }
+    if (gState.useSharedWhiteTex) {
+        scene::ensureWhiteTexUploaded(ctx->commandList);
+        gState.whiteTexUploaded = true;
+        return;
+    }
+    if (!gState.whiteTex || !gState.whiteUploadBuf) {
         return;
     }
     ID3D12GraphicsCommandList* list = ctx->commandList;
@@ -286,6 +318,15 @@ void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
 }
 
 bool createRootSignatureLocked(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_weather");
+            return false;
+        }
+        gState.rootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+        return true;
+    }
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange.NumDescriptors = 3;  // t0=columns, t1=weatherTex, t2=lightmap
@@ -365,9 +406,9 @@ bool createRootSignatureLocked(ID3D12Device* dev) {
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
-    ComPtr<ID3DBlob> vs = compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs");
+    ComPtr<ID3DBlob> vs = compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs_v3");
     if (!vs) return false;
-    ComPtr<ID3DBlob> ps = compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps");
+    ComPtr<ID3DBlob> ps = compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps_v3");
     if (!ps) return false;
 
     for (int hd = 0; hd < 2; ++hd) {
@@ -413,7 +454,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
             }
 
-            static const char kWeatherRsId[] = "gpu_weather_v2";
+            static const char kWeatherRsId[] = "gpu_weather_v3";
             const uint32_t weatherVariant = static_cast<uint32_t>((hd << 1) | rz);
             const psocache::Key128 weatherKey = psocache::computeGraphicsPsoKey(
                 gpsd, kWeatherRsId, sizeof(kWeatherRsId) - 1, weatherVariant);
@@ -465,6 +506,9 @@ void shutdownLocked() {
     gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
 
     gState.rootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
+    gState.useSharedWhiteTex = false;
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
 }
@@ -489,9 +533,18 @@ bool init(uint32_t maxColumns) {
     gState.maxColumns = (maxColumns > 0) ? maxColumns : kDefaultMaxColumns;
     gState.lastError.clear();
 
-    // 1. Uses shared drawHeap partition [gpuWeatherDescBase(), +kGpuWeatherDescCount)
-    if (!dc.drawHeap) {
-        setErr("Shared drawHeap is not initialized for gpu_weather");
+    // 1. Prefer dx12_scene universal root signature, bindlessHeap, and shared whiteTex.
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
+    if (!gState.useBindlessHeap) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-weather] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap unavailable for gpu_weather");
         return false;
     }
 
@@ -537,39 +590,45 @@ bool init(uint32_t maxColumns) {
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
     }
 
-    // 4. 1x1 white fallback Texture2D + upload staging buffer
-    D3D12_HEAP_PROPERTIES defaultHeap{};
-    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex when ready)
+    if (gState.useSharedWhiteTex) {
+        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
+        gState.whiteUploadBuf.Reset();
+        gState.whiteTexUploaded = false;
+    } else {
+        D3D12_HEAP_PROPERTIES defaultHeap{};
+        defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
-    D3D12_RESOURCE_DESC texDesc{};
-    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    texDesc.Width = 1;
-    texDesc.Height = 1;
-    texDesc.DepthOrArraySize = 1;
-    texDesc.MipLevels = 1;
-    texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    texDesc.SampleDesc.Count = 1;
-    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        D3D12_RESOURCE_DESC texDesc{};
+        texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texDesc.Width = 1;
+        texDesc.Height = 1;
+        texDesc.DepthOrArraySize = 1;
+        texDesc.MipLevels = 1;
+        texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texDesc.SampleDesc.Count = 1;
+        texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-    if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
-            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
-        setErr("Failed to create gpu_weather white fallback texture");
-        shutdownLocked();
-        return false;
-    }
+        if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
+            setErr("Failed to create gpu_weather white fallback texture");
+            shutdownLocked();
+            return false;
+        }
 
-    gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    if (!gState.whiteUploadBuf) {
-        setErr("Failed to create gpu_weather white upload buffer");
-        shutdownLocked();
-        return false;
-    }
-    void* whiteMapped = nullptr;
-    D3D12_RANGE zeroRange{ 0, 0 };
-    if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
-        uint32_t whitePixel = 0xFFFFFFFFu;
-        std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
-        gState.whiteUploadBuf->Unmap(0, nullptr);
+        gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        if (!gState.whiteUploadBuf) {
+            setErr("Failed to create gpu_weather white upload buffer");
+            shutdownLocked();
+            return false;
+        }
+        void* whiteMapped = nullptr;
+        D3D12_RANGE zeroRange{ 0, 0 };
+        if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
+            uint32_t whitePixel = 0xFFFFFFFFu;
+            std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
+            gState.whiteUploadBuf->Unmap(0, nullptr);
+        }
     }
 
     gState.whiteSrvDesc = {};
@@ -579,6 +638,16 @@ bool init(uint32_t maxColumns) {
     gState.whiteSrvDesc.Texture2D.MipLevels = 1;
 
     gState.ready = true;
+    static bool sLoggedInit = false;
+    if (!sLoggedInit) {
+        sLoggedInit = true;
+        std::fprintf(stderr,
+            "[dx12-weather] initialized: univRootSig=%d bindlessHeap=%d sharedWhiteTex=%d base=%u\n",
+            gState.useUnivRootSig ? 1 : 0,
+            gState.useBindlessHeap ? 1 : 0,
+            gState.useSharedWhiteTex ? 1 : 0,
+            scene::kBindlessWeatherBase);
+    }
     return true;
 }
 
@@ -641,6 +710,9 @@ bool renderColumns(CommandContext* ctx,
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
     D3D12_GPU_DESCRIPTOR_HANDLE batchDescGpu{};
     uint32_t drawCount = 0;
+    bool useBindless = false;
+    bool useUnivRs = false;
+    ID3D12DescriptorHeap* bindlessHeap = nullptr;
 
     {
         std::lock_guard<std::mutex> lock(gState.mutex);
@@ -735,14 +807,23 @@ bool renderColumns(CommandContext* ctx,
         int rzIdx = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
 
         rootSig = gState.rootSig.Get();
+        useBindless = gState.useBindlessHeap;
+        useUnivRs = gState.useUnivRootSig;
+        bindlessHeap = useBindless ? scene::getBindlessHeap() : nullptr;
         pso = gState.psos[hdIdx][rzIdx].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuWeatherFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording: targeted invalidation (shared drawHeap, IA VB/IB, and OM targets stay intact).
-    ensureDrawHeapBound(ctx);
+    // Lock-free command recording: targeted invalidation.
+    if (useBindless && bindlessHeap) {
+        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
+        list->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+    } else {
+        ensureDrawHeapBound(ctx);
+    }
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
@@ -768,8 +849,8 @@ bool renderColumns(CommandContext* ctx,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRootDescriptorTable(1, batchDescGpu);
+    list->SetGraphicsRootConstantBufferView(useUnivRs ? 1 : 0, frameCbvAddr);
+    list->SetGraphicsRootDescriptorTable(useUnivRs ? 2 : 1, batchDescGpu);
     list->DrawInstanced(6, drawCount, 0, 0);
 
     return true;

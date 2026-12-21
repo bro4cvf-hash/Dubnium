@@ -68,7 +68,7 @@ Texture2D<float> gHiZ : register(t2);
 Texture2D gAtlas : register(t3);
 Texture2D gLightmap : register(t4);
 
-SamplerState gAtlasSampler : register(s0);
+SamplerState gAtlasSampler : register(s3);
 SamplerState gLightmapSampler : register(s1);
 
 static const uint kSecValid = 1u;

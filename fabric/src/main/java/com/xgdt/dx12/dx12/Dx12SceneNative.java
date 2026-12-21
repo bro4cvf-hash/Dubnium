@@ -28,6 +28,8 @@ public final class Dx12SceneNative {
 
     public static native boolean isAsyncCopyQueueActive();
 
+    public static native int getVertexStrideBytes();
+
     public static native ByteBuffer mapDynamicRing();
 
     public static native ByteBuffer mapStaticUploadSlab();
@@ -46,6 +48,26 @@ public final class Dx12SceneNative {
             ByteBuffer copyOps);
 
     public static native int pollCompletedStaticCopies();
+
+    public static native long submitStaticTerrainCopiesToActiveTerrain(
+            long cmdCtx,
+            int slabSlot,
+            int sectionOpCount,
+            ByteBuffer sectionOps,
+            int copyOpCount,
+            ByteBuffer copyOps);
+
+    public static native void flushPendingStaticCopies(long cmdCtx);
+
+    public static native boolean runPrologue(
+            long cmdCtx,
+            long depthTexHandle,
+            int depthW,
+            int depthH,
+            int maxSectionCount,
+            boolean flushTerrain,
+            boolean flushEntities,
+            boolean flushItems);
 
     public static native boolean executeFrameGraph(
             long cmdCtx,

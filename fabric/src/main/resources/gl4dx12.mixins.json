@@ -158,7 +158,20 @@
         "NameTagWidthCacheMixin",
         "MapColorTableMixin",
         "ParticleGroupTickIteratorMixin",
-        "PrecipitationCacheMixin"
+        "ParticleGroupTickSlicerMixin",
+        "ParticleEngineTickSlicerMixin",
+        "ClientLevelAnimateTickSlicerMixin",
+        "ClientLevelBlockEntityTickSlicerMixin",
+        "PrecipitationCacheMixin",
+        "GlyphRenderStateMatrixMixin",
+        "TextureSetupCacheMixin",
+        "PreparedFrameEmptyPhaseMixin",
+        "RenderPassDescriptorAllocMixin",
+        "GuiGraphicsPoseReuseMixin",
+        "GuiGraphicsPoseReuseMixin$GuiScopeMixin",
+        "FrustumAccessor",
+        "CameraFrustumReuseMixin",
+        "CameraFluidFastMixin"
     ],
     "injectors": {
         "defaultRequire": 1

@@ -86,7 +86,9 @@ public final class EntityStateReuse {
      * no unreset subclass fields can leak across passes.
      */
     public static boolean isReusableClass(Class<?> cls) {
-        return cls == SlimeRenderState.class
+        return cls == LivingEntityRenderState.class
+                || cls == EntityRenderState.class
+                || cls == SlimeRenderState.class
                 || cls == SheepRenderState.class
                 || cls == VillagerRenderState.class
                 || cls == ItemEntityRenderState.class

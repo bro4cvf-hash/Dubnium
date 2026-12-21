@@ -24,6 +24,7 @@ public final class Dx12FrameGraph {
 
     private static boolean prologueRanThisFrame;
     private static boolean entitiesLinkFailed;
+    private static boolean scenePrologueLinkFailed;
 
     private Dx12FrameGraph() {}
 
@@ -94,7 +95,7 @@ public final class Dx12FrameGraph {
         if (encoder == null || encoder.dx12HasActiveRenderPass()) {
             return;
         }
-        if (!Dx12FrameGraphNative.isAvailable()) {
+        if (scenePrologueLinkFailed || !Dx12SceneNative.isLoaded()) {
             return;
         }
         if (ShaderPackManager.getInstance().isEnabled()) {
@@ -121,7 +122,7 @@ public final class Dx12FrameGraph {
         encoder.dx12EnsureListOpen();
         prologueRanThisFrame = true;
         try {
-            boolean ok = Dx12FrameGraphNative.runPrologue(
+            boolean ok = Dx12SceneNative.runPrologue(
                     ctx,
                     safeDepth,
                     safeW,
@@ -137,10 +138,12 @@ public final class Dx12FrameGraph {
                 if (flushItems) {
                     GpuItemManager.getInstance().onPrologueUploadsFlushed();
                 }
-                encoder.dx12InvalidatePipelineCache();
+                if (safeDepth != 0L || safeMaxSections > 0) {
+                    encoder.dx12InvalidatePipelineCache();
+                }
             }
         } catch (UnsatisfiedLinkError ignored) {
-            Dx12FrameGraphNative.markUnavailable();
+            scenePrologueLinkFailed = true;
         }
     }
 

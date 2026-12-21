@@ -21,8 +21,8 @@ extern "C" {
 
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_init(
     JNIEnv*, jclass, jint maxVertices, jint maxSections, jint maxInstances,
-    jboolean preferGpuUpload) {
-    return sc::init(maxVertices, maxSections, maxInstances, preferGpuUpload == JNI_TRUE)
+    jboolean use20ByteVerts) {
+    return sc::init(maxVertices, maxSections, maxInstances, use20ByteVerts == JNI_TRUE)
         ? JNI_TRUE : JNI_FALSE;
 }
 
@@ -44,6 +44,11 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_isGpuUploadHe
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_isAsyncCopyQueueActive(
     JNIEnv*, jclass) {
     return sc::isAsyncCopyQueueActive() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_getVertexStrideBytes(
+    JNIEnv*, jclass) {
+    return static_cast<jint>(sc::getVertexStrideBytes());
 }
 
 JNIEXPORT jobject JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_mapDynamicRing(
@@ -106,6 +111,53 @@ JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_submitStaticTerr
 JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_pollCompletedStaticCopies(
     JNIEnv*, jclass) {
     return static_cast<jint>(sc::pollCompletedStaticCopies());
+}
+
+JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_submitStaticTerrainCopiesToActiveTerrain(
+    JNIEnv* env, jclass, jlong cmdCtx, jint slabSlot,
+    jint sectionOpCount, jobject sectionOpsBuf,
+    jint copyOpCount, jobject copyOpsBuf) {
+    const sc::SceneSectionOp* secPtr = nullptr;
+    if (sectionOpCount > 0 && sectionOpsBuf) {
+        void* p = env->GetDirectBufferAddress(sectionOpsBuf);
+        jlong cap = env->GetDirectBufferCapacity(sectionOpsBuf);
+        if (!p || cap < static_cast<jlong>(sectionOpCount) * static_cast<jlong>(sizeof(sc::SceneSectionOp))) {
+            return 0;
+        }
+        secPtr = static_cast<const sc::SceneSectionOp*>(p);
+    }
+
+    const sc::SceneCopyOp* copyPtr = nullptr;
+    if (copyOpCount > 0 && copyOpsBuf) {
+        void* p = env->GetDirectBufferAddress(copyOpsBuf);
+        jlong cap = env->GetDirectBufferCapacity(copyOpsBuf);
+        if (!p || cap < static_cast<jlong>(copyOpCount) * static_cast<jlong>(sizeof(sc::SceneCopyOp))) {
+            return 0;
+        }
+        copyPtr = static_cast<const sc::SceneCopyOp*>(p);
+    }
+
+    return static_cast<jlong>(sc::submitStaticTerrainCopiesToActiveTerrain(
+        toCtx(cmdCtx), slabSlot, sectionOpCount, secPtr, copyOpCount, copyPtr));
+}
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_flushPendingStaticCopies(
+    JNIEnv*, jclass, jlong cmdCtx) {
+    sc::flushPendingStaticCopies(toCtx(cmdCtx));
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_runPrologue(
+    JNIEnv*, jclass, jlong cmdCtx, jlong depthTexHandle, jint depthW, jint depthH,
+    jint maxSectionCount, jboolean flushTerrain, jboolean flushEntities, jboolean flushItems) {
+    sc::FramePrologueParams params{};
+    params.depthTex = reinterpret_cast<dx12mc::Dx12Object*>(static_cast<uintptr_t>(depthTexHandle));
+    params.depthW = static_cast<int>(depthW);
+    params.depthH = static_cast<int>(depthH);
+    params.maxSectionCount = static_cast<int>(maxSectionCount);
+    params.flushTerrainUploads = (flushTerrain == JNI_TRUE);
+    params.flushEntityUploads = (flushEntities == JNI_TRUE);
+    params.flushItemUploads = (flushItems == JNI_TRUE);
+    return sc::runPrologue(toCtx(cmdCtx), params) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12SceneNative_executeFrameGraph(

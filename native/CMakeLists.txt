@@ -65,7 +65,6 @@ add_library(dx12_mc SHARED
     src/jni_bridge_gpu_ui_text.cpp
     src/dx12_gpu_weather.cpp
     src/jni_bridge_gpu_weather.cpp
-    src/dx12_frame_graph.cpp
     src/jni_bridge_frame_graph.cpp
     src/dx12_pso_cache.cpp
     src/dx12_heap_pool.cpp

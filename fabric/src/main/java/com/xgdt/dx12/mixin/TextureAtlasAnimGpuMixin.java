@@ -48,7 +48,7 @@ public abstract class TextureAtlasAnimGpuMixin {
     private static final int MAX_FRAME_SLOT_CACHE = INITIAL_CAPACITY * 4;
 
     @Unique
-    private static final int MIN_DIRTY_FOR_GPU = Math.max(1, Integer.getInteger("dx12.gpuAnimTexMinDirty", 96));
+    private static final int MIN_DIRTY_FOR_GPU = Math.max(1, Integer.getInteger("dx12.gpuAnimTexMinDirty", 1));
 
     @Unique
     private static final boolean REFLECTION_READY;

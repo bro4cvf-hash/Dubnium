@@ -32,7 +32,7 @@ public final class Dx12Scene {
     /** Fixed byte size of one {@code CopyOp} ({@code uint64 srcOffset, dstOffset, sizeBytes}). */
     public static final int COPY_OP_BYTES = 24;
 
-    // SceneCmd opcodes (1..9) matching native dx12_scene.h (kCmd*).
+    // SceneCmd opcodes (1..10) matching native dx12_scene.h (kCmd*).
     public static final int CMD_CLEAR = 1;
     public static final int CMD_TERRAIN_OPAQUE = 2;
     public static final int CMD_TERRAIN_TRANSLUCENT = 3;
@@ -42,6 +42,7 @@ public final class Dx12Scene {
     public static final int CMD_ANIM_TEX_COMPUTE = 7;
     public static final int CMD_UI_QUAD_BATCH = 8;
     public static final int CMD_BARRIER_FLUSH = 9;
+    public static final int CMD_WEATHER_BATCH = 10;
 
     // Unaligned little-endian ValueLayouts for zero-overhead MemorySegment writes.
     private static final ValueLayout.OfInt LE_INT =
@@ -123,6 +124,10 @@ public final class Dx12Scene {
 
     public boolean isAttached() {
         return dynamicRing != null && staticSlab != null;
+    }
+
+    public boolean isReady() {
+        return nativeAttached && isAttached() && Dx12SceneNative.isReady();
     }
 
     public MemorySegment getDynamicRing() {

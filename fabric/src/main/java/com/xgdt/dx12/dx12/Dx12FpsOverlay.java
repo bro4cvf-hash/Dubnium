@@ -4,6 +4,8 @@ import com.xgdt.dx12.config.Dx12Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
 
 /**
  * Lightweight HUD overlay displaying average FPS, 1% low, and 0.1% low.
@@ -68,18 +70,8 @@ public final class Dx12FpsOverlay {
     private static int low01Color = COLOR_UNKNOWN;
 
     private static Font cachedFontRef;
-    private static int cachedLblFpsW;
-    private static int cachedLblLow1W;
-    private static int cachedLblLow01W;
-    private static int cachedValFpsW;
-    private static int cachedValLow1W;
-    private static int cachedValLow01W;
+    private static FormattedCharSequence cachedLine = FormattedCharSequence.EMPTY;
     private static int cachedBgWidth;
-    private static int cachedOffValFps;
-    private static int cachedOffLblLow1;
-    private static int cachedOffValLow1;
-    private static int cachedOffLblLow01;
-    private static int cachedOffValLow01;
 
     private Dx12FpsOverlay() {}
 
@@ -194,12 +186,7 @@ public final class Dx12FpsOverlay {
 
         int tx = x + padX;
         int ty = y + padY;
-        graphics.text(font, LBL_FPS, tx, ty, LABEL_COLOR, true);
-        graphics.text(font, fpsText, tx + cachedOffValFps, ty, fpsColor, true);
-        graphics.text(font, LBL_LOW_1, tx + cachedOffLblLow1, ty, LABEL_COLOR, true);
-        graphics.text(font, low1Text, tx + cachedOffValLow1, ty, low1Color, true);
-        graphics.text(font, LBL_LOW_01, tx + cachedOffLblLow01, ty, LABEL_COLOR, true);
-        graphics.text(font, low01Text, tx + cachedOffValLow01, ty, low01Color, true);
+        graphics.text(font, cachedLine, tx, ty, COLOR_UNKNOWN, true);
     }
 
     private static void recomputeAndLayout(Font font) {
@@ -256,55 +243,41 @@ public final class Dx12FpsOverlay {
         boolean fontChanged = (cachedFontRef != font);
         if (fontChanged) {
             cachedFontRef = font;
-            cachedLblFpsW = font.width(LBL_FPS);
-            cachedLblLow1W = font.width(LBL_LOW_1);
-            cachedLblLow01W = font.width(LBL_LOW_01);
         }
 
-        boolean layoutDirty = fontChanged || cachedBgWidth == 0;
+        boolean textDirty = fontChanged || cachedBgWidth == 0;
         if (fps != lastFps) {
             lastFps = fps;
             fpsText = fps < 0 ? "--" : Integer.toString(fps);
             fpsColor = fps < 0 ? COLOR_UNKNOWN : colorForFps(fps);
-            cachedValFpsW = font.width(fpsText);
-            layoutDirty = true;
-        } else if (fontChanged) {
-            cachedValFpsW = font.width(fpsText);
+            textDirty = true;
         }
 
         if (low1 != lastLow1) {
             lastLow1 = low1;
             low1Text = low1 < 0 ? "--" : Integer.toString(low1);
             low1Color = low1 < 0 ? COLOR_UNKNOWN : colorForFps(low1);
-            cachedValLow1W = font.width(low1Text);
-            layoutDirty = true;
-        } else if (fontChanged) {
-            cachedValLow1W = font.width(low1Text);
+            textDirty = true;
         }
 
         if (low01 != lastLow01) {
             lastLow01 = low01;
             low01Text = low01 < 0 ? "--" : Integer.toString(low01);
             low01Color = low01 < 0 ? COLOR_UNKNOWN : colorForFps(low01);
-            cachedValLow01W = font.width(low01Text);
-            layoutDirty = true;
-        } else if (fontChanged) {
-            cachedValLow01W = font.width(low01Text);
+            textDirty = true;
         }
 
-        if (layoutDirty) {
-            int off = cachedLblFpsW;
-            cachedOffValFps = off;
-            off += cachedValFpsW;
-            cachedOffLblLow1 = off;
-            off += cachedLblLow1W;
-            cachedOffValLow1 = off;
-            off += cachedValLow1W;
-            cachedOffLblLow01 = off;
-            off += cachedLblLow01W;
-            cachedOffValLow01 = off;
-            off += cachedValLow01W;
-            cachedBgWidth = off + 10;
+        if (textDirty) {
+            int lblRgb = LABEL_COLOR & 0xFFFFFF;
+            cachedLine = Component.empty()
+                .append(Component.literal(LBL_FPS).withColor(lblRgb))
+                .append(Component.literal(fpsText).withColor(fpsColor & 0xFFFFFF))
+                .append(Component.literal(LBL_LOW_1).withColor(lblRgb))
+                .append(Component.literal(low1Text).withColor(low1Color & 0xFFFFFF))
+                .append(Component.literal(LBL_LOW_01).withColor(lblRgb))
+                .append(Component.literal(low01Text).withColor(low01Color & 0xFFFFFF))
+                .getVisualOrderText();
+            cachedBgWidth = font.width(cachedLine) + 10;
         }
     }
 

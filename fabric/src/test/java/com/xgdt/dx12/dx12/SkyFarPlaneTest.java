@@ -94,6 +94,9 @@ class SkyFarPlaneTest {
 
         assertFalse(SkyFarPlane.isSkyPipelineLocation("custom:pipeline/sky"));
         assertFalse(SkyFarPlane.isSkyPipelineLocation("minecraft:pipeline/solid"));
+        assertFalse(SkyFarPlane.isSkyPipelineLocation("minecraft:pipeline/sky_extra"));
+        assertFalse(SkyFarPlane.isSkyPipelineLocation("minecraft2:pipeline/sky"));
+        assertFalse(SkyFarPlane.isSkyPipelineLocation("   "));
         assertFalse(SkyFarPlane.isSkyPipelineLocation(null));
         assertFalse(SkyFarPlane.isSkyPipelineLocation(""));
     }

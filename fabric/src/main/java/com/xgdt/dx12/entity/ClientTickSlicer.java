@@ -38,7 +38,7 @@ public final class ClientTickSlicer<T> {
         this.slices = clampSlices(slices);
     }
 
-    static boolean resolveEnabled(String prop) {
+    public static boolean resolveEnabled(String prop) {
         if (prop == null || prop.isBlank()) {
             return true;
         }
@@ -46,7 +46,7 @@ public final class ClientTickSlicer<T> {
         return !"0".equals(trimmed) && Boolean.parseBoolean(trimmed);
     }
 
-    static int resolveSlices(String prop, int fallback) {
+    public static int resolveSlices(String prop, int fallback) {
         if (prop == null || prop.isBlank()) {
             return clampSlices(fallback);
         }

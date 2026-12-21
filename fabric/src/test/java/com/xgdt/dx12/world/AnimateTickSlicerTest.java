@@ -1,0 +1,90 @@
+package com.xgdt.dx12.world;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
+
+import java.util.concurrent.atomic.AtomicInteger;
+import org.junit.jupiter.api.Test;
+
+class AnimateTickSlicerTest {
+
+    @Test
+    void runsExact667PairsAcrossSlices() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(8);
+        Object world = new Object();
+        Object marker = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        AnimateTickSlicer.PairTicker ticker = (x, y, z, target) -> {
+            assertEquals(10, x);
+            assertEquals(64, y);
+            assertEquals(-20, z);
+            assertEquals(marker, target);
+            calls.incrementAndGet();
+        };
+
+        slicer.beginTick(world, 10, 64, -20, marker, ticker);
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, slicer.remaining());
+        assertEquals(84, slicer.budget()); // ceil(667 / 8)
+
+        int total = 0;
+        for (int i = 0; i < 8; i++) {
+            total += slicer.drainSlice(world, ticker);
+        }
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, total);
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
+        assertEquals(0, slicer.drainSlice(world, ticker));
+        assertFalse(slicer.hasRemaining());
+    }
+
+    @Test
+    void flushesRemainingPairsWhenNextTickStartsEarly() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(8);
+        Object world = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        AnimateTickSlicer.PairTicker ticker = (x, y, z, target) -> calls.incrementAndGet();
+
+        slicer.beginTick(world, 0, 0, 0, null, ticker);
+        assertEquals(84, slicer.drainSlice(world, ticker));
+        assertEquals(84, slicer.drainSlice(world, ticker));
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK - 168, slicer.remaining());
+
+        // Starting the next tick must flush all leftover pairs before resetting to 667.
+        slicer.beginTick(world, 1, 2, 3, null, ticker);
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, slicer.remaining());
+    }
+
+    @Test
+    void clearsWithoutTickingOnWorldChangeOrUnload() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(4);
+        Object worldA = new Object();
+        Object worldB = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        AnimateTickSlicer.PairTicker ticker = (x, y, z, target) -> calls.incrementAndGet();
+
+        slicer.beginTick(worldA, 0, 0, 0, new Object(), ticker);
+        assertEquals(0, slicer.drainSlice(worldB, ticker));
+        assertFalse(slicer.hasRemaining());
+        assertNull(slicer.activeLevel());
+        assertEquals(0, calls.get());
+
+        slicer.beginTick(worldB, 0, 0, 0, new Object(), ticker);
+        slicer.clear();
+        assertFalse(slicer.hasRemaining());
+        assertNull(slicer.activeLevel());
+        assertEquals(0, calls.get());
+    }
+
+    @Test
+    void slicesOneFlushesAllPairsImmediately() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(1);
+        Object world = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        AnimateTickSlicer.PairTicker ticker = (x, y, z, target) -> calls.incrementAndGet();
+
+        slicer.beginTick(world, 5, 5, 5, null, ticker);
+        assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
+        assertFalse(slicer.hasRemaining());
+    }
+}

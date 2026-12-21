@@ -2,6 +2,7 @@
 #include "dx12_pso_cache.h"
 #include "dx12_rt_scene.h"
 #include "dx12_reflex.h"
+#include "dx12_scene.h"
 #include "ngx_dlss.h"
 #include "ngx_dlss_render.h"
 
@@ -692,16 +693,8 @@ constexpr UINT kDrawHeapSections = 4;
 // remain in drawHeap so no SetDescriptorHeaps switch is needed.
 constexpr UINT kBlitSrvSlotsPerSection = 2;
 constexpr UINT kBlitSrvHeapBase = kDrawHeapPerFrame * kDrawHeapSections;
-// Wave 2: shared drawHeap partitions for all 7 GPU-native engines (7,984 slots).
-constexpr UINT kGpuHeapBase          = kBlitSrvHeapBase + kDrawHeapSections * kBlitSrvSlotsPerSection;
-constexpr UINT kGpuTerrainDescBase   = kGpuHeapBase;
-constexpr UINT kGpuEntitiesDescBase  = kGpuTerrainDescBase   + kGpuTerrainDescCount;
-constexpr UINT kGpuItemsDescBase     = kGpuEntitiesDescBase  + kGpuEntitiesDescCount;
-constexpr UINT kGpuParticlesDescBase = kGpuItemsDescBase     + kGpuItemsDescCount;
-constexpr UINT kGpuWeatherDescBase   = kGpuParticlesDescBase + kGpuParticlesDescCount;
-constexpr UINT kGpuUiTextDescBase    = kGpuWeatherDescBase   + kGpuWeatherDescCount;
-constexpr UINT kGpuAnimTexDescBase   = kGpuUiTextDescBase    + kGpuUiTextDescCount;
-constexpr UINT kDrawHeapSize         = kGpuHeapBase + kGpuHeapTotalDescs;
+// GPU-native engines use dx12_scene's global bindlessHeap; reclaimed 8,864 drawHeap slots.
+constexpr UINT kDrawHeapSize         = kBlitSrvHeapBase + kDrawHeapSections * kBlitSrvSlotsPerSection;
 static_assert(kDrawHeapSize <= 1000000, "drawHeap exceeds D3D12 Tier-1 CBV_SRV_UAV limit");
 
 struct BlitSrvCacheEntry {
@@ -1676,6 +1669,7 @@ void destroyDevice() {
     stopAndJoinDestroyer();
     gHeapPool.shutdown();
     psocache::shutdown();
+    scene::shutdown();
     gAdapter3.Reset();
     resetDxrDemo();
     rtResetAll();
@@ -3118,52 +3112,63 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
     return true;
 }
 
-UINT64 submitCommandList(CommandContext* ctx, std::string& err) {
-    if (!ctx) { err = "submitCommandList: null ctx"; return 0; }
+UINT64 submitCommandListSlot(CommandContext* ctx, UINT listSlot,
+    Dx12Surface* surface, int backBufferIdx, bool alreadyClosed, std::string& err) {
+    if (!ctx) { err = "submitCommandListSlot: null ctx"; return 0; }
+    if (listSlot >= ctx->ringSize || listSlot >= kMaxCommandRing) {
+        err = "submitCommandListSlot: invalid listSlot"; return 0;
+    }
     // P33 fix：命令列表未打开说明本帧没有任何录制内容。此时若仍执行
     // ExecuteCommandLists，会把**上一条已提交的命令列表**再执行一遍
     // （D3D12 中重复执行同一条 list 是合法的，但会重复写入同一批资源）。
     // 这里按“空帧”处理：不执行，但仍返回当前 queue fence 让调用方继续 present。
-    if (!ctx->listOpen) {
-        dbgLog("submitCommandList: no open list — skip execute (empty frame) ctx=%p", (void*)ctx);
-        UINT64 qfv = gCtx.queueFenceValue.load(std::memory_order_acquire);
-        return qfv > 0 ? qfv : 1;
+    if (!alreadyClosed) {
+        if (!ctx->listOpen) {
+            dbgLog("submitCommandList: no open list — skip execute (empty frame) ctx=%p", (void*)ctx);
+            UINT64 qfv = gCtx.queueFenceValue.load(std::memory_order_acquire);
+            return qfv > 0 ? qfv : 1;
+        }
+        if (!endCommandList(ctx, err)) return 0;
     }
-    if (!endCommandList(ctx, err)) return 0;
+    ID3D12GraphicsCommandList* targetList = ctx->commandLists[listSlot].Get();
+    if (!targetList) {
+        err = "submitCommandListSlot: null command list"; return 0;
+    }
     UINT64 value = ctx->fenceValue + 1;
     // P15 诊断：每 30 帧打印 submit 摘要（含 fence 值 + queueFence）
     if (gLogLevel >= 2 && (value % 30ULL) == 1) {
-        dbgLogInfo("submitCommandList: frame=%llu ctx=%p queueFence=%llu",
-            (unsigned long long)value, (void*)ctx,
+        dbgLogInfo("submitCommandList: frame=%llu ctx=%p slot=%u queueFence=%llu",
+            (unsigned long long)value, (void*)ctx, (unsigned)listSlot,
             (unsigned long long)gCtx.queueFenceValue.load(std::memory_order_relaxed));
     }
-    DBG_LOG_DEBUG("submit: ExecuteCommandLists enter (v->%llu)", (unsigned long long)value);
-    ID3D12CommandList* lists[] = { ctx->commandList };
+    DBG_LOG_DEBUG("submit: ExecuteCommandLists enter (v->%llu slot=%u)",
+        (unsigned long long)value, (unsigned)listSlot);
+    ID3D12CommandList* lists[] = { targetList };
     gCtx.queue->ExecuteCommandLists(1, lists);
     value = ++ctx->fenceValue;
-    // P55：记录本槽位（currentListSlot）最后一次提交的 per-list fence，供 3 帧后
+    // P55：记录本槽位（listSlot）最后一次提交的 per-list fence，供 3 帧后
     // 的 beginCommandList 等待该槽位 GPU 执行完成后再 Reset 其 list/allocator。
-    ctx->slotFence[ctx->currentListSlot] = value;
+    ctx->slotFence[listSlot] = value;
     // Single FIFO queue: merge per-list and global queue fence signals into one
     // Signal(gCtx.queueFence, qv). ctx->fenceValue remains the per-context counter.
     const UINT64 qv = gCtx.queueFenceValue.fetch_add(1, std::memory_order_acq_rel) + 1;
     if (FAILED(gCtx.queue->Signal(gCtx.queueFence.Get(), qv))) {
         err = "submitCommandList: Signal(queue) failed"; return 0;
     }
-    ctx->slotQueueFence[ctx->currentListSlot] = qv;
+    ctx->slotQueueFence[listSlot] = qv;
     ctx->lastSubmitQueueFence = qv;
     ctx->prevFenceValue = value;
     if (gLogLevel >= 3) {
-        dbgLogDebug("renderThread: submitCommandList done ctx=%p value=%llu qf=%llu lastQF=%llu",
-            (void*)ctx, (unsigned long long)value, (unsigned long long)qv,
+        dbgLogDebug("renderThread: submitCommandList done ctx=%p slot=%u value=%llu qf=%llu lastQF=%llu",
+            (void*)ctx, (unsigned)listSlot, (unsigned long long)value, (unsigned long long)qv,
             (unsigned long long)ctx->lastSubmitQueueFence);
     }
     // P18：记录 per-backbuffer fence 值，供 acquireSurface 按需同步（非阻塞）。
     // submit 本身不等待 GPU，改为在 acquireSurface 中检查重用的 back buffer
     // 是否仍被 GPU 使用（上次 blit 未完成时等待），避免渲染线程阻塞导致鼠标卡顿。
-    Dx12Surface* s = getActiveSurface();
+    Dx12Surface* s = surface ? surface : getActiveSurface();
     if (s) {
-        int idx = s->currentImageIndex;
+        const int idx = (backBufferIdx >= 0) ? backBufferIdx : s->currentImageIndex;
         if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
             s->surfaceFences[(size_t)idx].store(qv, std::memory_order_release);
         }
@@ -3171,6 +3176,11 @@ UINT64 submitCommandList(CommandContext* ctx, std::string& err) {
     DBG_LOG_DEBUG("submit: done v=%llu qf=%llu", (unsigned long long)value,
         (unsigned long long)qv);
     return qv;
+}
+
+UINT64 submitCommandList(CommandContext* ctx, std::string& err) {
+    if (!ctx) { err = "submitCommandList: null ctx"; return 0; }
+    return submitCommandListSlot(ctx, ctx->currentListSlot, nullptr, -1, false, err);
 }
 
 // Wave 12C+: QPC-bounded _mm_pause() spin-poll before kernel SetEventOnCompletion +
@@ -7890,6 +7900,191 @@ void destroyFrameGenResources() {
 // ---------------------------------------------------------------------------
 namespace {
 
+static inline bool spscRingEnabled() {
+    static const bool sEnabled = []() {
+        const char* env = std::getenv("DX12_SPSC_RING");
+        if (!env || !*env) return true;  // default ON
+        return env[0] != '0';
+    }();
+    return sEnabled;
+}
+
+static const LONGLONG kAsyncEventSpinBudgetUs = readEnvClampedUs("DX12_SPIN_ASYNC_US", 250);
+static const LONGLONG kPresentSpinBudgetUs = readEnvClampedUs("DX12_SPIN_PRESENT_US", 200);
+static const LONGLONG kRenderWakeSpinBudgetUs = readEnvClampedUs("DX12_SPIN_WAKE_US", 200);
+
+enum class SubmitKind : uint8_t {
+    Frame = 0,
+    Flush = 1,
+    Shutdown = 2,
+};
+
+struct SubmitEntry {
+    SubmitKind kind = SubmitKind::Frame;
+    bool hasClosedList = false;
+    uint16_t _pad = 0;
+    UINT listSlot = 0;
+    int backBufferIdx = -1;
+    CommandContext* ctx = nullptr;
+    Dx12Surface* surface = nullptr;
+    UINT64 seq = 0;
+};
+
+struct SpscSubmitRing {
+    static constexpr size_t kCap = 8;
+    static constexpr size_t kMask = kCap - 1;
+
+    alignas(64) std::atomic<uint64_t> head{0};            // producer writes, consumer reads
+    alignas(64) std::atomic<uint64_t> tail{0};            // consumer writes, producer reads
+    alignas(64) std::atomic<uint64_t> submittedSeq{0};    // consumer writes after Execute+Signal
+    alignas(64) std::atomic<uint64_t> presentedSeq{0};    // consumer writes after Present
+    alignas(64) std::atomic<uint64_t> lastEnqueuedSeq{0}; // producer writes after enqueue
+    alignas(64) std::atomic<bool> consumerSleeping{false};
+    alignas(64) std::atomic<bool> producerSleeping{false};
+    alignas(64) SubmitEntry entries[kCap]{};
+
+    HANDLE evtWork = nullptr;   // auto-reset: wake consumer on empty->non-empty or shutdown
+    HANDLE evtSpace = nullptr;  // auto-reset: wake producer on space / submittedSeq / presentedSeq
+    uint64_t nextSeq = 0;       // producer-only monotonic sequence
+
+    void reset() {
+        head.store(0, std::memory_order_relaxed);
+        tail.store(0, std::memory_order_relaxed);
+        submittedSeq.store(0, std::memory_order_relaxed);
+        presentedSeq.store(0, std::memory_order_relaxed);
+        lastEnqueuedSeq.store(0, std::memory_order_relaxed);
+        consumerSleeping.store(false, std::memory_order_relaxed);
+        producerSleeping.store(false, std::memory_order_relaxed);
+        nextSeq = 0;
+        for (size_t i = 0; i < kCap; ++i) entries[i] = SubmitEntry{};
+    }
+
+    inline void notifyConsumer() {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (consumerSleeping.load(std::memory_order_acquire) && evtWork) {
+            SetEvent(evtWork);
+        }
+    }
+
+    inline void notifyProducer() {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (producerSleeping.load(std::memory_order_acquire) && evtSpace) {
+            SetEvent(evtSpace);
+        }
+    }
+
+    inline bool tryPop(SubmitEntry& out) {
+        const uint64_t t = tail.load(std::memory_order_relaxed);
+        const uint64_t h = head.load(std::memory_order_acquire);
+        if (t == h) return false;
+        out = entries[t & kMask];
+        tail.store(t + 1, std::memory_order_release);
+        notifyProducer();
+        return true;
+    }
+
+    inline bool waitForSeq(const std::atomic<uint64_t>& seqAtom, uint64_t target,
+        uint64_t timeoutMs, LONGLONG spinBudgetUs) {
+        if (target == 0 || seqAtom.load(std::memory_order_acquire) >= target) return true;
+        if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+        if (timeoutMs > 0 && spinBudgetUs > 0) {
+            const LONGLONG deadline = qpcNow() + usToQpcTicks(spinBudgetUs);
+            for (unsigned iter = 1;; ++iter) {
+                cpuSpinPause();
+                if (seqAtom.load(std::memory_order_acquire) >= target) return true;
+                if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+                if ((iter & 63u) == 0u && qpcNow() >= deadline) break;
+            }
+        }
+        const double startMs = nowMs();
+        while (seqAtom.load(std::memory_order_acquire) < target) {
+            if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+            const double elapsed = nowMs() - startMs;
+            if (elapsed >= (double)timeoutMs) return false;
+            const DWORD remain = (DWORD)std::max(1.0, (double)timeoutMs - elapsed);
+            producerSleeping.store(true, std::memory_order_seq_cst);
+            if (seqAtom.load(std::memory_order_acquire) >= target ||
+                !gRenderRunning.load(std::memory_order_acquire)) {
+                producerSleeping.store(false, std::memory_order_relaxed);
+                return seqAtom.load(std::memory_order_acquire) >= target;
+            }
+            if (evtSpace) WaitForSingleObject(evtSpace, remain);
+            producerSleeping.store(false, std::memory_order_relaxed);
+        }
+        return true;
+    }
+
+    inline bool push(SubmitEntry entry, uint64_t timeoutMs = 5000) {
+        const uint64_t h = head.load(std::memory_order_relaxed);
+        if (h - tail.load(std::memory_order_acquire) >= kCap) {
+            if (kAsyncEventSpinBudgetUs > 0) {
+                const LONGLONG deadline = qpcNow() + usToQpcTicks(kAsyncEventSpinBudgetUs);
+                for (unsigned iter = 1;; ++iter) {
+                    cpuSpinPause();
+                    if (h - tail.load(std::memory_order_acquire) < kCap) break;
+                    if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+                    if ((iter & 63u) == 0u && qpcNow() >= deadline) break;
+                }
+            }
+            const double startMs = nowMs();
+            while (h - tail.load(std::memory_order_acquire) >= kCap) {
+                if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+                const double elapsed = nowMs() - startMs;
+                if (elapsed >= (double)timeoutMs) return false;
+                const DWORD remain = (DWORD)std::max(1.0, (double)timeoutMs - elapsed);
+                producerSleeping.store(true, std::memory_order_seq_cst);
+                if (h - tail.load(std::memory_order_acquire) < kCap ||
+                    !gRenderRunning.load(std::memory_order_acquire)) {
+                    producerSleeping.store(false, std::memory_order_relaxed);
+                    break;
+                }
+                if (evtSpace) WaitForSingleObject(evtSpace, remain);
+                producerSleeping.store(false, std::memory_order_relaxed);
+            }
+            if (h - tail.load(std::memory_order_acquire) >= kCap) return false;
+        }
+        if (entry.kind != SubmitKind::Shutdown) {
+            entry.seq = ++nextSeq;
+            entries[h & kMask] = entry;
+            lastEnqueuedSeq.store(entry.seq, std::memory_order_release);
+        } else {
+            entry.seq = nextSeq;
+            entries[h & kMask] = entry;
+        }
+        head.store(h + 1, std::memory_order_release);
+        notifyConsumer();
+        return true;
+    }
+};
+
+SpscSubmitRing gSpscRing;
+
+// Dynamic MMCSS registration ("Games") via avrt.dll — no extra linker lib needed.
+struct MmcssGuard {
+    using SetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
+    using RevertFn = BOOL(WINAPI*)(HANDLE);
+    HANDLE handle = nullptr;
+    RevertFn revertFn = nullptr;
+    MmcssGuard() {
+        static HMODULE sAvrt = LoadLibraryW(L"avrt.dll");
+        if (!sAvrt) return;
+        static SetFn sSet = reinterpret_cast<SetFn>(
+            GetProcAddress(sAvrt, "AvSetMmThreadCharacteristicsW"));
+        static RevertFn sRevert = reinterpret_cast<RevertFn>(
+            GetProcAddress(sAvrt, "AvRevertMmThreadCharacteristics"));
+        if (!sSet || !sRevert) return;
+        DWORD taskIdx = 0;
+        HANDLE h = sSet(L"Games", &taskIdx);
+        if (h) {
+            handle = h;
+            revertFn = sRevert;
+        }
+    }
+    ~MmcssGuard() {
+        if (handle && revertFn) revertFn(handle);
+    }
+};
+
 // 四阶段 Windows events（gEvtBeginFrame 为 auto-reset，其余为 manual-reset）
 HANDLE gEvtBeginFrame     = nullptr;  // 主线程→渲染线程：开始新帧
 HANDLE gEvtRecordingReady = nullptr;  // 渲染线程→主线程：可以 push 命令了
@@ -7900,9 +8095,6 @@ std::atomic<bool> gSubmitDoneReady{false};
 std::atomic<bool> gRecordingReadyFlag{false};
 std::atomic<bool> gBeginFrameFlag{false};
 std::atomic<bool> gCommandsReadyFlag{false};
-static const LONGLONG kAsyncEventSpinBudgetUs = readEnvClampedUs("DX12_SPIN_ASYNC_US", 250);
-static const LONGLONG kPresentSpinBudgetUs = readEnvClampedUs("DX12_SPIN_PRESENT_US", 200);
-static const LONGLONG kRenderWakeSpinBudgetUs = readEnvClampedUs("DX12_SPIN_WAKE_US", 200);
 
 // P48（多帧飞行）：Present 完成护栏。
 // 主线程不再每帧等 Present 返回，因此它可能在上一帧 Present 尚未完成时就去
@@ -7916,43 +8108,384 @@ UINT64 gSubmittedFrames = 0;   // 已完成 ExecuteCommandLists 的帧数
 UINT64 gPresentedFrames = 0;   // 已完成 Present 的帧数
 std::atomic<UINT64> gSubmittedFramesAtomic{0};
 
+// Post-submit Present + DLSS-G/FG + profiling + deferred destroy maintenance.
+// Shared between SPSC ring mode and legacy gEvt* ping-pong mode.
+static void renderThreadFinishFrame(
+    CommandContext* ctx, Dx12Surface* s, int bbIdx, int submitSlot, UINT64 value,
+    bool sProf, double tProfWait0, double tProfWait1, double tProfSubmit1,
+    double idleWaitMs = 0.0, bool spscMode = false) {
+    static constexpr size_t kProfWindow = 300;
+    static UINT64 sProfFrames = 0;
+    static double sProfWaitCmdMs = 0.0, sProfIdleWaitMs = 0.0, sProfSubmitMs = 0.0, sProfPresentMs = 0.0, sProfTotalMs = 0.0;
+    static double sProfBeginWaitMs = 0.0;
+    static float sProfWaitBuf[kProfWindow]{};
+    static float sProfIdleWaitBuf[kProfWindow]{};
+    static float sProfExecBuf[kProfWindow]{};
+    static float sProfPresentBuf[kProfWindow]{};
+    static float sProfTotalBuf[kProfWindow]{};
+    static float sProfBeginWaitBuf[kProfWindow]{};
+
+    // ---- DLSS-G：依次 Present 生成帧 + 保留的真实帧 ----
+    std::vector<int> dlssPresented;
+    bool dlssHandledPresent = false;
+    if (s) {
+        std::string dlssErr;
+        if (ngxDlssPresentGeneratedFrames(s, ctx, dlssPresented, dlssErr)) {
+            dlssHandledPresent = true;
+        } else if (!dlssErr.empty()) {
+            static std::string lastDlssPresentErr;
+            if (dlssErr != lastDlssPresentErr) {
+                lastDlssPresentErr = dlssErr;
+                dbgLog("renderThread: DLSS-G present: %s", dlssErr.c_str());
+            }
+        }
+    }
+
+    // ---- 图形增强：帧生成（自研运动补偿插值，非 NVIDIA DLSS-G）----
+    bool fgWillDraw = false;
+    int fgFrames = 1;
+    float fgWeight = 0.5f;
+    NgxDlssFrameMotion fgMotion{};
+    bool hasFgMotion = false;
+    {
+        int fgMode = 0;
+        getFrameGenParams(fgMode, fgWeight, fgFrames);
+        ++gFrameGen.realFrameCounter;
+        if (fgMode == 1 && s && !dlssHandledPresent && !ngxDlssIsFgActive()
+            && ngxDlssIsSoftwareFgActive()) {
+            std::string fgErr;
+            if (!fgEnsure(s, fgErr)) {
+                static bool fgLogged = false;
+                if (!fgLogged) { fgLogged = true; dbgLog("frameGen: ensure FAILED: %s", fgErr.c_str()); }
+            } else {
+                bool canInterp = false;
+                if (fgCapture(s, canInterp, fgErr, bbIdx)) fgWillDraw = canInterp;
+                else {
+                    static bool fgLoggedCap = false;
+                    if (!fgLoggedCap) { fgLoggedCap = true; dbgLog("frameGen: capture FAILED: %s", fgErr.c_str()); }
+                }
+                hasFgMotion = ngxDlssGetSoftwareFgMotion(submitSlot, fgMotion);
+            }
+        }
+    }
+
+    // ---- 图形增强：帧生成（先 present prev→cur 插值帧，最后 present 真实帧）----
+    std::vector<int> fgPresented;
+    bool fgHandledPresent = false;
+    if (fgWillDraw && !dlssHandledPresent) {
+        Dx12Surface* fgSurface = s ? s : getActiveSurface();
+        const int count = std::max(1, std::min(5, fgFrames));
+        bool anyPresented = false;
+        bool genOk = true;
+        beginFrameGenPacing(count + 1);
+        (void)fgWeight;
+        for (int i = 1; i <= count; ++i) {
+            const float t = (float)i / (float)(count + 1);
+            paceFrameGenPresent(i - 1);
+            int fgIdx = -1;
+            std::string fgErr;
+            if (!fgDraw(fgSurface, t, hasFgMotion ? &fgMotion : nullptr,
+                    submitSlot, fgIdx, fgErr)) {
+                static bool fgLoggedDraw = false;
+                if (!fgLoggedDraw) { fgLoggedDraw = true; dbgLog("frameGen: draw FAILED: %s", fgErr.c_str()); }
+                genOk = false;
+                break;
+            }
+            presentSurfaceInterpolated(fgSurface);
+            if (fgIdx >= 0) fgPresented.push_back(fgIdx);
+            anyPresented = true;
+        }
+        if (genOk) {
+            paceFrameGenPresent(count);
+            int realIdx = -1;
+            std::string fgErr;
+            if (fgDraw(fgSurface, 1.0f, nullptr, submitSlot, realIdx, fgErr)) {
+                presentSurface(fgSurface, realIdx);
+                if (realIdx >= 0) fgPresented.push_back(realIdx);
+                fgHandledPresent = true;
+            } else {
+                static bool fgLoggedReal = false;
+                if (!fgLoggedReal) { fgLoggedReal = true; dbgLog("frameGen: real draw FAILED: %s", fgErr.c_str()); }
+                fgHandledPresent = anyPresented;
+            }
+        } else {
+            fgHandledPresent = anyPresented;
+        }
+    }
+
+    // present（presentSurface 返回 void）
+    dbgLogDebug("renderThread: about to presentSurface qf=%llu bbIdx=%d dlss=%d fg=%d",
+        (unsigned long long)gCtx.queueFenceValue, bbIdx,
+        (int)dlssHandledPresent, (int)fgHandledPresent);
+    if (!dlssHandledPresent && !fgHandledPresent) {
+        const double tPresentStart = nowMs();
+        presentSurface(s ? s : getActiveSurface(), bbIdx);
+        const double presentElapsedMs = nowMs() - tPresentStart;
+        if (presentElapsedMs > 50.0) {
+            static std::atomic<ULONGLONG> sLastSlowPresentLogMs{0};
+            const ULONGLONG now = GetTickCount64();
+            ULONGLONG prev = sLastSlowPresentLogMs.load(std::memory_order_relaxed);
+            if (now - prev >= 2000 && sLastSlowPresentLogMs.compare_exchange_strong(prev, now)) {
+                const UINT64 qf = gCtx.queueFenceValue.load(std::memory_order_relaxed);
+                const UINT64 done = gCtx.queueFence ? gCtx.queueFence->GetCompletedValue() : 0ULL;
+                fprintf(stderr, "[dx12] [W11] slow Present: %.1fms (submitted=%llu presented=%llu qf=%llu completed=%llu)\n",
+                    presentElapsedMs,
+                    (unsigned long long)gSubmittedFrames,
+                    (unsigned long long)gPresentedFrames,
+                    (unsigned long long)qf,
+                    (unsigned long long)done);
+                fflush(stderr);
+                dbgLog("[W11] slow Present: %.1fms (submitted=%llu presented=%llu qf=%llu completed=%llu)",
+                    presentElapsedMs,
+                    (unsigned long long)gSubmittedFrames,
+                    (unsigned long long)gPresentedFrames,
+                    (unsigned long long)qf,
+                    (unsigned long long)done);
+            }
+        }
+    }
+
+    if (sProf) {
+        const double tProfPresent1 = nowMs();
+        const double wMs = tProfWait1 - tProfWait0;
+        const double eMs = tProfSubmit1 - tProfWait1;
+        const double pMs = tProfPresent1 - tProfSubmit1;
+        const double totMs = tProfPresent1 - tProfWait0;
+        const double bwMs = gLastBeginCmdWaitMs.exchange(0.0, std::memory_order_relaxed);
+        const size_t slot = (size_t)(sProfFrames % kProfWindow);
+        sProfWaitBuf[slot] = (float)wMs;
+        sProfIdleWaitBuf[slot] = (float)idleWaitMs;
+        sProfExecBuf[slot] = (float)eMs;
+        sProfPresentBuf[slot] = (float)pMs;
+        sProfTotalBuf[slot] = (float)totMs;
+        sProfBeginWaitBuf[slot] = (float)bwMs;
+        sProfWaitCmdMs += wMs;
+        sProfIdleWaitMs += idleWaitMs;
+        sProfSubmitMs += eMs;
+        sProfPresentMs += pMs;
+        sProfTotalMs += totMs;
+        sProfBeginWaitMs += bwMs;
+        if (++sProfFrames % kProfWindow == 0) {
+            const double inv = 1.0 / (double)kProfWindow;
+            auto calcStats = [](const float* src, float& p50, float& p95, float& p99, float& p999, float& mx) {
+                float tmp[kProfWindow];
+                std::memcpy(tmp, src, sizeof(tmp));
+                std::sort(tmp, tmp + kProfWindow);
+                p50  = tmp[kProfWindow / 2];
+                p95  = tmp[(kProfWindow * 95) / 100];
+                p99  = tmp[(kProfWindow * 99) / 100];
+                p999 = tmp[(kProfWindow * 999) / 1000];
+                mx   = tmp[kProfWindow - 1];
+            };
+            float wp50, wp95, wp99, wp999, wmax;
+            float ip50, ip95, ip99, ip999, imax;
+            float ep50, ep95, ep99, ep999, emax;
+            float pp50, pp95, pp99, pp999, pmax;
+            float tp50, tp95, tp99, tp999, tmax;
+            float bp50, bp95, bp99, bp999, bmax;
+            calcStats(sProfWaitBuf, wp50, wp95, wp99, wp999, wmax);
+            calcStats(sProfIdleWaitBuf, ip50, ip95, ip99, ip999, imax);
+            calcStats(sProfExecBuf, ep50, ep95, ep99, ep999, emax);
+            calcStats(sProfPresentBuf, pp50, pp95, pp99, pp999, pmax);
+            calcStats(sProfTotalBuf, tp50, tp95, tp99, tp999, tmax);
+            calcStats(sProfBeginWaitBuf, bp50, bp95, bp99, bp999, bmax);
+            const double low1Fps  = (tp99  > 0.0001f) ? (1000.0 / (double)tp99)  : 0.0;
+            const double low01Fps = (tp999 > 0.0001f) ? (1000.0 / (double)tp999) : 0.0;
+            dbgLog("P3-native prof n=%zu: "
+                "waitCmd(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "idleWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "exec(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "present(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "beginCmdWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "total(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "1%%low=%.1ffps 0.1%%low=%.1ffps",
+                kProfWindow,
+                sProfWaitCmdMs * inv, wp50, wp95, wp99, wp999, wmax,
+                sProfIdleWaitMs * inv, ip50, ip95, ip99, ip999, imax,
+                sProfSubmitMs * inv, ep50, ep95, ep99, ep999, emax,
+                sProfPresentMs * inv, pp50, pp95, pp99, pp999, pmax,
+                sProfBeginWaitMs * inv, bp50, bp95, bp99, bp999, bmax,
+                sProfTotalMs * inv, tp50, tp95, tp99, tp999, tmax,
+                low1Fps, low01Fps);
+            sProfWaitCmdMs = sProfIdleWaitMs = sProfSubmitMs = sProfPresentMs = sProfTotalMs = sProfBeginWaitMs = 0.0;
+        }
+    }
+
+    if (dlssHandledPresent && s && s->swapChain) {
+        s->cachedNextBackBufferIndex.store(
+            static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
+    }
+    {
+        std::lock_guard<std::mutex> lk(gPresentMtx);
+        ++gPresentedFrames;
+        gPresentedFramesAtomic.store(gPresentedFrames, std::memory_order_release);
+    }
+    gPresentCv.notify_all();
+
+    if (!dlssPresented.empty()) {
+        UINT64 pv = signalQueueFence();
+        if (s) {
+            for (int idx : dlssPresented) {
+                if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
+                    s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
+                }
+            }
+        }
+    } else if (s && !fgPresented.empty()) {
+        UINT64 pv = signalQueueFence();
+        if (bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
+            s->surfacePresentFences[(size_t)bbIdx].store(pv, std::memory_order_release);
+        }
+        for (int idx : fgPresented) {
+            if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
+                s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
+            }
+        }
+    } else if (s && bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
+        s->surfacePresentFences[(size_t)bbIdx].store(value, std::memory_order_release);
+    }
+
+    dbgLogDebug("renderThread: post-present qf=%llu openList=%d",
+        (unsigned long long)gCtx.queueFenceValue.load(std::memory_order_relaxed),
+        gOpenListCount.load(std::memory_order_relaxed));
+    // In SPSC mode, skip background deletes when frames are queued in the ring so
+    // pending frees never delay a ready frame; allow periodic flush every 60 frames
+    // only when not backlogged (<=1 queued entry).
+    const bool allowFlushDeletes = !spscMode || [&]() {
+        const uint64_t t = gSpscRing.tail.load(std::memory_order_relaxed);
+        const uint64_t h = gSpscRing.head.load(std::memory_order_acquire);
+        const uint64_t queued = (h >= t) ? (h - t) : 0;
+        return queued == 0 || (queued <= 1 && gPresentedFrames > 0 && (gPresentedFrames % 60) == 0);
+    }();
+    if (allowFlushDeletes) {
+        flushPendingDeletes(/*force=*/false, /*timeBudgeted=*/true);
+    }
+    if (gPresentedFrames > 0 && (gPresentedFrames % 60) == 0) {
+        gPsoFlushPending.store(true, std::memory_order_relaxed);
+        if ((gPresentedFrames % 120) == 0) {
+            gMaintTickFrame.store(gPresentedFrames, std::memory_order_relaxed);
+            if (sProf && (gPresentedFrames % 600) == 0) {
+                gDestroyProfPending.store(true, std::memory_order_relaxed);
+            }
+            gMaintTickPending.store(true, std::memory_order_release);
+        }
+        gDestroyCv.notify_one();
+    }
+}
+
 // 渲染线程函数
 static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
     // 主线程每帧都会阻塞等待本线程完成提交，因此本线程处于帧关键路径上。
     // Wave 9B: boost render/present thread to ABOVE_NORMAL so background chunk
     // meshing / GC workers cannot preempt frame submission or Present (1%/0.1% lows).
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    MmcssGuard mmcssGuard;
 
-    // Dynamic MMCSS registration ("Games") via avrt.dll — no extra linker lib needed.
-    struct MmcssGuard {
-        using SetFn = HANDLE(WINAPI*)(LPCWSTR, LPDWORD);
-        using RevertFn = BOOL(WINAPI*)(HANDLE);
-        HANDLE handle = nullptr;
-        RevertFn revertFn = nullptr;
-        MmcssGuard() {
-            static HMODULE sAvrt = LoadLibraryW(L"avrt.dll");
-            if (!sAvrt) return;
-            static SetFn sSet = reinterpret_cast<SetFn>(
-                GetProcAddress(sAvrt, "AvSetMmThreadCharacteristicsW"));
-            static RevertFn sRevert = reinterpret_cast<RevertFn>(
-                GetProcAddress(sAvrt, "AvRevertMmThreadCharacteristics"));
-            if (!sSet || !sRevert) return;
-            DWORD taskIdx = 0;
-            HANDLE h = sSet(L"Games", &taskIdx);
-            if (h) {
-                handle = h;
-                revertFn = sRevert;
-            }
-        }
-        ~MmcssGuard() {
-            if (handle && revertFn) revertFn(handle);
-        }
-    } mmcssGuard;
+    static const bool sProf = (getenv("DX12_PROF") != nullptr);
+    const bool useSpsc = spscRingEnabled();
 
     // P33 诊断：记录渲染线程 OS 线程 id，便于与崩溃报告里的 tid 对照，
     // 判断异常发生在渲染线程还是主线程。
-    dbgLogInfo("renderThread: started tid=%lu mmcss=%d",
-        (unsigned long)GetCurrentThreadId(), mmcssGuard.handle ? 1 : 0);
+    dbgLogInfo("renderThread: started tid=%lu mmcss=%d mode=%s",
+        (unsigned long)GetCurrentThreadId(), mmcssGuard.handle ? 1 : 0,
+        useSpsc ? "spsc" : "legacy-evt");
+
+    if (useSpsc) {
+        while (true) {
+            SubmitEntry entry{};
+            bool got = gSpscRing.tryPop(entry);
+            double idleWaitMs = 0.0;
+            if (!got) {
+                const double tIdle0 = sProf ? nowMs() : 0.0;
+                if (kRenderWakeSpinBudgetUs > 0) {
+                    const LONGLONG deadline = qpcNow() + usToQpcTicks(kRenderWakeSpinBudgetUs);
+                    for (unsigned iter = 1;; ++iter) {
+                        cpuSpinPause();
+                        if (gSpscRing.tryPop(entry)) { got = true; break; }
+                        if (!gRenderRunning.load(std::memory_order_acquire)) return 0;
+                        if ((iter & 63u) == 0u && qpcNow() >= deadline) break;
+                    }
+                }
+                while (!got) {
+                    if (!gRenderRunning.load(std::memory_order_acquire)) return 0;
+                    gSpscRing.consumerSleeping.store(true, std::memory_order_seq_cst);
+                    if (gSpscRing.tryPop(entry)) {
+                        gSpscRing.consumerSleeping.store(false, std::memory_order_relaxed);
+                        got = true;
+                        break;
+                    }
+                    if (!gRenderRunning.load(std::memory_order_acquire)) {
+                        gSpscRing.consumerSleeping.store(false, std::memory_order_relaxed);
+                        return 0;
+                    }
+                    WaitForSingleObject(gSpscRing.evtWork, 500);
+                    gSpscRing.consumerSleeping.store(false, std::memory_order_relaxed);
+                    got = gSpscRing.tryPop(entry);
+                }
+                if (sProf) idleWaitMs = nowMs() - tIdle0;
+            }
+
+            if (entry.kind == SubmitKind::Shutdown) {
+                gSpscRing.notifyProducer();
+                return 0;
+            }
+            if (entry.kind == SubmitKind::Flush) {
+                gSpscRing.submittedSeq.store(entry.seq, std::memory_order_release);
+                gSpscRing.presentedSeq.store(entry.seq, std::memory_order_release);
+                gSpscRing.notifyProducer();
+                continue;
+            }
+
+            CommandContext* ctx = entry.ctx;
+            Dx12Surface* s = entry.surface ? entry.surface : getActiveSurface();
+            const int bbIdx = entry.backBufferIdx;
+            const int submitSlot = (int)entry.listSlot;
+            const double tProfWait1 = sProf ? nowMs() : 0.0;
+
+            UINT64 value = 0;
+            if (!ctx) {
+                dbgLog("renderThread(spsc): null ctx");
+            } else if (!entry.hasClosedList) {
+                UINT64 qfv = gCtx.queueFenceValue.load(std::memory_order_acquire);
+                value = qfv > 0 ? qfv : 1;
+            } else {
+                std::string submitErr;
+                value = submitCommandListSlot(ctx, entry.listSlot, s, bbIdx, true, submitErr);
+                if (value == 0) {
+                    dbgLog("renderThread(spsc): submitCommandListSlot FAILED: %s", submitErr.c_str());
+                }
+            }
+            const double tProfSubmit1 = sProf ? nowMs() : 0.0;
+
+            if (value == 0) {
+                if (s && bbIdx >= 0) {
+                    s->cachedNextBackBufferIndex.store(bbIdx, std::memory_order_release);
+                }
+                gSpscRing.submittedSeq.store(entry.seq, std::memory_order_release);
+                gSpscRing.presentedSeq.store(entry.seq, std::memory_order_release);
+                gSpscRing.notifyProducer();
+                continue;
+            }
+
+            if (entry.hasClosedList) {
+                reflexRecordSubmitFence(reflexSubmittedFrameId(), value);
+            }
+            gAsyncOwnsPresent.store(true, std::memory_order_release);
+            {
+                std::lock_guard<std::mutex> lk(gPresentMtx);
+                ++gSubmittedFrames;
+                gSubmittedFramesAtomic.store(gSubmittedFrames, std::memory_order_release);
+            }
+            gSpscRing.submittedSeq.store(entry.seq, std::memory_order_release);
+            gSpscRing.notifyProducer();
+
+            renderThreadFinishFrame(ctx, s, bbIdx, submitSlot, value,
+                sProf, tProfWait1, tProfWait1, tProfSubmit1, idleWaitMs, /*spscMode=*/true);
+
+            gSpscRing.presentedSeq.store(entry.seq, std::memory_order_release);
+            gSpscRing.notifyProducer();
+        }
+    }
 
     while (true) {
         // 步骤 1：等待主线程请求开始新帧（先短自旋原子标志，再 500ms 超时等待）
@@ -7989,21 +8522,7 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         if (!ctx) continue;
         std::string err;
 
-        // P33 fix（帧序倒置修复）：命令录制发生在主线程调用 submit() **之前**，
-        // 因此渲染线程绝不能再 Reset allocator / command list —— 那会把主线程刚录制
-        // 的全部命令（render pass / clear / blit / draw）丢掉，back buffer 永远不被
-        // 写入，Present 只能显示未初始化内容（窗口闪烁各种颜色的根因）。
-        //
-        // 现在本线程只负责：Close + ExecuteCommandLists + Present。
-        // allocator 的 Reset 与列表 begin 由主线程在帧开始时调用 beginCommandList
-        // 完成（内部按 fenceValue-2 等待 allocator 不再被 GPU 占用）。
-        // P30/P45：以下握手日志处于**每帧关键路径**（主线程阻塞等待本线程），
-        // 且发生在 SetEvent(RecordingReady) 之前——stderr/文件写会直接拉长主线程
-        // 的等待时间。默认日志级别（WARN=1）下必须静默，故降为 DEBUG（级别 3）。
         dbgLogDebug("renderThread: wake ctx=%p listOpen=%d", (void*)ctx, ctx->listOpen);
-
-        // 步骤 2/3：acquireSurface 与 GPU fence 等待均已移交主线程
-        // （dx12AcquireSurface + beginCommandList），本线程不再触碰 allocator/list。
 
         // 步骤 5：通知主线程命令已可提交
         dbgLogDebug("renderThread: signaling recordingReady ctx=%p", (void*)ctx);
@@ -8012,26 +8531,11 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
 
         // 步骤 6：等待主线程完成命令录制（超时保护：5s 后放弃当前帧）
         dbgLogDebug("renderThread: waiting for gEvtCommandsReady ctx=%p", (void*)ctx);
-        // P3-native 插桩（DX12_PROF=1）：把主线程观测到的 waitSubmit 拆成
-        // 「等主线程命令就绪 / Close+Execute+Signal / Present」三段，定位耗时归属。
-        // 使用固定大小静态数组（零堆分配），每 300 帧输出 avg / p50 / p95 / p99 / max。
-        static const bool sProf = (getenv("DX12_PROF") != nullptr);
-        static constexpr size_t kProfWindow = 300;
-        static UINT64 sProfFrames = 0;
-        static double sProfWaitCmdMs = 0.0, sProfSubmitMs = 0.0, sProfPresentMs = 0.0, sProfTotalMs = 0.0;
-        static double sProfBeginWaitMs = 0.0;
-        static float sProfWaitBuf[kProfWindow]{};
-        static float sProfExecBuf[kProfWindow]{};
-        static float sProfPresentBuf[kProfWindow]{};
-        static float sProfTotalBuf[kProfWindow]{};
-        static float sProfBeginWaitBuf[kProfWindow]{};
         const double tProfWait0 = sProf ? nowMs() : 0.0;
         int commandsWaitLoops = 0;
         for (;;) {
             if (!gRenderRunning) { destroySurfaceNoWaitIdle(getActiveSurface()); return 0; }
             bool cmdReady = false;
-            // gEvtCommandsReady is manual-reset and cleared by asyncRenderBeginFrame
-            // at the start of the next frame, so spin-wake needs no ResetEvent syscall.
             if (gCommandsReadyFlag.exchange(false, std::memory_order_acq_rel)) {
                 cmdReady = true;
             } else if (kRenderWakeSpinBudgetUs > 0) {
@@ -8057,13 +8561,10 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
                 break;
             }
             if (r == WAIT_TIMEOUT && !gRenderRunning) { destroySurfaceNoWaitIdle(getActiveSurface()); return 0; }
-            // P41：超时保护——5s 内未收到 CommandsReady，说明主线程卡死，放弃本帧
             if (++commandsWaitLoops >= 10) {
                 dbgLog("renderThread: commandsReady timeout after %ds, aborting frame ctx=%p",
                     commandsWaitLoops * 500 / 1000, (void*)ctx);
                 if (ctx->listOpen) {
-                    // P44 fix：endCommandList 内部已统一递减 gOpenListCount，
-                    // 此处不再重复递减。
                     endCommandList(ctx, err);
                 }
                 gAsyncRenderCtx = nullptr;
@@ -8074,8 +8575,6 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         }
 
         // 步骤 7：end + submit + present
-        // P33 fix：在 submitCommandList 之前从 pendingPresentIndex 取出本帧 snapshotted 的
-        // back buffer 下标（asyncSendCommandsReady 已将 currentImageIndex 清为 -1）。
         Dx12Surface* s = getActiveSurface();
         const int bbIdx = s ? s->pendingPresentIndex.exchange(-1, std::memory_order_acq_rel) : -1;
         const double tProfWait1 = sProf ? nowMs() : 0.0;
@@ -8084,25 +8583,19 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         const double tProfSubmit1 = sProf ? nowMs() : 0.0;
         if (value == 0) {
             dbgLog("renderThread: submitCommandList FAILED: %s", submitErr.c_str());
-            // Restore cached backbuffer index so the next frame doesn't stall waiting for a skipped Present().
             if (s && bbIdx >= 0) {
                 s->cachedNextBackBufferIndex.store(bbIdx, std::memory_order_release);
             }
-            // P41 fix：不清除 surface（submit 失败不代表 surface 无效）
             if (gAsyncRenderCtx == ctx) gAsyncRenderCtx = nullptr;
             gSubmitDoneReady.store(true, std::memory_order_release);
             SetEvent(gEvtSubmitDone);
             continue;
         }
 
-        // 全局 queue fence（submitCommandList 已推进 gCtx.queueFenceValue 并返回 qv）
         ctx->lastSubmitQueueFence = value;
-        // 本帧的主命令槽位；Java 下一帧可能很快开始改写 ctx->currentListSlot，
-        // 之后读取本帧运动矢量必须用这里捕获的值。
         const int submitSlot = (int)ctx->currentListSlot;
         reflexRecordSubmitFence(reflexSubmittedFrameId(), value);
 
-        // per-backbuffer fence
         if (s && bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
             s->surfaceFences[(size_t)bbIdx].store(value, std::memory_order_release);
         }
@@ -8111,16 +8604,6 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
             (unsigned long long)value,
             (unsigned long long)gCtx.queueFenceValue.load(std::memory_order_relaxed));
 
-        // P48（多帧飞行）：命令已入队（ExecuteCommandLists + Signal 完成）。
-        // 主线程只需知道「命令已提交」即可继续录制下一帧，**不必**再等 Present
-        // 返回——把 submitDone 提前到 present 之前置位，让主线程的下一帧录制与
-        // 本帧 Present 重叠执行（Present 实测 0.13-1.7ms，原为主线程每帧死等）。
-        // 正确性由两点保证：
-        //  1) acquireSurface 在真正 acquire 前等待 gPresentCv 确认上一帧 Present 完成。
-        //  2) beginCommandList 等待本帧的 per-list fence 完成，命令列表不会被
-        //     主线程在 GPU 执行期间 Reset。
-        // P33 fix：标记本帧 Present 由本线程完成，让 Java 侧 present() 跳过重复
-        // Present（重复 Present 会让 swapchain 连续 flip 两次 → 窗口闪烁各种颜色）。
         gAsyncOwnsPresent = true;
         {
             std::lock_guard<std::mutex> lk(gPresentMtx);
@@ -8130,263 +8613,9 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         gSubmitDoneReady.store(true, std::memory_order_release);
         SetEvent(gEvtSubmitDone);
 
-        // ---- DLSS-G：依次 Present 生成帧 + 保留的真实帧 ----
-        // 必须在自定义帧生成的捕获/绘制之前执行：DLSS-G 会自己完成 Present，
-        // 此时 backbuffer 已交给 DXGI，不能再被自研插值路径读取或覆盖。
-        std::vector<int> dlssPresented;
-        bool dlssHandledPresent = false;
-        if (s) {
-            std::string dlssErr;
-            if (ngxDlssPresentGeneratedFrames(s, ctx, dlssPresented, dlssErr)) {
-                dlssHandledPresent = true;
-            } else if (!dlssErr.empty()) {
-                static std::string lastDlssPresentErr;
-                if (dlssErr != lastDlssPresentErr) {
-                    lastDlssPresentErr = dlssErr;
-                    dbgLog("renderThread: DLSS-G present: %s", dlssErr.c_str());
-                }
-            }
-        }
+        renderThreadFinishFrame(ctx, s, bbIdx, submitSlot, value,
+            sProf, tProfWait0, tProfWait1, tProfSubmit1);
 
-        // ---- 图形增强：帧生成（自研运动补偿插值，非 NVIDIA DLSS-G）----
-        // 捕获必须在本帧 present **之前**：Present 之后 backbuffer 归 DXGI 所有，
-        // 再 CopyResource 读取属于未定义行为。
-        bool fgWillDraw = false;
-        int fgFrames = 1;
-        float fgWeight = 0.5f;
-        NgxDlssFrameMotion fgMotion{};
-        bool hasFgMotion = false;
-        {
-            int fgMode = 0;
-            getFrameGenParams(fgMode, fgWeight, fgFrames);
-            ++gFrameGen.realFrameCounter;
-            if (fgMode == 1 && s && !dlssHandledPresent && !ngxDlssIsFgActive()
-                && ngxDlssIsSoftwareFgActive()) {
-                std::string fgErr;
-                if (!fgEnsure(s, fgErr)) {
-                    static bool fgLogged = false;
-                    if (!fgLogged) { fgLogged = true; dbgLog("frameGen: ensure FAILED: %s", fgErr.c_str()); }
-                } else {
-                    bool canInterp = false;
-                    if (fgCapture(s, canInterp, fgErr, bbIdx)) fgWillDraw = canInterp;
-                    else {
-                        static bool fgLoggedCap = false;
-                        if (!fgLoggedCap) { fgLoggedCap = true; dbgLog("frameGen: capture FAILED: %s", fgErr.c_str()); }
-                    }
-                    hasFgMotion = ngxDlssGetSoftwareFgMotion(submitSlot, fgMotion);
-                }
-            }
-        }
-
-        // ---- 图形增强：帧生成（先 present prev→cur 插值帧，最后 present 真实帧）----
-        // 必须保持真实帧顺序与节奏：先呈现生成帧，再把当前真实帧呈现为本段最后一帧。
-        // 本段必须在 ++gPresentedFrames 之前完成，避免主线程提前 acquire 同一 back buffer。
-        std::vector<int> fgPresented;
-        bool fgHandledPresent = false;
-        if (fgWillDraw && !dlssHandledPresent) {
-            Dx12Surface* fgSurface = getActiveSurface();
-            const int count = std::max(1, std::min(5, fgFrames));
-            bool anyPresented = false;
-            bool genOk = true;
-            beginFrameGenPacing(count + 1);
-            // 多张生成帧始终在 prev -> cur 之间等间距相位，不受 strength 滑块
-            // 中心偏移影响（100% 会把多帧挤到 t=1 造成重复/抖动）。
-            (void)fgWeight;
-            for (int i = 1; i <= count; ++i) {
-                const float t = (float)i / (float)(count + 1);
-                paceFrameGenPresent(i - 1);
-                int fgIdx = -1;
-                std::string fgErr;
-                if (!fgDraw(fgSurface, t, hasFgMotion ? &fgMotion : nullptr,
-                        submitSlot, fgIdx, fgErr)) {
-                    static bool fgLoggedDraw = false;
-                    if (!fgLoggedDraw) { fgLoggedDraw = true; dbgLog("frameGen: draw FAILED: %s", fgErr.c_str()); }
-                    genOk = false;
-                    break;
-                }
-                presentSurfaceInterpolated(fgSurface);
-                if (fgIdx >= 0) fgPresented.push_back(fgIdx);
-                anyPresented = true;
-            }
-            if (genOk) {
-                // 真实帧已经由 fgCapture 保存在 hist[filledIndex]；这里以 weight=1
-                // 精确复现当前真实帧，按正常 Present（遵循 vsync）呈现，不丢真实帧。
-                paceFrameGenPresent(count);
-                int realIdx = -1;
-                std::string fgErr;
-                if (fgDraw(fgSurface, 1.0f, nullptr, submitSlot, realIdx, fgErr)) {
-                    presentSurface(fgSurface, realIdx);
-                    if (realIdx >= 0) fgPresented.push_back(realIdx);
-                    fgHandledPresent = true;
-                } else {
-                    static bool fgLoggedReal = false;
-                    if (!fgLoggedReal) { fgLoggedReal = true; dbgLog("frameGen: real draw FAILED: %s", fgErr.c_str()); }
-                    fgHandledPresent = anyPresented;
-                }
-            } else {
-                // 生成帧失败：若尚未呈现任何帧，当前 backbuffer 仍是真实帧，回退普通 Present。
-                fgHandledPresent = anyPresented;
-            }
-        }
-
-        // present（presentSurface 返回 void）
-        // DLSS-G / 自研帧生成已接管 Present 时跳过普通 present。
-        dbgLogDebug("renderThread: about to presentSurface qf=%llu bbIdx=%d dlss=%d fg=%d",
-            (unsigned long long)gCtx.queueFenceValue, bbIdx,
-            (int)dlssHandledPresent, (int)fgHandledPresent);
-        if (!dlssHandledPresent && !fgHandledPresent) {
-            const double tPresentStart = nowMs();
-            presentSurface(getActiveSurface(), bbIdx);
-            const double presentElapsedMs = nowMs() - tPresentStart;
-            if (presentElapsedMs > 50.0) {
-                static std::atomic<ULONGLONG> sLastSlowPresentLogMs{0};
-                const ULONGLONG now = GetTickCount64();
-                ULONGLONG prev = sLastSlowPresentLogMs.load(std::memory_order_relaxed);
-                if (now - prev >= 2000 && sLastSlowPresentLogMs.compare_exchange_strong(prev, now)) {
-                    const UINT64 qf = gCtx.queueFenceValue.load(std::memory_order_relaxed);
-                    const UINT64 done = gCtx.queueFence ? gCtx.queueFence->GetCompletedValue() : 0ULL;
-                    fprintf(stderr, "[dx12] [W11] slow Present: %.1fms (submitted=%llu presented=%llu qf=%llu completed=%llu)\n",
-                        presentElapsedMs,
-                        (unsigned long long)gSubmittedFrames,
-                        (unsigned long long)gPresentedFrames,
-                        (unsigned long long)qf,
-                        (unsigned long long)done);
-                    fflush(stderr);
-                    dbgLog("[W11] slow Present: %.1fms (submitted=%llu presented=%llu qf=%llu completed=%llu)",
-                        presentElapsedMs,
-                        (unsigned long long)gSubmittedFrames,
-                        (unsigned long long)gPresentedFrames,
-                        (unsigned long long)qf,
-                        (unsigned long long)done);
-                }
-            }
-        }
-        // P3-native 插桩：累加各段耗时，每 300 帧打印一次 avg/p50/p95/p99/p99.9/max 与 1%low/0.1%low。
-        if (sProf) {
-            const double tProfPresent1 = nowMs();
-            const double wMs = tProfWait1 - tProfWait0;
-            const double eMs = tProfSubmit1 - tProfWait1;
-            const double pMs = tProfPresent1 - tProfSubmit1;
-            const double totMs = tProfPresent1 - tProfWait0;
-            const double bwMs = gLastBeginCmdWaitMs.exchange(0.0, std::memory_order_relaxed);
-            const size_t slot = (size_t)(sProfFrames % kProfWindow);
-            sProfWaitBuf[slot] = (float)wMs;
-            sProfExecBuf[slot] = (float)eMs;
-            sProfPresentBuf[slot] = (float)pMs;
-            sProfTotalBuf[slot] = (float)totMs;
-            sProfBeginWaitBuf[slot] = (float)bwMs;
-            sProfWaitCmdMs += wMs;
-            sProfSubmitMs += eMs;
-            sProfPresentMs += pMs;
-            sProfTotalMs += totMs;
-            sProfBeginWaitMs += bwMs;
-            if (++sProfFrames % kProfWindow == 0) {
-                const double inv = 1.0 / (double)kProfWindow;
-                auto calcStats = [](const float* src, float& p50, float& p95, float& p99, float& p999, float& mx) {
-                    float tmp[kProfWindow];
-                    std::memcpy(tmp, src, sizeof(tmp));
-                    std::sort(tmp, tmp + kProfWindow);
-                    p50  = tmp[kProfWindow / 2];
-                    p95  = tmp[(kProfWindow * 95) / 100];
-                    p99  = tmp[(kProfWindow * 99) / 100];
-                    p999 = tmp[(kProfWindow * 999) / 1000];
-                    mx   = tmp[kProfWindow - 1];
-                };
-                float wp50, wp95, wp99, wp999, wmax;
-                float ep50, ep95, ep99, ep999, emax;
-                float pp50, pp95, pp99, pp999, pmax;
-                float tp50, tp95, tp99, tp999, tmax;
-                float bp50, bp95, bp99, bp999, bmax;
-                calcStats(sProfWaitBuf, wp50, wp95, wp99, wp999, wmax);
-                calcStats(sProfExecBuf, ep50, ep95, ep99, ep999, emax);
-                calcStats(sProfPresentBuf, pp50, pp95, pp99, pp999, pmax);
-                calcStats(sProfTotalBuf, tp50, tp95, tp99, tp999, tmax);
-                calcStats(sProfBeginWaitBuf, bp50, bp95, bp99, bp999, bmax);
-                // 1% low & 0.1% low FPS from total frame span
-                const double low1Fps  = (tp99  > 0.0001f) ? (1000.0 / (double)tp99)  : 0.0;
-                const double low01Fps = (tp999 > 0.0001f) ? (1000.0 / (double)tp999) : 0.0;
-                dbgLog("P3-native prof n=%zu: "
-                    "waitCmd(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                    "exec(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                    "present(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                    "beginCmdWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                    "total(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                    "1%%low=%.1ffps 0.1%%low=%.1ffps",
-                    kProfWindow,
-                    sProfWaitCmdMs * inv, wp50, wp95, wp99, wp999, wmax,
-                    sProfSubmitMs * inv, ep50, ep95, ep99, ep999, emax,
-                    sProfPresentMs * inv, pp50, pp95, pp99, pp999, pmax,
-                    sProfBeginWaitMs * inv, bp50, bp95, bp99, bp999, bmax,
-                    sProfTotalMs * inv, tp50, tp95, tp99, tp999, tmax,
-                    low1Fps, low01Fps);
-                sProfWaitCmdMs = sProfSubmitMs = sProfPresentMs = sProfTotalMs = sProfBeginWaitMs = 0.0;
-            }
-        }
-        // P48：Present 完成，放行主线程的 back buffer acquire。
-        // If DLSS-G presented directly without going through presentSurfaceInternal,
-        // refresh the single-owner cached backbuffer index before releasing waiters.
-        if (dlssHandledPresent && s && s->swapChain) {
-            s->cachedNextBackBufferIndex.store(
-                static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
-        }
-        {
-            std::lock_guard<std::mutex> lk(gPresentMtx);
-            ++gPresentedFrames;
-            gPresentedFramesAtomic.store(gPresentedFrames, std::memory_order_release);
-        }
-        gPresentCv.notify_all();
-
-        // P33 fix：signal per-surface present fence，确保 Display Controller 完成
-        // flip 后再销毁 surface。deviceWaitIdle 仅等命令队列，不等待 display controller。
-        // DLSS-G 一次 Present 多张 backbuffer：全部完成后 signal 一个 fence，
-        // 并把它写到每一个实际使用过的 backbuffer 下标上。
-        if (!dlssPresented.empty()) {
-            UINT64 pv = signalQueueFence();
-            if (s) {
-                for (int idx : dlssPresented) {
-                    if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
-                        s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
-                    }
-                }
-            }
-        } else if (s && !fgPresented.empty()) {
-            UINT64 pv = signalQueueFence();
-            if (bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
-                s->surfacePresentFences[(size_t)bbIdx].store(pv, std::memory_order_release);
-            }
-            for (int idx : fgPresented) {
-                if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
-                    s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
-                }
-            }
-        } else if (s && bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
-            // Normal single-present path: reuse submitCommandList's queueFence value
-            // instead of issuing a redundant extra queue->Signal().
-            s->surfacePresentFences[(size_t)bbIdx].store(value, std::memory_order_release);
-        }
-
-        // P33 fix：在 present fence signal 之后才 flush 延迟删除对象，确保所有
-        // GPU 工作（含 display controller flip）完成后才释放资源，避免 CORRUPTION。
-        dbgLogDebug("renderThread: post-present qf=%llu openList=%d",
-            (unsigned long long)gCtx.queueFenceValue.load(std::memory_order_relaxed),
-            gOpenListCount.load(std::memory_order_relaxed));
-        flushPendingDeletes(/*force=*/false, /*timeBudgeted=*/true);
-        if (gPresentedFrames > 0 && (gPresentedFrames % 60) == 0) {
-            // Offload PSO cache disk flush to backgroundDestroyerFunc so disk I/O
-            // never stalls the render/present thread.
-            gPsoFlushPending.store(true, std::memory_order_relaxed);
-            if ((gPresentedFrames % 120) == 0) {
-                gMaintTickFrame.store(gPresentedFrames, std::memory_order_relaxed);
-                if (sProf && (gPresentedFrames % 600) == 0) {
-                    gDestroyProfPending.store(true, std::memory_order_relaxed);
-                }
-                gMaintTickPending.store(true, std::memory_order_release);
-            }
-            gDestroyCv.notify_one();
-        }
-
-        // 步骤 8：本帧结束。submitDone 已在本帧 present **之前**置位（P48 多帧飞行），
-        // 以便主线程的下一帧录制与本帧 Present 重叠，这里不再重复置位。
         dbgLogDebug("renderThread: frame done, looping back");
     }
 
@@ -8485,6 +8714,16 @@ UINT64 signalQueueFence() {
 // 用于 destroySurface 场景：确保渲染线程不再并发操作 swapchain 后再调用 deviceWaitIdle。
 void waitForRenderThreadSubmit() {
     if (!gRenderRunning || !gRenderThread.joinable()) return;
+    if (spscRingEnabled()) {
+        const uint64_t target = gSpscRing.lastEnqueuedSeq.load(std::memory_order_acquire);
+        if (target > 0 && !gSpscRing.waitForSeq(gSpscRing.presentedSeq, target, 10000, kPresentSpinBudgetUs)) {
+            dbgLog("waitForRenderThreadSubmit(spsc): timeout target=%llu presented=%llu",
+                (unsigned long long)target,
+                (unsigned long long)gSpscRing.presentedSeq.load(std::memory_order_relaxed));
+        }
+        waitForPendingPresents();
+        return;
+    }
     // Only wait for submitDone if a frame is actually in flight on the render thread.
     // Unconditionally setting gBeginFrameFlag/gEvtBeginFrame while idle armed a spurious
     // wakeup that raced with asyncRenderBeginFrame and caused an AB-BA 5s deadlock.
@@ -8502,28 +8741,34 @@ void waitForRenderThreadSubmit() {
 }
 
 bool initAsyncRenderer(UINT workerCount) {
+    (void)workerCount;
     std::string initErr;
     if (!ensureDevice(initErr)) return false;
     if (gRenderRunning) return true;
 
-    // P33 fix：gEvtBeginFrame 必须是 **auto-reset**（每帧一次的触发信号）。
-    // 若用 manual-reset 且无人 Reset，渲染线程完成一帧后回到等待点会立刻再次通过
-    // （信号仍有效），在主线程尚未 asyncRenderBeginFrame 的情况下自旋进入下一帧；
-    // 此时 gAsyncRenderCtx 可能已被 asyncRenderWaitComplete 置空、或 ctx 已被
-    // destroyCommandEncoder 释放，渲染线程随即在 waitForFenceValue 里解引用悬垂
-    // 指针 → 0xC0000005（ACCESS_VIOLATION）。
-    // 其余三个事件保持 manual-reset（广播语义：多个等待者需同时被唤醒）。
-    gEvtBeginFrame     = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    gEvtRecordingReady = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
-    gEvtCommandsReady  = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
-    gEvtSubmitDone     = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
-    if (!gEvtBeginFrame || !gEvtRecordingReady || !gEvtCommandsReady || !gEvtSubmitDone) {
-        dbgLog("initAsyncRenderer: CreateEvent failed");
-        if (gEvtBeginFrame)     CloseHandle(gEvtBeginFrame);
-        if (gEvtRecordingReady) CloseHandle(gEvtRecordingReady);
-        if (gEvtCommandsReady)  CloseHandle(gEvtCommandsReady);
-        if (gEvtSubmitDone)     CloseHandle(gEvtSubmitDone);
-        return false;
+    if (spscRingEnabled()) {
+        gSpscRing.reset();
+        gSpscRing.evtWork  = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        gSpscRing.evtSpace = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        if (!gSpscRing.evtWork || !gSpscRing.evtSpace) {
+            dbgLog("initAsyncRenderer(spsc): CreateEvent failed");
+            if (gSpscRing.evtWork)  { CloseHandle(gSpscRing.evtWork);  gSpscRing.evtWork = nullptr; }
+            if (gSpscRing.evtSpace) { CloseHandle(gSpscRing.evtSpace); gSpscRing.evtSpace = nullptr; }
+            return false;
+        }
+    } else {
+        gEvtBeginFrame     = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        gEvtRecordingReady = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
+        gEvtCommandsReady  = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
+        gEvtSubmitDone     = CreateEventW(nullptr, TRUE,  FALSE, nullptr);
+        if (!gEvtBeginFrame || !gEvtRecordingReady || !gEvtCommandsReady || !gEvtSubmitDone) {
+            dbgLog("initAsyncRenderer: CreateEvent failed");
+            if (gEvtBeginFrame)     CloseHandle(gEvtBeginFrame);
+            if (gEvtRecordingReady) CloseHandle(gEvtRecordingReady);
+            if (gEvtCommandsReady)  CloseHandle(gEvtCommandsReady);
+            if (gEvtSubmitDone)     CloseHandle(gEvtSubmitDone);
+            return false;
+        }
     }
 
     gAsyncRenderCtx = nullptr;
@@ -8531,7 +8776,6 @@ bool initAsyncRenderer(UINT workerCount) {
     gRecordingReadyFlag.store(false, std::memory_order_release);
     gBeginFrameFlag.store(false, std::memory_order_release);
     gCommandsReadyFlag.store(false, std::memory_order_release);
-    // P48：重置 Present 护栏计数（submit / present 各一，保持平衡）。
     {
         std::lock_guard<std::mutex> lk(gPresentMtx);
         gSubmittedFrames = 0;
@@ -8545,7 +8789,8 @@ bool initAsyncRenderer(UINT workerCount) {
         (void)ret;
     });
 
-    dbgLogInfo("initAsyncRenderer: started render thread");
+    dbgLogInfo("initAsyncRenderer: started render thread (mode=%s)",
+        spscRingEnabled() ? "spsc" : "legacy-evt");
     return true;
 }
 
@@ -8553,26 +8798,36 @@ void destroyAsyncRenderer() {
     if (!gRenderRunning) return;
 
     if (gRenderThread.joinable()) {
-        // 先发信号让渲染线程从任何等待点苏醒（manual-reset events 持久有效）
-        gBeginFrameFlag.store(true, std::memory_order_release);
-        gCommandsReadyFlag.store(true, std::memory_order_release);
-        gRecordingReadyFlag.store(true, std::memory_order_release);
-        gSubmitDoneReady.store(true, std::memory_order_release);
-        SetEvent(gEvtBeginFrame);
-        SetEvent(gEvtRecordingReady);
-        SetEvent(gEvtCommandsReady);
-        SetEvent(gEvtSubmitDone);
-        // 再设标志，线程在下一次循环检查时看到 false 并退出
-        gRenderRunning = false;
+        if (spscRingEnabled()) {
+            SubmitEntry shut{};
+            shut.kind = SubmitKind::Shutdown;
+            gSpscRing.push(shut, 1000);
+            gRenderRunning.store(false, std::memory_order_release);
+            if (gSpscRing.evtWork)  SetEvent(gSpscRing.evtWork);
+            if (gSpscRing.evtSpace) SetEvent(gSpscRing.evtSpace);
+        } else {
+            gBeginFrameFlag.store(true, std::memory_order_release);
+            gCommandsReadyFlag.store(true, std::memory_order_release);
+            gRecordingReadyFlag.store(true, std::memory_order_release);
+            gSubmitDoneReady.store(true, std::memory_order_release);
+            SetEvent(gEvtBeginFrame);
+            SetEvent(gEvtRecordingReady);
+            SetEvent(gEvtCommandsReady);
+            SetEvent(gEvtSubmitDone);
+            gRenderRunning = false;
+        }
         gRenderThread.join();
     } else {
         gRenderRunning = false;
     }
 
+    if (gSpscRing.evtWork)  { CloseHandle(gSpscRing.evtWork);  gSpscRing.evtWork = nullptr; }
+    if (gSpscRing.evtSpace) { CloseHandle(gSpscRing.evtSpace); gSpscRing.evtSpace = nullptr; }
     if (gEvtBeginFrame)     { CloseHandle(gEvtBeginFrame);     gEvtBeginFrame = nullptr; }
     if (gEvtRecordingReady) { CloseHandle(gEvtRecordingReady); gEvtRecordingReady = nullptr; }
     if (gEvtCommandsReady)  { CloseHandle(gEvtCommandsReady);  gEvtCommandsReady  = nullptr; }
     if (gEvtSubmitDone)     { CloseHandle(gEvtSubmitDone);     gEvtSubmitDone     = nullptr; }
+    gSpscRing.reset();
     gRecordingReadyFlag.store(false, std::memory_order_release);
     gSubmitDoneReady.store(false, std::memory_order_release);
     gBeginFrameFlag.store(false, std::memory_order_release);
@@ -8583,34 +8838,28 @@ void destroyAsyncRenderer() {
 
 bool asyncRenderBeginFrame(CommandContext* ctx, std::string& err) {
     if (!gRenderRunning) {
-        // 渲染线程未运行 → 本帧必然走 SYNC 路径，Java 侧 present() 必须真正
-        // 执行 Present，因此清除上一帧遗留的所有权标记。
         gAsyncOwnsPresent = false;
         err = "asyncRenderBeginFrame: renderer not running";
         return false;
     }
     if (getActiveSurface() == nullptr) {
-        // 初始化阶段无 surface（窗口未创建），回退到同步路径
         dbgLogInfo("asyncRenderBeginFrame: no active surface, fallback sync");
         gAsyncOwnsPresent = false;
         return false;
     }
+    if (spscRingEnabled()) {
+        gAsyncOwnsPresent.store(false, std::memory_order_release);
+        gAsyncRenderCtx.store(ctx, std::memory_order_release);
+        return true;
+    }
     if (gAsyncRenderCtx.load(std::memory_order_acquire) != nullptr) { err = "asyncRenderBeginFrame: previous frame not complete"; return false; }
-    // P33 fix：新一帧开始，撤销上一帧的 Present 所有权标记。本帧稍后由渲染线程
-    // present 后重新置 true；若本帧走 SYNC fallback（不经过本函数），标记保持
-    // false，Java 侧 present() 会正常执行真正的 Present。
     gAsyncOwnsPresent = false;
-    // Reset events & atomic mirrors BEFORE publishing gAsyncRenderCtx and signaling gEvtBeginFrame.
-    // Otherwise a concurrent wake on renderThreadFunc can observe gAsyncRenderCtx != nullptr,
-    // set gRecordingReadyFlag/gEvtRecordingReady, and wait on gEvtCommandsReady right before
-    // we reset those events (AB-BA 5s deadlock).
     gRecordingReadyFlag.store(false, std::memory_order_release);
     gSubmitDoneReady.store(false, std::memory_order_release);
     gCommandsReadyFlag.store(false, std::memory_order_release);
     ResetEvent(gEvtRecordingReady);
     ResetEvent(gEvtCommandsReady);
     ResetEvent(gEvtSubmitDone);
-    // Publish ctx, then signal start
     gAsyncRenderCtx.store(ctx, std::memory_order_release);
     gBeginFrameFlag.store(true, std::memory_order_release);
     SetEvent(gEvtBeginFrame);
@@ -8634,7 +8883,18 @@ static bool spinWaitAtomicFlag(const std::atomic<bool>& flag, UINT64 timeoutMs) 
 bool asyncRenderWaitComplete(CommandContext* ctx, UINT64 timeoutMs, std::string& err) {
     (void)ctx;
     if (!gRenderRunning.load(std::memory_order_acquire)) return false;
-    // Spin-poll atomic mirror (~200 us) before falling back to kernel WaitForSingleObject.
+    if (spscRingEnabled()) {
+        const uint64_t target = gSpscRing.lastEnqueuedSeq.load(std::memory_order_acquire);
+        if (gSpscRing.waitForSeq(gSpscRing.submittedSeq, target, timeoutMs, kAsyncEventSpinBudgetUs)) {
+            gAsyncRenderCtx.store(nullptr, std::memory_order_release);
+            return true;
+        }
+        err = "asyncRenderWaitComplete(spsc): timeout";
+        dbgLogInfo("asyncRenderWaitComplete(spsc): TIMEOUT target=%llu submitted=%llu",
+            (unsigned long long)target,
+            (unsigned long long)gSpscRing.submittedSeq.load(std::memory_order_relaxed));
+        return false;
+    }
     if (spinWaitAtomicFlag(gSubmitDoneReady, timeoutMs)) {
         gAsyncRenderCtx = nullptr;
         dbgLogInfo("asyncRenderWaitComplete: OK (spin) timeout=%llu", (unsigned long long)timeoutMs);
@@ -8655,13 +8915,14 @@ bool asyncRenderWaitComplete(CommandContext* ctx, UINT64 timeoutMs, std::string&
 bool asyncRenderIsRecordingReady(CommandContext* ctx) {
     (void)ctx;
     if (!gRenderRunning.load(std::memory_order_acquire)) return false;
+    if (spscRingEnabled()) return true;
     return gRecordingReadyFlag.load(std::memory_order_acquire);
 }
 
 bool asyncRenderWaitRecordingReady(CommandContext* ctx, UINT64 timeoutMs) {
     (void)ctx;
     if (!gRenderRunning.load(std::memory_order_acquire)) return false;
-    // Spin-poll atomic mirror (~200 us) before falling back to kernel WaitForSingleObject.
+    if (spscRingEnabled()) return true;
     if (spinWaitAtomicFlag(gRecordingReadyFlag, timeoutMs)) return true;
     if (!gRenderRunning.load(std::memory_order_acquire)) return false;
     DWORD r = WaitForSingleObject(gEvtRecordingReady, (DWORD)timeoutMs);
@@ -8682,10 +8943,40 @@ UINT asyncDrawHeapSize() {
 }
 
 void asyncSendCommandsReady(CommandContext* ctx) {
-    (void)ctx;
     if (!gRenderRunning) return;
     reflexOnCommandsReady();
     Dx12Surface* s = getActiveSurface();
+    if (spscRingEnabled()) {
+        int bbIdx = -1;
+        if (s) {
+            bbIdx = s->currentImageIndex;
+            s->pendingPresentIndex.store(-1, std::memory_order_release);
+            s->currentImageIndex = -1;
+        }
+        SubmitEntry entry{};
+        entry.kind = SubmitKind::Frame;
+        entry.ctx = ctx;
+        entry.surface = s;
+        entry.listSlot = ctx ? ctx->currentListSlot : 0;
+        entry.backBufferIdx = bbIdx;
+        if (ctx && ctx->listOpen) {
+            std::string closeErr;
+            if (endCommandList(ctx, closeErr)) {
+                entry.hasClosedList = true;
+            } else {
+                dbgLog("asyncSendCommandsReady(spsc): endCommandList FAILED: %s", closeErr.c_str());
+                entry.hasClosedList = false;
+            }
+        }
+        if (!gSpscRing.push(entry, 5000)) {
+            dbgLog("asyncSendCommandsReady(spsc): ring push FAILED");
+            if (s && bbIdx >= 0) {
+                s->cachedNextBackBufferIndex.store(bbIdx, std::memory_order_release);
+            }
+        }
+        return;
+    }
+    (void)ctx;
     if (s) {
         s->pendingPresentIndex.store(s->currentImageIndex, std::memory_order_release);
         s->currentImageIndex = -1;
@@ -8698,13 +8989,14 @@ void clearAsyncRenderCtx() {
     gAsyncRenderCtx = nullptr;
 }
 
-UINT gpuTerrainDescBase()   { return kGpuTerrainDescBase; }
-UINT gpuEntitiesDescBase()  { return kGpuEntitiesDescBase; }
-UINT gpuItemsDescBase()     { return kGpuItemsDescBase; }
-UINT gpuParticlesDescBase() { return kGpuParticlesDescBase; }
-UINT gpuWeatherDescBase()   { return kGpuWeatherDescBase; }
-UINT gpuUiTextDescBase()    { return kGpuUiTextDescBase; }
-UINT gpuAnimTexDescBase()   { return kGpuAnimTexDescBase; }
+void boostCurrentThreadMmcss(const char* role) {
+    SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
+    thread_local MmcssGuard tMmcssGuard;
+    dbgLogInfo("boostCurrentThreadMmcss: role=%s tid=%lu mmcss=%d",
+        role ? role : "unknown",
+        (unsigned long)GetCurrentThreadId(),
+        tMmcssGuard.handle ? 1 : 0);
+}
 
 D3D12_CPU_DESCRIPTOR_HANDLE drawHeapCpuAt(UINT absSlot) {
     D3D12_CPU_DESCRIPTOR_HANDLE h = gCtx.drawHeapCpuStart;

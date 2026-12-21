@@ -6,6 +6,7 @@
 #include "dx12_device.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -14,6 +15,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -37,9 +39,10 @@ static constexpr UINT kBindlessSkinCount = kMaxBindlessSkins;  // 4096 [0..4095]
 static constexpr UINT kMaxFramePasses = 16;  // disjoint descriptor blocks per frame slot
 static constexpr UINT kMaxFrameCbvSlots = 32;  // disjoint 256B FrameCB blocks per frame slot (Root CBV, not drawHeap)
 static constexpr UINT kFrameDescStride = 8;  // per pass block: t0..t5 + headroom
-static constexpr UINT kFrameDescCount = kFrameSlots * kMaxFramePasses * kFrameDescStride;  // 384
-static constexpr UINT kTotalDescCount = kBindlessSkinCount + kFrameDescCount;  // 4480
-static_assert(kTotalDescCount <= kGpuEntitiesDescCount, "gpu_entities exceeds drawHeap partition");
+static constexpr UINT kFrameDescCount = kFrameSlots * kMaxFramePasses * kFrameDescStride;  // 512
+static constexpr UINT kTotalDescCount = kBindlessSkinCount + kFrameDescCount;  // 4608
+static_assert(kBindlessSkinCount <= scene::kBindlessEntitiesCount, "gpu_entities skins exceed scene bindless reservation");
+static_assert(kFrameDescCount <= scene::kBindlessEntitiesFrameCount, "gpu_entities frame descs exceed scene reservation");
 
 // Offsets inside each frame pass's descriptor block:
 static constexpr UINT kDescPartInstances = 0;  // t0, space0 (VS)
@@ -543,6 +546,9 @@ struct State {
     int activeSkinCount = 0;
 
     // Root signature, CommandSignature & PSOs
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
+    bool useSharedWhiteTex = false;
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12CommandSignature> cmdSig;
     // [pass: 0=opaque, 1=noCull, 2=translucent, 3=glintAdditive, 4=decal][hasDepth: 0/1][reverseZ: 0/1]
@@ -647,11 +653,49 @@ void transitionRes(ID3D12GraphicsCommandList* list, ID3D12Resource* res,
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuEntitiesDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        const UINT slot = (index < kBindlessSkinCount)
+            ? (scene::kBindlessEntitiesBase + index)
+            : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
+        h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-entities] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuEntitiesDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        const UINT slot = (index < kBindlessSkinCount)
+            ? (scene::kBindlessEntitiesBase + index)
+            : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
+        h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-entities] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
+}
+
+bool ensureEntitiesHeapBound(CommandContext* ctx) {
+    if (gState.useBindlessHeap) {
+        ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
+        if (!bh) return false;
+        ID3D12DescriptorHeap* heaps[] = { bh };
+        ctx->commandList->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+        return true;
+    }
+    return ensureDrawHeapBound(ctx);
 }
 
 UINT frameDescBase(UINT slot, UINT passIdx) {
@@ -794,10 +838,34 @@ void recycleStagingSlotIfDone(UINT slot) {
     gState.overflow[slot].clear();
 }
 
+bool ensureStagingSlotAllocatedLocked(UINT slot) {
+    if (slot >= kFrameSlots) return false;
+    if (gState.stagingRing[slot] && gState.stagingPtr[slot]) return true;
+    DeviceContext& dc = deviceContextForJni();
+    if (!dc.device) return false;
+    gState.stagingRing[slot] = createBufferRes(dc.device.Get(), D3D12_HEAP_TYPE_UPLOAD,
+        kStagingSlotBytes, D3D12_RESOURCE_FLAG_NONE,
+        D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_staging_ring");
+    if (!gState.stagingRing[slot]) return false;
+    D3D12_RANGE noRead{ 0, 0 };
+    if (FAILED(gState.stagingRing[slot]->Map(0, &noRead,
+            reinterpret_cast<void**>(&gState.stagingPtr[slot]))) || !gState.stagingPtr[slot]) {
+        gState.stagingRing[slot].Reset();
+        gState.stagingPtr[slot] = nullptr;
+        setErr("Map UPLOAD staging ring failed");
+        return false;
+    }
+    gState.stagingCursor[slot] = 0;
+    return true;
+}
+
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,
     ID3D12Resource*& outRes, uint64_t& outOffset) {
     if (size == 0) return false;
     UINT slot = gState.activeUploadSlot;
+    if (size <= kStagingSlotBytes && !gState.stagingPtr[slot]) {
+        ensureStagingSlotAllocatedLocked(slot);
+    }
     uint64_t cur = alignUp(gState.stagingCursor[slot], align);
     if (cur + size <= kStagingSlotBytes && gState.stagingPtr[slot]) {
         std::memcpy(gState.stagingPtr[slot] + cur, data, size);
@@ -850,7 +918,10 @@ bool stageBytesLocked(const void* data, size_t size, uint64_t align,
 void ensureBootstrapUploadsLocked(CommandContext* ctx) {
     ID3D12GraphicsCommandList* list = ctx->commandList;
 
-    if (gState.whiteTexInitPending && gState.whiteTex && gState.whiteTexStaging) {
+    if (gState.useSharedWhiteTex) {
+        scene::ensureWhiteTexUploaded(list);
+        gState.whiteTexInitPending = false;
+    } else if (gState.whiteTexInitPending && gState.whiteTex && gState.whiteTexStaging) {
         transitionRes(list, gState.whiteTex.Get(), gState.whiteTexState, D3D12_RESOURCE_STATE_COPY_DEST);
 
         D3D12_TEXTURE_COPY_LOCATION dst{};
@@ -926,6 +997,14 @@ void writeFrameBufferSrvsLocked(ID3D12Device* dev, UINT slot, UINT passIdx) {
 }
 
 bool createRootSigAndPipelines(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_entities");
+            return false;
+        }
+        gState.rootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+    } else {
     // Root Signature v1.0 with exact per-stage shader visibility:
     //   [0] Root CBV b0 (GpuEntityFrameUniforms) - ALL (VS + PS)
     //   [1] Root 32-bit constant b1 (instanceIdx) - VERTEX
@@ -1066,11 +1145,12 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
         setErr("Create entity root signature failed");
         return false;
     }
+    }
 
     // Command signature: 24-byte stride (1 root constant instanceIdx + DrawIndexed)
     D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 1;
+    args[0].Constant.RootParameterIndex = gState.useUnivRootSig ? 0u : 1u;
     args[0].Constant.DestOffsetIn32BitValues = 0;
     args[0].Constant.Num32BitValuesToSet = 1;
 
@@ -1170,7 +1250,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthEnable = FALSE;
                 }
 
-                static const char kEntRsId[] = "gpu_entities_v3";
+                static const char kEntRsId[] = "gpu_entities_v4";
                 const uint32_t entVariant = static_cast<uint32_t>((pass << 2) | (hasDepth << 1) | revZ);
                 const psocache::Key128 entKey = psocache::computeGraphicsPsoKey(
                     gpsd, kEntRsId, sizeof(kEntRsId) - 1, entVariant);
@@ -1232,7 +1312,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthEnable = FALSE;
             }
 
-            static const char kShdRsId[] = "gpu_entities_shadow_v2";
+            static const char kShdRsId[] = "gpu_entities_shadow_v3";
             const uint32_t shdVariant = static_cast<uint32_t>((hasDepth << 1) | revZ);
             const psocache::Key128 shdKey = psocache::computeGraphicsPsoKey(
                 gpsd, kShdRsId, sizeof(kShdRsId) - 1, shdVariant);
@@ -1274,6 +1354,21 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
     gState.maxShadows       = (maxShadows       > 0) ? maxShadows       : kDefaultMaxShadows;
     gState.lastError.clear();
 
+    // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex).
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
+    if (!gState.useBindlessHeap) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-entities] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap unavailable for gpu_entities");
+        return false;
+    }
+
     // 1. Persistent ModelPart geometry arena (DEFAULT heap VB + R32_UINT IB)
     uint64_t vbBytes = static_cast<uint64_t>(gState.maxArenaVertices) * sizeof(GpuEntityVertex);
     uint64_t ibBytes = static_cast<uint64_t>(gState.maxArenaIndices) * sizeof(uint32_t);
@@ -1283,8 +1378,12 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_index_arena");
     if (!gState.vertexArena || !gState.indexArena) return false;
 
-    // 2. 1x1 white fallback TEXTURE2D + staging upload buffer
-    {
+    // 2. 1x1 white fallback TEXTURE2D + staging upload buffer (shared from dx12_scene when ready)
+    if (gState.useSharedWhiteTex) {
+        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
+        gState.whiteTexStaging.Reset();
+        gState.whiteTexInitPending = false;
+    } else {
         D3D12_HEAP_PROPERTIES hp{};
         hp.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC rd{};
@@ -1338,15 +1437,15 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         gState.shadowIndexInitPending = true;
     }
 
-    // 4. 3-slot mapped UPLOAD rings
+    // 4. 4-slot mapped UPLOAD rings (stagingRing[s] is lazily allocated on first uploadMesh())
     uint64_t partRingBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityPartInstance);
     uint64_t shadowRingBytes = static_cast<uint64_t>(gState.maxShadows) * sizeof(GpuShadowInstance);
     uint64_t indirectBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityDrawCmd);
     D3D12_RANGE noRead{ 0, 0 };
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.stagingRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, kStagingSlotBytes,
-            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_staging_ring");
+        gState.stagingRing[s].Reset();
+        gState.stagingPtr[s] = nullptr;
         gState.partInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, partRingBytes,
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_part_ring");
         gState.shadowInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, shadowRingBytes,
@@ -1357,13 +1456,12 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
             static_cast<uint64_t>(kMaxFrameCbvSlots) * sizeof(GpuEntityFrameUniforms),
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_frame_cb");
 
-        if (!gState.stagingRing[s] || !gState.partInstanceRing[s] || !gState.shadowInstanceRing[s] ||
+        if (!gState.partInstanceRing[s] || !gState.shadowInstanceRing[s] ||
             !gState.indirectArgRing[s] || !gState.frameUniformBuf[s]) {
             return false;
         }
 
-        if (FAILED(gState.stagingRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.stagingPtr[s]))) ||
-            FAILED(gState.partInstanceRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.partInstancePtr[s]))) ||
+        if (FAILED(gState.partInstanceRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.partInstancePtr[s]))) ||
             FAILED(gState.shadowInstanceRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.shadowInstancePtr[s]))) ||
             FAILED(gState.indirectArgRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.indirectArgPtr[s]))) ||
             FAILED(gState.frameUniformBuf[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.frameUniformPtr[s])))) {
@@ -1380,8 +1478,13 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         gState.frameDescCursor[s] = 0;
     }
 
-    // 5. Verify shared SHADER_VISIBLE drawHeap slice (4096 bindless skins + per-slot/pass frame blocks)
-    if (!dc.drawHeap) {
+    // 5. Verify SHADER_VISIBLE descriptor heap (scene bindlessHeap or fallback drawHeap)
+    if (gState.useBindlessHeap) {
+        if (!scene::getBindlessHeap()) {
+            setErr("dx12_scene bindlessHeap not initialized");
+            return false;
+        }
+    } else if (!dc.drawHeap) {
         setErr("Shared drawHeap not initialized");
         return false;
     }
@@ -1432,8 +1535,16 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
     if (!createRootSigAndPipelines(dev)) return false;
 
     gState.ready = true;
-    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u",
-        gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows, kBindlessSkinCount);
+    std::fprintf(stderr,
+        "[dx12-entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u univRootSig=%s bindlessHeap=%s sharedWhiteTex=%s\n",
+        gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
+        kBindlessSkinCount,
+        gState.useUnivRootSig ? "true" : "false",
+        gState.useBindlessHeap ? "true" : "false",
+        gState.useSharedWhiteTex ? "true" : "false");
+    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u univRootSig=%d bindlessHeap=%d sharedWhiteTex=%d",
+        gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
+        kBindlessSkinCount, gState.useUnivRootSig ? 1 : 0, gState.useBindlessHeap ? 1 : 0, gState.useSharedWhiteTex ? 1 : 0);
     return true;
 }
 
@@ -1522,6 +1633,9 @@ void shutdown() {
     }
     gState.cmdSig.Reset();
     gState.rootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
+    gState.useSharedWhiteTex = false;
     gState.shadowIndexStaging.Reset();
     gState.shadowIndexBuf.Reset();
     gState.whiteTexStaging.Reset();
@@ -1843,6 +1957,7 @@ void renderParts(CommandContext* ctx, int passMode,
     // Snapshots captured under gState.mutex so command recording executes lock-free.
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
+    bool useUnivRootSig = false;
     ID3D12CommandSignature* cmdSig = nullptr;
     ID3D12PipelineState* pullPso = nullptr;
     ID3D12PipelineState* iaPso = nullptr;
@@ -2048,6 +2163,7 @@ void renderParts(CommandContext* ctx, int passMode,
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
         int depthIdx = hasDepth ? 1 : 0;
         rootSig = gState.rootSig.Get();
+        useUnivRootSig = gState.useUnivRootSig;
         cmdSig = gState.cmdSig.Get();
         pullPso = gState.entityPullPso[passMode][depthIdx][revZ].Get();
         iaPso = gState.entityPso[passMode][depthIdx][revZ].Get();
@@ -2065,7 +2181,7 @@ void renderParts(CommandContext* ctx, int passMode,
     }
 
     // 6. Lock-free command recording.
-    if (!ensureDrawHeapBound(ctx)) return;
+    if (!ensureEntitiesHeapBound(ctx)) return;
 
     list->SetGraphicsRootSignature(rootSig);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -2077,10 +2193,17 @@ void renderParts(CommandContext* ctx, int passMode,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-    list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
-    list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
+    const UINT constRootIdx = useUnivRootSig ? 0u : 1u;
+    if (useUnivRootSig) {
+        list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
+        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
+        list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
+    } else {
+        list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
+        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
+        list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
+        list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
+    }
 
     // Fast path: 1 DrawInstanced vertex-pulling call per sub-bucket (zero ExecuteIndirect!)
     if (nSmall > 0 || nMed0 > 0 || nMed1 > 0 || nMed2 > 0) {
@@ -2088,22 +2211,22 @@ void renderParts(CommandContext* ctx, int passMode,
         UINT curBase = static_cast<UINT>(instBase);
 
         if (nSmall > 0) {
-            list->SetGraphicsRoot32BitConstant(1, curBase, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
             list->DrawInstanced(maxSmallIdx, static_cast<UINT>(nSmall), 0, 0);
             curBase += static_cast<UINT>(nSmall);
         }
         if (nMed0 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, curBase, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
             list->DrawInstanced(maxMed0Idx, static_cast<UINT>(nMed0), 0, 0);
             curBase += static_cast<UINT>(nMed0);
         }
         if (nMed1 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, curBase, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
             list->DrawInstanced(maxMed1Idx, static_cast<UINT>(nMed1), 0, 0);
             curBase += static_cast<UINT>(nMed1);
         }
         if (nMed2 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, curBase, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
             list->DrawInstanced(maxMed2Idx, static_cast<UINT>(nMed2), 0, 0);
         }
     }
@@ -2156,6 +2279,7 @@ void renderShadows(CommandContext* ctx,
 
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
+    bool useUnivRootSig = false;
     ID3D12PipelineState* shadowPso = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
     D3D12_GPU_VIRTUAL_ADDRESS shadowIbAddr = 0;
@@ -2221,6 +2345,7 @@ void renderShadows(CommandContext* ctx,
 
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
         rootSig = gState.rootSig.Get();
+        useUnivRootSig = gState.useUnivRootSig;
         shadowPso = gState.shadowPso[hasDepth ? 1 : 0][revZ].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuEntityFrameUniforms);
@@ -2229,7 +2354,7 @@ void renderShadows(CommandContext* ctx,
     }
 
     // 2. Lock-free command recording.
-    if (!ensureDrawHeapBound(ctx)) return;
+    if (!ensureEntitiesHeapBound(ctx)) return;
 
     list->SetGraphicsRootSignature(rootSig);
     list->SetPipelineState(shadowPso);
@@ -2248,10 +2373,16 @@ void renderShadows(CommandContext* ctx,
     ibv.Format = DXGI_FORMAT_R32_UINT;
     list->IASetIndexBuffer(&ibv);
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRoot32BitConstant(1, static_cast<UINT>(shadowBase), 0);
-    list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-    list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
+    if (useUnivRootSig) {
+        list->SetGraphicsRoot32BitConstant(0, static_cast<UINT>(shadowBase), 0);
+        list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
+        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
+    } else {
+        list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
+        list->SetGraphicsRoot32BitConstant(1, static_cast<UINT>(shadowBase), 0);
+        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
+        list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
+    }
 
     list->DrawIndexedInstanced(kShadowQuadIndexCount, static_cast<UINT>(count), 0, 0, 0);
 

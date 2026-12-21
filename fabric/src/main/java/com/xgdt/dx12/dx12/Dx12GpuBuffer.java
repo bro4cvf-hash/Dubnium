@@ -4,6 +4,7 @@ import com.mojang.blaze3d.buffers.GpuBuffer;
 import com.mojang.blaze3d.buffers.GpuBufferSlice;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
@@ -18,9 +19,46 @@ import net.fabricmc.api.Environment;
 @Environment(EnvType.CLIENT)
 public class Dx12GpuBuffer extends GpuBuffer {
     private static final Runnable NO_OP_CLOSE = () -> {};
+    private static final int SLICE_CACHE_SIZE = 64;
+    private static final int SLICE_CACHE_MASK = SLICE_CACHE_SIZE - 1;
     private final long handle;
     private ByteBuffer mappedBase;
+    private CachedMapView fullView;
+    private CachedMapView[] sliceCache;
     private boolean closed;
+
+    private static final class CachedMapView {
+        final long offset;
+        final int length;
+        final ByteBuffer data;
+        final GpuBufferSlice.MappedView view;
+        final AtomicBoolean inUse = new AtomicBoolean();
+        final Runnable release = () -> this.inUse.set(false);
+
+        CachedMapView(GpuBuffer buffer, long offset, int length, ByteBuffer data) {
+            this.offset = offset;
+            this.length = length;
+            this.data = data;
+            this.view = new GpuBufferSlice.MappedView(buffer.slice(offset, length), data, this.release);
+        }
+
+        GpuBufferSlice.MappedView tryAcquire() {
+            if (!this.inUse.compareAndSet(false, true)) {
+                return null;
+            }
+            this.data.position(0).limit(this.length).order(ByteOrder.LITTLE_ENDIAN);
+            return this.view;
+        }
+    }
+
+    private static int sliceCacheSlot(long offset, int length) {
+        if (length > 0 && (offset % length) == 0L) {
+            return (int) (offset / length) & SLICE_CACHE_MASK;
+        }
+        int h = (int) (offset ^ (offset >>> 32));
+        h = 31 * h + length;
+        return (h ^ (h >>> 16)) & SLICE_CACHE_MASK;
+    }
 
     public Dx12GpuBuffer(@Usage int usage, long size) {
         super(usage, size);
@@ -62,7 +100,36 @@ public class Dx12GpuBuffer extends GpuBuffer {
                 base.order(ByteOrder.LITTLE_ENDIAN);
                 this.mappedBase = base;
             }
-            ByteBuffer view = this.mappedBase.slice((int) offset, (int) length).order(ByteOrder.LITTLE_ENDIAN);
+            int len = (int) length;
+            if (offset == 0L && len == (int) this.size()) {
+                CachedMapView full = this.fullView;
+                if (full == null) {
+                    full = new CachedMapView(this, 0L, len, this.mappedBase);
+                    this.fullView = full;
+                }
+                GpuBufferSlice.MappedView reused = full.tryAcquire();
+                if (reused != null) {
+                    return reused;
+                }
+            } else {
+                CachedMapView[] cache = this.sliceCache;
+                if (cache == null) {
+                    cache = new CachedMapView[SLICE_CACHE_SIZE];
+                    this.sliceCache = cache;
+                }
+                int slot = sliceCacheSlot(offset, len);
+                CachedMapView cached = cache[slot];
+                if (cached == null || cached.offset != offset || cached.length != len) {
+                    ByteBuffer sliced = this.mappedBase.slice((int) offset, len).order(ByteOrder.LITTLE_ENDIAN);
+                    cached = new CachedMapView(this, offset, len, sliced);
+                    cache[slot] = cached;
+                }
+                GpuBufferSlice.MappedView reused = cached.tryAcquire();
+                if (reused != null) {
+                    return reused;
+                }
+            }
+            ByteBuffer view = this.mappedBase.slice((int) offset, len).order(ByteOrder.LITTLE_ENDIAN);
             return new GpuBufferSlice.MappedView(this.slice(offset, length), view, NO_OP_CLOSE);
         }
         ByteBuffer data = Dx12Native.dx12MapBuffer(this.handle, offset, length, read, write);
@@ -107,6 +174,8 @@ public class Dx12GpuBuffer extends GpuBuffer {
             return;
         }
         this.closed = true;
+        this.fullView = null;
+        this.sliceCache = null;
         this.mappedBase = null;
         Dx12Native.dx12DestroyResource(this.handle);
     }

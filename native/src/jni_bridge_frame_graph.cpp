@@ -1,12 +1,13 @@
 // JNI bridge for com.xgdt.dx12.dx12.Dx12FrameGraphNative.
+// Folded into dx12_scene; forwards directly to dx12mc::scene::*.
 #include <jni.h>
 
 #include <cstdint>
 
 #include "dx12_device.h"
-#include "dx12_frame_graph.h"
+#include "dx12_scene.h"
 
-namespace fg = dx12mc::frame_graph;
+namespace sc = dx12mc::scene;
 
 namespace {
 
@@ -25,7 +26,7 @@ extern "C" {
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_runPrologue(
     JNIEnv*, jclass, jlong ctx, jlong depthTexHandle, jint depthW, jint depthH,
     jint maxSectionCount, jboolean flushTerrain, jboolean flushEntities, jboolean flushItems) {
-    fg::FramePrologueParams params{};
+    sc::FramePrologueParams params{};
     params.depthTex = toObj(depthTexHandle);
     params.depthW = static_cast<int>(depthW);
     params.depthH = static_cast<int>(depthH);
@@ -33,13 +34,13 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_runProlo
     params.flushTerrainUploads = (flushTerrain == JNI_TRUE);
     params.flushEntityUploads = (flushEntities == JNI_TRUE);
     params.flushItemUploads = (flushItems == JNI_TRUE);
-    return fg::runPrologue(toCtx(ctx), params) ? JNI_TRUE : JNI_FALSE;
+    return sc::runPrologue(toCtx(ctx), params) ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_renderTerrainOpaque(
     JNIEnv*, jclass, jlong ctx, jlong atlasView, jlong lightmapView, jlong samplerObj,
     jboolean hasDepth, jboolean flipY, jint width, jint height) {
-    return fg::renderTerrainOpaquePhase(
+    return sc::renderTerrainOpaquePhase(
         toCtx(ctx), toObj(atlasView), toObj(lightmapView), toObj(samplerObj),
         hasDepth == JNI_TRUE, flipY == JNI_TRUE,
         static_cast<int>(width), static_cast<int>(height)) ? JNI_TRUE : JNI_FALSE;
@@ -48,7 +49,7 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_renderTe
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_renderTerrainTranslucent(
     JNIEnv*, jclass, jlong ctx, jlong atlasView, jlong lightmapView, jlong samplerObj,
     jboolean hasDepth, jboolean flipY, jint width, jint height) {
-    return fg::renderTerrainTranslucentPhase(
+    return sc::renderTerrainTranslucentPhase(
         toCtx(ctx), toObj(atlasView), toObj(lightmapView), toObj(samplerObj),
         hasDepth == JNI_TRUE, flipY == JNI_TRUE,
         static_cast<int>(width), static_cast<int>(height)) ? JNI_TRUE : JNI_FALSE;
@@ -59,7 +60,7 @@ JNIEXPORT jlongArray JNICALL Java_com_xgdt_dx12_dx12_Dx12FrameGraphNative_getSta
     uint64_t prologueCalls = 0;
     uint64_t opaqueCalls = 0;
     uint64_t translucentCalls = 0;
-    fg::getStats(&prologueCalls, &opaqueCalls, &translucentCalls);
+    sc::getFrameGraphStats(&prologueCalls, &opaqueCalls, &translucentCalls);
 
     jlong values[3] = {
         static_cast<jlong>(prologueCalls),

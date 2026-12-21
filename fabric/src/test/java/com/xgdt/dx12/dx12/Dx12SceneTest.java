@@ -36,6 +36,7 @@ class Dx12SceneTest {
         assertEquals(7, Dx12Scene.CMD_ANIM_TEX_COMPUTE);
         assertEquals(8, Dx12Scene.CMD_UI_QUAD_BATCH);
         assertEquals(9, Dx12Scene.CMD_BARRIER_FLUSH);
+        assertEquals(10, Dx12Scene.CMD_WEATHER_BATCH);
     }
 
     @Test

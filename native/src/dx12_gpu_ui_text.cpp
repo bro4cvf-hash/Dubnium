@@ -5,12 +5,14 @@
 #include "dx12_device.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -44,7 +46,6 @@ static constexpr UINT kUiBindlessBase = kUiDescBase + kUiDescCount;  // 237
 static constexpr UINT kUiBindlessCount = kMaxUiTextures;             // 512
 
 static constexpr UINT kTotalDescCount = kUiBindlessBase + kUiBindlessCount;  // 749
-static_assert(kTotalDescCount <= kGpuUiTextDescCount, "gpu_ui_text exceeds drawHeap partition");
 
 static constexpr UINT kDescGlyphs   = 0;  // t0
 static constexpr UINT kDescFont     = 1;  // t1
@@ -273,6 +274,9 @@ struct State {
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> glyphRootSig;
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
+    bool useSharedWhiteTex = false;
     // [seeThrough: 0,1][hasDepth: 0,1][revZ: 0,1]
     ComPtr<ID3D12PipelineState> glyphPsos[2][2][2];
 
@@ -353,11 +357,37 @@ ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* t
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuUiTextDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        const uint32_t slot = (index < kUiBindlessBase)
+            ? (scene::kBindlessUiFrameBase + index)
+            : (scene::kBindlessUiTexBase + (index - kUiBindlessBase));
+        h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-ui-text] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuUiTextDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        const uint32_t slot = (index < kUiBindlessBase)
+            ? (scene::kBindlessUiFrameBase + index)
+            : (scene::kBindlessUiTexBase + (index - kUiBindlessBase));
+        h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-ui-text] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 UINT glyphBatchDescBase(UINT slot, UINT batchIdx) {
@@ -371,7 +401,10 @@ UINT uiBatchDescBase(UINT slot, UINT batchIdx) {
 }
 
 void fillUiBindlessWhiteLocked(ID3D12Device* dev) {
-    if (!gState.whiteTex || !deviceContextForJni().drawHeap) return;
+    if (!gState.whiteTex) return;
+    if (!(gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (deviceContextForJni().drawHeap != nullptr))) {
+        return;
+    }
     for (UINT i = 0; i < kUiBindlessCount; ++i) {
         dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
             descCpu(kUiBindlessBase + i));
@@ -402,13 +435,21 @@ void maybeExecutePendingClearLocked() {
     gState.uiTexTableFullLogged = false;
     gState.pendingClear = false;
 
-    if (dc.drawHeap) {
+    if (gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (dc.drawHeap != nullptr)) {
         fillUiBindlessWhiteLocked(dc.device.Get());
     }
 }
 
 void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (gState.whiteTexUploaded || !gState.whiteTex || !gState.whiteUploadBuf || !ctx || !ctx->commandList) {
+    if (gState.whiteTexUploaded || !ctx || !ctx->commandList) {
+        return;
+    }
+    if (gState.useSharedWhiteTex) {
+        scene::ensureWhiteTexUploaded(ctx->commandList);
+        gState.whiteTexUploaded = true;
+        return;
+    }
+    if (!gState.whiteTex || !gState.whiteUploadBuf) {
         return;
     }
     ID3D12GraphicsCommandList* list = ctx->commandList;
@@ -453,6 +494,15 @@ void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
 }
 
 bool createGlyphRootSignatureLocked(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_ui_text glyph");
+            return false;
+        }
+        gState.glyphRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+        return true;
+    }
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange.NumDescriptors = 3;  // t0=glyphs, t1=font, t2=lightmap
@@ -532,6 +582,15 @@ bool createGlyphRootSignatureLocked(ID3D12Device* dev) {
 }
 
 bool createUiRootSignatureLocked(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_ui_text ui");
+            return false;
+        }
+        gState.uiRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+        return true;
+    }
     D3D12_DESCRIPTOR_RANGE quadRange{};
     quadRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     quadRange.NumDescriptors = 1;  // t0, space0 = uiQuads
@@ -680,7 +739,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                 }
 
-                static const char kGlyphRsId[] = "gpu_ui_glyph_v2";
+                static const char kGlyphRsId[] = "gpu_ui_glyph_v3";
                 const uint32_t glyphVariant = static_cast<uint32_t>((st << 2) | (hd << 1) | rz);
                 const psocache::Key128 glyphKey = psocache::computeGraphicsPsoKey(
                     gpsd, kGlyphRsId, sizeof(kGlyphRsId) - 1, glyphVariant);
@@ -731,7 +790,7 @@ bool createPsosLocked(ID3D12Device* dev) {
         upsd.DepthStencilState.DepthEnable = FALSE;
         upsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
 
-        static const char kUiRsId[] = "gpu_ui_quad_v2";
+        static const char kUiRsId[] = "gpu_ui_quad_v3";
         const psocache::Key128 uiKey = psocache::computeGraphicsPsoKey(
             upsd, kUiRsId, sizeof(kUiRsId) - 1, static_cast<uint32_t>(hd));
         if (FAILED(psocache::getOrCreateGraphicsPso(dev, uiKey, upsd, IID_PPV_ARGS(&gState.uiPsos[hd])))) {
@@ -802,6 +861,9 @@ void shutdownLocked() {
 
     gState.glyphRootSig.Reset();
     gState.uiRootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
+    gState.useSharedWhiteTex = false;
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
 }
@@ -827,9 +889,19 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
     gState.maxUiQuads = (maxUiQuads > 0) ? maxUiQuads : kDefaultMaxUiQuads;
     gState.lastError.clear();
 
-    // 1. Shared SHADER_VISIBLE drawHeap partition
-    if (!dc.drawHeap) {
-        setErr("Shared drawHeap is not initialized for gpu_ui_text");
+    // 1. Prefer dx12_scene universal root signature, bindlessHeap, and shared whiteTex.
+    // Lazily initialize ONLY the shared core so title-screen UI shares v1.1 root sig & heap.
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
+    if (!gState.useBindlessHeap) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-ui-text] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap unavailable for gpu_ui_text");
         return false;
     }
 
@@ -902,38 +974,44 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
     }
 
-    // 4. 1x1 white fallback Texture2D + upload staging buffer
-    D3D12_HEAP_PROPERTIES defaultHeap{};
-    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex when ready)
+    if (gState.useSharedWhiteTex) {
+        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
+        gState.whiteUploadBuf.Reset();
+        gState.whiteTexUploaded = false;
+    } else {
+        D3D12_HEAP_PROPERTIES defaultHeap{};
+        defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
-    D3D12_RESOURCE_DESC texDesc{};
-    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    texDesc.Width = 1;
-    texDesc.Height = 1;
-    texDesc.DepthOrArraySize = 1;
-    texDesc.MipLevels = 1;
-    texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    texDesc.SampleDesc.Count = 1;
-    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        D3D12_RESOURCE_DESC texDesc{};
+        texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texDesc.Width = 1;
+        texDesc.Height = 1;
+        texDesc.DepthOrArraySize = 1;
+        texDesc.MipLevels = 1;
+        texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texDesc.SampleDesc.Count = 1;
+        texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-    if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
-            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
-        setErr("Failed to create gpu_ui_text white fallback texture");
-        shutdownLocked();
-        return false;
-    }
+        if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
+            setErr("Failed to create gpu_ui_text white fallback texture");
+            shutdownLocked();
+            return false;
+        }
 
-    gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
-    if (!gState.whiteUploadBuf) {
-        setErr("Failed to create gpu_ui_text white upload buffer");
-        shutdownLocked();
-        return false;
-    }
-    void* whiteMapped = nullptr;
-    if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &readRange, &whiteMapped)) && whiteMapped) {
-        uint32_t whitePixel = 0xFFFFFFFFu;
-        std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
-        gState.whiteUploadBuf->Unmap(0, nullptr);
+        gState.whiteUploadBuf = createUploadBuffer(dev, D3D12_TEXTURE_DATA_PITCH_ALIGNMENT);
+        if (!gState.whiteUploadBuf) {
+            setErr("Failed to create gpu_ui_text white upload buffer");
+            shutdownLocked();
+            return false;
+        }
+        void* whiteMapped = nullptr;
+        if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &readRange, &whiteMapped)) && whiteMapped) {
+            uint32_t whitePixel = 0xFFFFFFFFu;
+            std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
+            gState.whiteUploadBuf->Unmap(0, nullptr);
+        }
     }
 
     gState.whiteSrvDesc = {};
@@ -945,6 +1023,17 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
     fillUiBindlessWhiteLocked(dev);
 
     gState.ready = true;
+    static bool sLoggedInit = false;
+    if (!sLoggedInit) {
+        sLoggedInit = true;
+        std::fprintf(stderr,
+            "[dx12-ui-text] initialized: univRootSig=%d bindlessHeap=%d sharedWhiteTex=%d texBase=%u frameBase=%u\n",
+            gState.useUnivRootSig ? 1 : 0,
+            gState.useBindlessHeap ? 1 : 0,
+            gState.useSharedWhiteTex ? 1 : 0,
+            scene::kBindlessUiTexBase,
+            scene::kBindlessUiFrameBase);
+    }
     return true;
 }
 
@@ -1082,6 +1171,9 @@ bool renderGlyphs(CommandContext* ctx,
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
     D3D12_GPU_DESCRIPTOR_HANDLE batchDescGpu{};
     uint32_t drawCount = 0;
+    bool useBindless = false;
+    bool useUnivRs = false;
+    ID3D12DescriptorHeap* bindlessHeap = nullptr;
 
     {
         std::lock_guard<std::mutex> lock(gState.mutex);
@@ -1177,14 +1269,23 @@ bool renderGlyphs(CommandContext* ctx,
         int rzIdx = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
 
         rootSig = gState.glyphRootSig.Get();
+        useBindless = gState.useBindlessHeap;
+        useUnivRs = gState.useUnivRootSig;
+        bindlessHeap = useBindless ? scene::getBindlessHeap() : nullptr;
         pso = gState.glyphPsos[stIdx][hdIdx][rzIdx].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuUiTextFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    ensureDrawHeapBound(ctx);
-    // Targeted invalidation: shared drawHeap, IA VB/IB, and OM targets stay intact.
+    if (useBindless && bindlessHeap) {
+        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
+        list->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+    } else {
+        ensureDrawHeapBound(ctx);
+    }
+    // Targeted invalidation: IA VB/IB and OM targets stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
@@ -1210,8 +1311,8 @@ bool renderGlyphs(CommandContext* ctx,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRootDescriptorTable(1, batchDescGpu);
+    list->SetGraphicsRootConstantBufferView(useUnivRs ? 1 : 0, frameCbvAddr);
+    list->SetGraphicsRootDescriptorTable(useUnivRs ? 2 : 1, batchDescGpu);
     list->DrawInstanced(6, drawCount, 0, 0);
 
     return true;
@@ -1233,6 +1334,9 @@ bool renderUiQuads(CommandContext* ctx,
     D3D12_GPU_DESCRIPTOR_HANDLE bindlessGpu{};
     uint32_t drawCount = 0;
     uint32_t instOffset = 0;
+    bool useBindless = false;
+    bool useUnivRs = false;
+    ID3D12DescriptorHeap* bindlessHeap = nullptr;
 
     {
         std::lock_guard<std::mutex> lock(gState.mutex);
@@ -1259,6 +1363,9 @@ bool renderUiQuads(CommandContext* ctx,
             static_cast<size_t>(drawCount) * sizeof(GpuUiQuadInstance));
 
         rootSig = gState.uiRootSig.Get();
+        useBindless = gState.useBindlessHeap;
+        useUnivRs = gState.useUnivRootSig;
+        bindlessHeap = useBindless ? scene::getBindlessHeap() : nullptr;
         pso = gState.uiPsos[hasDepth ? 1 : 0].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuUiTextFrameUniforms);
@@ -1269,8 +1376,14 @@ bool renderUiQuads(CommandContext* ctx,
             dc.queueFenceValue.load(std::memory_order_acquire) + 1);
     }
 
-    ensureDrawHeapBound(ctx);
-    // Targeted invalidation: shared drawHeap, IA VB/IB, and OM targets stay intact.
+    if (useBindless && bindlessHeap) {
+        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
+        list->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+    } else {
+        ensureDrawHeapBound(ctx);
+    }
+    // Targeted invalidation: IA VB/IB and OM targets stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
@@ -1296,10 +1409,17 @@ bool renderUiQuads(CommandContext* ctx,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-    list->SetGraphicsRootDescriptorTable(1, batchDescGpu);
-    list->SetGraphicsRootDescriptorTable(2, bindlessGpu);
-    list->SetGraphicsRoot32BitConstant(3, instOffset, 0);
+    if (useUnivRs) {
+        list->SetGraphicsRoot32BitConstant(0, instOffset, 0);
+        list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
+        list->SetGraphicsRootDescriptorTable(2, batchDescGpu);
+        list->SetGraphicsRootDescriptorTable(4, bindlessGpu);
+    } else {
+        list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
+        list->SetGraphicsRootDescriptorTable(1, batchDescGpu);
+        list->SetGraphicsRootDescriptorTable(2, bindlessGpu);
+        list->SetGraphicsRoot32BitConstant(3, instOffset, 0);
+    }
     list->DrawInstanced(6, drawCount, 0, 0);
 
     return true;

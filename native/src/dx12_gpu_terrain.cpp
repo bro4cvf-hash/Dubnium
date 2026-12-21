@@ -9,6 +9,7 @@
 #include "dx12_device.h"
 #include "dx12_gpu_terrain_mesh.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -70,8 +71,8 @@ static constexpr UINT kDescBaseSort = kDescSlotCountClear + 1;        // 36
 static constexpr UINT kDescBaseTransient = kDescBaseSort + 4;         // 40
 static_assert(kDescBaseTransient + kMaxTransientPassTables * 5 <= kDescriptorsPerSlot,
     "Descriptor layout overflows kDescriptorsPerSlot");
-static_assert(kFrameSlots * kDescriptorsPerSlot <= kGpuTerrainDescCount,
-    "gpu_terrain exceeds drawHeap partition");
+static_assert(kFrameSlots * kDescriptorsPerSlot <= scene::kBindlessTerrainCount,
+    "gpu_terrain exceeds dx12_scene bindless terrain partition");
 
 // ---------------------------------------------------------------------------
 // HLSL Shaders (compiled via D3DCompile sm_5_1)
@@ -83,7 +84,7 @@ static_assert(kFrameSlots * kDescriptorsPerSlot <= kGpuTerrainDescCount,
 //   Pass 2: single-group (1,1,1) reduction of mip 5 -> mips 6..13 for all
 //           resolutions up to 4096x4096 (mip 6 <= 64x64).
 static const char* kHiZPass1Cs = R"(
-cbuffer HiZParams : register(b0) {
+cbuffer HiZParams : register(b1) {
     uint srcW;
     uint srcH;
     uint dst0W;
@@ -243,7 +244,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
 )";
 
 static const char* kHiZPass2Cs = R"(
-cbuffer HiZParams : register(b0) {
+cbuffer HiZParams : register(b1) {
     uint srcW;
     uint srcH;
     uint dst0W;
@@ -424,7 +425,7 @@ void main(uint3 gtid : SV_GroupThreadID) {
 
 // Fallback single-mip conservative downsample for resolutions > 4096x4096.
 static const char* kHiZDownsampleCs = R"(
-cbuffer HiZParams : register(b0) {
+cbuffer HiZParams : register(b1) {
     uint srcW;
     uint srcH;
     uint dstW;
@@ -883,7 +884,7 @@ struct GpuTerrainDrawCmd {
     uint startInstanceLocation;
 };
 
-cbuffer SortCB : register(b0) {
+cbuffer SortCB : register(b1) {
     uint maxTranslucentArgs;
     uint sortK;
     uint sortJ;
@@ -961,7 +962,7 @@ void main(uint3 gtid : SV_GroupThreadID) {
 // Pass 1 (Init): sorts each 2048-element block in LDS with global direction bit
 // ((groupBase + localA) & k) == 0 and pads [count..sortN-1] with 0xFFFFFFFF.
 static const char* kTranslucentSortInitCs = R"(
-cbuffer SortCB : register(b0) {
+cbuffer SortCB : register(b1) {
     uint maxTranslucentArgs;
     uint sortK;
     uint sortJ;
@@ -1039,7 +1040,7 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
 
 // Pass 2 (Step): global compare-and-swap for stride sortJ >= 2048.
 static const char* kTranslucentSortStepCs = R"(
-cbuffer SortCB : register(b0) {
+cbuffer SortCB : register(b1) {
     uint maxTranslucentArgs;
     uint sortK;
     uint sortJ;
@@ -1076,7 +1077,7 @@ void main(uint3 dtid : SV_DispatchThreadID) {
 
 // Pass 3 (LocalMerge): fused LDS bitonic merge for j = 1024..1 within each 2048-element block.
 static const char* kTranslucentSortLocalMergeCs = R"(
-cbuffer SortCB : register(b0) {
+cbuffer SortCB : register(b1) {
     uint maxTranslucentArgs;
     uint sortK;
     uint sortJ;
@@ -1151,7 +1152,7 @@ struct GpuTerrainDrawCmd {
     uint startInstanceLocation;
 };
 
-cbuffer SortCB : register(b0) {
+cbuffer SortCB : register(b1) {
     uint maxTranslucentArgs;
     uint sortK;
     uint sortJ;
@@ -1231,7 +1232,7 @@ cbuffer FrameCB : register(b0) {
     float flagsRaw;
 };
 
-cbuffer DrawConst : register(b2) {
+cbuffer DrawConst : register(b1) {
     uint sectionIdx;
 };
 
@@ -1349,7 +1350,7 @@ cbuffer FrameCB : register(b0) {
 
 Texture2D gAtlas : register(t1);
 Texture2D gLightmap : register(t2);
-SamplerState gAtlasSampler : register(s0);
+SamplerState gAtlasSampler : register(s3);
 SamplerState gLightmapSampler : register(s1);
 
 struct VSOut {
@@ -1492,6 +1493,9 @@ struct State {
     std::atomic<int> activeTranslucentSections{ 0 };
 
     // Persistent GPU resources
+    bool sharedTerrain = false;
+    bool univRootSigActive = false;
+    bool useBindlessHeap = false;
     ComPtr<ID3D12Resource> vertexArena;
     ComPtr<ID3D12Resource> indexBuffer;
     ComPtr<ID3D12Resource> indexInitStaging;
@@ -1565,24 +1569,21 @@ struct State {
     float hizLastCamFracY = 0.0f;
     float hizLastCamFracZ = 0.0f;
 
-    // Pipelines & signatures
-    ComPtr<ID3D12RootSignature> hizRootSig;
+    // Pipelines & signatures (all PSOs share dx12_scene's universal root signature)
+    ComPtr<ID3D12RootSignature> univRootSig;
     ComPtr<ID3D12PipelineState> hizPass1Pso;
     ComPtr<ID3D12PipelineState> hizPass2Pso;
     ComPtr<ID3D12PipelineState> hizDownsamplePso;
 
-    ComPtr<ID3D12RootSignature> cullRootSig;
     ComPtr<ID3D12PipelineState> cullPso;
     ComPtr<ID3D12PipelineState> cullTranslucentOnlyPso;
 
-    ComPtr<ID3D12RootSignature> sortRootSig;
     ComPtr<ID3D12PipelineState> translucentSortPso;
     ComPtr<ID3D12PipelineState> translucentSortInitPso;
     ComPtr<ID3D12PipelineState> translucentSortStepPso;
     ComPtr<ID3D12PipelineState> translucentSortLocalMergePso;
     ComPtr<ID3D12PipelineState> translucentSortScatterPso;
 
-    ComPtr<ID3D12RootSignature> gfxRootSig;
     ComPtr<ID3D12CommandSignature> cmdSig;
     // [pass: 0=solid, 1=cutout, 2=translucent][hasDepth: 0/1][reverseZ: 0/1][flipY: 0/1]
     ComPtr<ID3D12PipelineState> gfxPso[3][2][2][2];
@@ -1755,14 +1756,47 @@ void resetDescriptorCachesLocked() {
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT slot, UINT offset) {
     const UINT idx = slot * kDescriptorsPerSlot + offset;
-    assert(idx < kGpuTerrainDescCount);
-    return drawHeapCpuAt(gpuTerrainDescBase() + idx);
+    assert(idx < scene::kBindlessTerrainCount);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        h.ptr += static_cast<SIZE_T>(scene::kBindlessTerrainBase + idx) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-terrain] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT slot, UINT offset) {
     const UINT idx = slot * kDescriptorsPerSlot + offset;
-    assert(idx < kGpuTerrainDescCount);
-    return drawHeapGpuAt(gpuTerrainDescBase() + idx);
+    assert(idx < scene::kBindlessTerrainCount);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        h.ptr += static_cast<UINT64>(scene::kBindlessTerrainBase + idx) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-terrain] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
+}
+
+bool ensureTerrainHeapBound(CommandContext* ctx) {
+    if (gState.useBindlessHeap) {
+        ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
+        if (!bh) return false;
+        ID3D12DescriptorHeap* heaps[] = { bh };
+        ctx->commandList->SetDescriptorHeaps(1, heaps);
+        // Mark drawHeap unbound so vanilla MC draws afterward rebind gCtx.drawHeap cleanly.
+        ctx->drawHeapBound = false;
+        return true;
+    }
+    return ensureDrawHeapBound(ctx);
 }
 
 void markSlotUsed(UINT slot) {
@@ -1842,6 +1876,25 @@ bool stageBytesLocked(const void* data, size_t size, uint64_t align,
     ID3D12Resource*& outRes, uint64_t& outOffset) {
     if (size == 0) return false;
     UINT slot = gState.activeUploadSlot;
+    if (!gState.stagingPtr[slot]) {
+        // Lazily allocate legacy staging slot on first uploadVertices()/updateSection() call.
+        // When using dx12_scene's batched staticUploadSlab, 0 bytes are allocated here.
+        DeviceContext& dc = deviceContextForJni();
+        if (dc.device) {
+            ComPtr<ID3D12Resource> ring = createBufferRes(dc.device.Get(),
+                D3D12_HEAP_TYPE_UPLOAD, kStagingSlotBytes, D3D12_RESOURCE_FLAG_NONE,
+                D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_staging_lazy");
+            if (ring) {
+                D3D12_RANGE noRead{ 0, 0 };
+                void* p = nullptr;
+                if (SUCCEEDED(ring->Map(0, &noRead, &p)) && p) {
+                    gState.stagingRing[slot] = std::move(ring);
+                    gState.stagingPtr[slot] = static_cast<uint8_t*>(p);
+                    gState.stagingCursor[slot] = 0;
+                }
+            }
+        }
+    }
     uint64_t cur = alignUp(gState.stagingCursor[slot], align);
     if (cur + size <= kStagingSlotBytes && gState.stagingPtr[slot]) {
         std::memcpy(gState.stagingPtr[slot] + cur, data, size);
@@ -1910,41 +1963,10 @@ DXGI_FORMAT depthSrvFormat(DXGI_FORMAT fmt) {
 }
 
 bool createComputePipelines(ID3D12Device* dev) {
-    // 1. Hi-Z root signature: [0] 6x32-bit constants b0, [1] SRV(t0) + UAV(u0..u7)
-    {
-        D3D12_DESCRIPTOR_RANGE ranges[2] = {};
-        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ranges[0].NumDescriptors = 1;
-        ranges[0].BaseShaderRegister = 0;
-        ranges[0].OffsetInDescriptorsFromTableStart = 0;
-
-        ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ranges[1].NumDescriptors = 8;
-        ranges[1].BaseShaderRegister = 0;
-        ranges[1].OffsetInDescriptorsFromTableStart = 1;
-
-        D3D12_ROOT_PARAMETER params[2] = {};
-        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants.ShaderRegister = 0;
-        params[0].Constants.Num32BitValues = 6;
-
-        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[1].DescriptorTable.NumDescriptorRanges = 2;
-        params[1].DescriptorTable.pDescriptorRanges = ranges;
-
-        D3D12_ROOT_SIGNATURE_DESC rsd{};
-        rsd.NumParameters = 2;
-        rsd.pParameters = params;
-        ComPtr<ID3DBlob> sig, err;
-        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
-            setErr("Serialize HiZ root signature failed");
-            return false;
-        }
-        if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
-                IID_PPV_ARGS(&gState.hizRootSig)))) {
-            setErr("Create HiZ root signature failed");
-            return false;
-        }
+    ID3D12RootSignature* univRs = gState.univRootSig.Get();
+    if (!univRs) {
+        setErr("Universal root signature not initialized for compute pipelines");
+        return false;
     }
 
     auto pass1Blob = compileShader(kHiZPass1Cs, "cs_5_1", nullptr, "gpu_terrain_hiz_pass1");
@@ -1952,9 +1974,9 @@ bool createComputePipelines(ID3D12Device* dev) {
     auto downBlob = compileShader(kHiZDownsampleCs, "cs_5_1", nullptr, "gpu_terrain_hiz_down");
     if (!pass1Blob || !pass2Blob || !downBlob) return false;
 
-    static const char kHizRsId[] = "gpu_terrain_hiz_v1";
+    static const char kHizRsId[] = "gpu_terrain_hiz_univ_v2";
     D3D12_COMPUTE_PIPELINE_STATE_DESC cpsd{};
-    cpsd.pRootSignature = gState.hizRootSig.Get();
+    cpsd.pRootSignature = univRs;
     cpsd.CS = { pass1Blob->GetBufferPointer(), pass1Blob->GetBufferSize() };
     if (FAILED(psocache::getOrCreateComputePso(dev,
             psocache::computeComputePsoKey(cpsd, kHizRsId, sizeof(kHizRsId) - 1, 0u),
@@ -1977,52 +1999,10 @@ bool createComputePipelines(ID3D12Device* dev) {
         return false;
     }
 
-    // 2. Cull root signature:
-    //    [0] Root CBV b0, [1] Root 32-bit constant b1 (maxTranslucentArgs),
-    //    [2] SRV(t0..t1) + UAV(u0..u4)
-    {
-        D3D12_DESCRIPTOR_RANGE ranges[2] = {};
-        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ranges[0].NumDescriptors = 2;
-        ranges[0].BaseShaderRegister = 0;
-        ranges[0].OffsetInDescriptorsFromTableStart = 0;
-
-        ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ranges[1].NumDescriptors = 5;
-        ranges[1].BaseShaderRegister = 0;
-        ranges[1].OffsetInDescriptorsFromTableStart = 2;
-
-        D3D12_ROOT_PARAMETER params[3] = {};
-        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        params[0].Descriptor.ShaderRegister = 0;
-
-        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[1].Constants.ShaderRegister = 1;
-        params[1].Constants.Num32BitValues = 1;
-
-        params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[2].DescriptorTable.NumDescriptorRanges = 2;
-        params[2].DescriptorTable.pDescriptorRanges = ranges;
-
-        D3D12_ROOT_SIGNATURE_DESC rsd{};
-        rsd.NumParameters = 3;
-        rsd.pParameters = params;
-        ComPtr<ID3DBlob> sig, err;
-        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
-            setErr("Serialize cull root signature failed");
-            return false;
-        }
-        if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
-                IID_PPV_ARGS(&gState.cullRootSig)))) {
-            setErr("Create cull root signature failed");
-            return false;
-        }
-    }
-
-    static const char kCullRsId[] = "gpu_terrain_cull_v1";
+    static const char kCullRsId[] = "gpu_terrain_cull_univ_v2";
     auto cullBlob = compileShader(kCullCs, "cs_5_1", nullptr, "gpu_terrain_cull");
     if (!cullBlob) return false;
-    cpsd.pRootSignature = gState.cullRootSig.Get();
+    cpsd.pRootSignature = univRs;
     cpsd.CS = { cullBlob->GetBufferPointer(), cullBlob->GetBufferSize() };
     if (FAILED(psocache::getOrCreateComputePso(dev,
             psocache::computeComputePsoKey(cpsd, kCullRsId, sizeof(kCullRsId) - 1, 0u),
@@ -2042,53 +2022,14 @@ bool createComputePipelines(ID3D12Device* dev) {
         return false;
     }
 
-    // 3. Translucent bitonic sort root signature (shared by single-dispatch & multi-pass):
-    //    [0] Root 32-bit constants b0 (maxTranslucentArgs, sortK, sortJ, sortN),
-    //    [1] SRV(t0..t1) + UAV(u0..u1) [t0=rawArgs, t1=counts, u0=sortedArgs, u1=sortKeys]
-    {
-        D3D12_DESCRIPTOR_RANGE ranges[2] = {};
-        ranges[0].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        ranges[0].NumDescriptors = 2;
-        ranges[0].BaseShaderRegister = 0;
-        ranges[0].OffsetInDescriptorsFromTableStart = 0;
-
-        ranges[1].RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-        ranges[1].NumDescriptors = 2;
-        ranges[1].BaseShaderRegister = 0;
-        ranges[1].OffsetInDescriptorsFromTableStart = 2;
-
-        D3D12_ROOT_PARAMETER params[2] = {};
-        params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        params[0].Constants.ShaderRegister = 0;
-        params[0].Constants.Num32BitValues = 4;
-
-        params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        params[1].DescriptorTable.NumDescriptorRanges = 2;
-        params[1].DescriptorTable.pDescriptorRanges = ranges;
-
-        D3D12_ROOT_SIGNATURE_DESC rsd{};
-        rsd.NumParameters = 2;
-        rsd.pParameters = params;
-        ComPtr<ID3DBlob> sig, err;
-        if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
-            setErr("Serialize translucent sort root signature failed");
-            return false;
-        }
-        if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
-                IID_PPV_ARGS(&gState.sortRootSig)))) {
-            setErr("Create translucent sort root signature failed");
-            return false;
-        }
-    }
-
-    static const char kSortRsId[] = "gpu_terrain_sort_v2";
+    static const char kSortRsId[] = "gpu_terrain_sort_univ_v3";
     auto sortBlob = compileShader(kTranslucentSortCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort");
     auto sortInitBlob = compileShader(kTranslucentSortInitCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_init");
     auto sortStepBlob = compileShader(kTranslucentSortStepCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_step");
     auto sortLocalBlob = compileShader(kTranslucentSortLocalMergeCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_local");
     auto sortScatterBlob = compileShader(kTranslucentSortScatterCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_scatter");
     if (!sortBlob || !sortInitBlob || !sortStepBlob || !sortLocalBlob || !sortScatterBlob) return false;
-    cpsd.pRootSignature = gState.sortRootSig.Get();
+    cpsd.pRootSignature = univRs;
     cpsd.CS = { sortBlob->GetBufferPointer(), sortBlob->GetBufferSize() };
     if (FAILED(psocache::getOrCreateComputePso(dev,
             psocache::computeComputePsoKey(cpsd, kSortRsId, sizeof(kSortRsId) - 1, 0u),
@@ -2128,99 +2069,16 @@ bool createComputePipelines(ID3D12Device* dev) {
 }
 
 bool createGraphicsPipelines(ID3D12Device* dev) {
-    // Root sig:
-    //   [0] Root CBV b0 (GpuFrameUniforms, VS+PS)
-    //   [1] Root 32-bit constant b2 (sectionIdx, VS)
-    //   [2] SRV table t0 (sections, VS)
-    //   [3] SRV table t1..t2 (atlas, lightmap, PS)
-    // Static samplers:
-    //   s0: point/mip-linear clamp (MC block atlas crisp pixels + smooth mips)
-    //   s1: linear clamp (MC lightmap 16x16)
-    D3D12_DESCRIPTOR_RANGE srvVsRange{};
-    srvVsRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvVsRange.NumDescriptors = 1;
-    srvVsRange.BaseShaderRegister = 0;
-
-    D3D12_DESCRIPTOR_RANGE srvPsRange{};
-    srvPsRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvPsRange.NumDescriptors = 2;
-    srvPsRange.BaseShaderRegister = 1;
-
-    D3D12_ROOT_PARAMETER params[4] = {};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[0].Descriptor.ShaderRegister = 0;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants.ShaderRegister = 2;
-    params[1].Constants.Num32BitValues = 1;
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[2].DescriptorTable.NumDescriptorRanges = 1;
-    params[2].DescriptorTable.pDescriptorRanges = &srvVsRange;
-    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-
-    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[3].DescriptorTable.NumDescriptorRanges = 1;
-    params[3].DescriptorTable.pDescriptorRanges = &srvPsRange;
-    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
-    // Linear min/mag is required by MC 26.2 sampleNearest() for flicker-free texel-edge transitions.
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-    samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].MipLODBias = 0.0f;
-    samplers[0].MaxAnisotropy = 1;
-    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
-    samplers[0].MinLOD = 0.0f;
-    samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[0].ShaderRegister = 0;
-    samplers[0].RegisterSpace = 0;
-    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].MipLODBias = 0.0f;
-    samplers[1].MaxAnisotropy = 1;
-    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
-    samplers[1].MinLOD = 0.0f;
-    samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[1].ShaderRegister = 1;
-    samplers[1].RegisterSpace = 0;
-    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 4;
-    rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
-    rsd.pStaticSamplers = samplers;
-    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS;
-
-    ComPtr<ID3DBlob> sig, err;
-    if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sig, &err))) {
-        setErr("Serialize graphics root signature failed");
-        return false;
-    }
-    if (FAILED(dev->CreateRootSignature(0, sig->GetBufferPointer(), sig->GetBufferSize(),
-            IID_PPV_ARGS(&gState.gfxRootSig)))) {
-        setErr("Create graphics root signature failed");
+    ID3D12RootSignature* univRs = gState.univRootSig.Get();
+    if (!univRs) {
+        setErr("Universal root signature not initialized for graphics pipelines");
         return false;
     }
 
-    // Command signature: 24-byte stride (1 root constant + DrawIndexed)
+    // Command signature: 24-byte stride (1 root constant at Root 0 [b1] + DrawIndexed)
     D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 1;
+    args[0].Constant.RootParameterIndex = 0;  // Universal root sig Root 0 = b1 constants
     args[0].Constant.DestOffsetIn32BitValues = 0;
     args[0].Constant.Num32BitValuesToSet = 1;
 
@@ -2230,7 +2088,7 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
     csd.ByteStride = sizeof(GpuTerrainDrawCmd);
     csd.NumArgumentDescs = 2;
     csd.pArgumentDescs = args;
-    if (FAILED(dev->CreateCommandSignature(&csd, gState.gfxRootSig.Get(),
+    if (FAILED(dev->CreateCommandSignature(&csd, univRs,
             IID_PPV_ARGS(&gState.cmdSig)))) {
         setErr("Create CommandSignature failed");
         return false;
@@ -2257,7 +2115,7 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
             for (int revZ = 0; revZ < 2; ++revZ) {
                 for (int flipY = 0; flipY < 2; ++flipY) {
                     D3D12_GRAPHICS_PIPELINE_STATE_DESC gpsd{};
-                    gpsd.pRootSignature = gState.gfxRootSig.Get();
+                    gpsd.pRootSignature = univRs;
                     gpsd.VS = { vsBlob->GetBufferPointer(), vsBlob->GetBufferSize() };
                     // Translucent reuses psSolidBlob (no discard, preserves alpha + fog lerp).
                     ID3DBlob* ps = (pass == kPassCutout) ? psCutoutBlob.Get() : psSolidBlob.Get();
@@ -2307,7 +2165,7 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
                         gpsd.DepthStencilState.DepthEnable = FALSE;
                     }
 
-                    static const char kGfxRsId[] = "gpu_terrain_gfx_v2";
+                    static const char kGfxRsId[] = "gpu_terrain_gfx_univ_v3";
                     const uint32_t gfxVariant = static_cast<uint32_t>((pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 gfxKey = psocache::computeGraphicsPsoKey(
                         gpsd, kGfxRsId, sizeof(kGfxRsId) - 1, gfxVariant);
@@ -2366,7 +2224,7 @@ bool ensureHiZTexture(ID3D12Device* dev, int w, int h) {
 
     // Pre-create and cache all Hi-Z mip SRV/UAV descriptors across all frame slots
     // for 2-pass LDS buildHiZ() (Pass 1: mips 0..5, Pass 2: mips 6..13).
-    if (deviceContextForJni().drawHeap) {
+    if (gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (deviceContextForJni().drawHeap != nullptr)) {
         auto makeMipUav = [&](UINT slot, UINT descOff, UINT mipSlice) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
             uav.Format = DXGI_FORMAT_R32_FLOAT;
@@ -2441,11 +2299,51 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     gState.countsZeroed = false;
     gState.lastError.clear();
 
-    // 1. Mega-arena vertex buffer
+    // 1. Mega-arena vertex buffer & 3. Section descriptor buffer (shared with dx12_scene when enabled)
     uint64_t arenaBytes = static_cast<uint64_t>(gState.maxVertices) * gState.vertexStride;
-    gState.vertexArena = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, arenaBytes,
-        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_terrain_vertex_arena");
-    if (!gState.vertexArena) return false;
+    uint64_t secBytes = static_cast<uint64_t>(gState.maxSections) * sizeof(GpuSectionDesc);
+    bool wantShared = true;
+    {
+        char* shEnv = nullptr;
+        size_t shEnvLen = 0;
+        _dupenv_s(&shEnv, &shEnvLen, "DX12_SCENE_SHARED_TERRAIN");
+        if (shEnv && shEnv[0] == '0' && shEnv[1] == '\0') {
+            wantShared = false;
+        }
+        std::free(shEnv);
+    }
+    if (!scene::isReady()) {
+        // Lazily initialize dx12_scene so universal root sig + bindlessHeap are always available.
+        scene::init(gState.maxVertices, gState.maxSections, 65536, gState.use20ByteVerts);
+    }
+    ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+    ID3D12DescriptorHeap* sBindless = scene::getBindlessHeap();
+    if (!sRootSig || !sBindless) {
+        setErr("dx12_scene universal root signature / bindlessHeap unavailable");
+        return false;
+    }
+    gState.univRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+    gState.univRootSigActive = true;
+    gState.useBindlessHeap = true;
+    bool canShare = false;
+    if (wantShared && scene::isReady()) {
+        ID3D12Resource* sArena = scene::getVertexArena();
+        ID3D12Resource* sSec = scene::getSectionBuffer();
+        if (sArena && sSec
+            && scene::getVertexArenaBytes() >= arenaBytes
+            && scene::getMaxSections() >= static_cast<uint32_t>(gState.maxSections)
+            && scene::getVertexStrideBytes() == gState.vertexStride) {
+            gState.vertexArena = sArena;   // AddRef alias; dx12_scene retains ownership
+            gState.sectionBuffer = sSec;   // AddRef alias; dx12_scene retains ownership
+            canShare = true;
+        }
+    }
+    gState.sharedTerrain = canShare;
+    if (!canShare) {
+        gState.vertexArena = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, arenaBytes,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_terrain_vertex_arena");
+        if (!gState.vertexArena) return false;
+    }
 
     // 2. Shared static quad index buffer (65536 quads = 393,216 R32_UINT indices = 1.5 MiB)
     uint64_t ibBytes = static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t);
@@ -2475,11 +2373,12 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.indexBufReady = false;
     }
 
-    // 3. Section descriptor buffer
-    uint64_t secBytes = static_cast<uint64_t>(gState.maxSections) * sizeof(GpuSectionDesc);
-    gState.sectionBuffer = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, secBytes,
-        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_terrain_sections");
-    if (!gState.sectionBuffer) return false;
+    // 3. Section descriptor buffer (already aliased when sharedTerrain == true)
+    if (!canShare) {
+        gState.sectionBuffer = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, secBytes,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_terrain_sections");
+        if (!gState.sectionBuffer) return false;
+    }
 
     // 4. Indirect argument buffers + translucent sort buffers + count buffer (3 uints: solid, cutout, translucent)
     uint64_t argBytes = static_cast<uint64_t>(gState.maxSolidArgs) * sizeof(GpuTerrainDrawCmd);
@@ -2513,17 +2412,23 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     for (UINT i = 0; i < kFrameSlots; ++i) {
         gState.frameUniformBuf[i] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, frameCbBytes,
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_frame_cb");
-        gState.stagingRing[i] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, kStagingSlotBytes,
-            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_staging");
-        if (!gState.frameUniformBuf[i] || !gState.stagingRing[i]) return false;
+        if (!gState.frameUniformBuf[i]) return false;
         void* p = nullptr;
         if (FAILED(gState.frameUniformBuf[i]->Map(0, &noRead, &p))) return false;
         gState.frameUniformPtr[i] = static_cast<uint8_t*>(p);
         std::memset(p, 0, static_cast<size_t>(frameCbBytes));
         gState.frameUniformCursor[i] = 0;
         gState.frameUniformActiveOffset[i] = 0;
-        if (FAILED(gState.stagingRing[i]->Map(0, &noRead, &p))) return false;
-        gState.stagingPtr[i] = static_cast<uint8_t*>(p);
+        if (!gState.sharedTerrain) {
+            gState.stagingRing[i] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, kStagingSlotBytes,
+                D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_staging");
+            if (!gState.stagingRing[i]) return false;
+            if (FAILED(gState.stagingRing[i]->Map(0, &noRead, &p))) return false;
+            gState.stagingPtr[i] = static_cast<uint8_t*>(p);
+        } else {
+            gState.stagingRing[i].Reset();
+            gState.stagingPtr[i] = nullptr;
+        }
         gState.stagingCursor[i] = 0;
         gState.slotPendingFence[i] = 0;
         gState.slotCopyFence[i] = 0;
@@ -2593,8 +2498,13 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     gState.lastCmdCtx = nullptr;
     gState.ready.store(true, std::memory_order_release);
 
-    dbgLogInfo("[gpu_terrain] initialized: maxVerts=%d stride=%u maxSections=%d",
-        gState.maxVertices, gState.vertexStride, gState.maxSections);
+    std::fprintf(stderr,
+        "[dx12-terrain] initialized: maxVerts=%d stride=%u maxSections=%d sharedArena=%s univRootSig=%s bindlessHeap=%s meshPath=%s\n",
+        gState.maxVertices, gState.vertexStride, gState.maxSections,
+        gState.sharedTerrain ? "true" : "false",
+        gState.univRootSigActive ? "true" : "false",
+        gState.useBindlessHeap ? "true" : "false",
+        gState.meshShaderInitOk ? "true" : "false");
     return true;
 }
 
@@ -2641,20 +2551,19 @@ void shutdown() {
                     gState.gfxPso[p][d][r][f].Reset();
 
     gState.cmdSig.Reset();
-    gState.gfxRootSig.Reset();
     gState.translucentSortScatterPso.Reset();
     gState.translucentSortLocalMergePso.Reset();
     gState.translucentSortStepPso.Reset();
     gState.translucentSortInitPso.Reset();
     gState.translucentSortPso.Reset();
-    gState.sortRootSig.Reset();
     gState.cullTranslucentOnlyPso.Reset();
     gState.cullPso.Reset();
-    gState.cullRootSig.Reset();
     gState.hizDownsamplePso.Reset();
     gState.hizPass2Pso.Reset();
     gState.hizPass1Pso.Reset();
-    gState.hizRootSig.Reset();
+    gState.univRootSig.Reset();
+    gState.univRootSigActive = false;
+    gState.useBindlessHeap = false;
     gState.hizTex.Reset();
     gState.hizWidth = gState.hizHeight = 0;
     gState.hizMipCount = 0;
@@ -2677,6 +2586,7 @@ void shutdown() {
     gState.indexBuffer.Reset();
     gState.indexBufReady = false;
     gState.vertexArena.Reset();
+    gState.sharedTerrain = false;
 
     gState.freeList.clear();
     gState.deferredFrees.clear();
@@ -2824,6 +2734,42 @@ void removeSection(int sectionIdx) {
     updateSection(sectionIdx, zero);
 }
 
+void ensureIndexBufferReadyLocked(CommandContext* ctx) {
+    if (gState.indexBufReady || !gState.indexInitStaging || !ctx || !ctx->commandList) return;
+    ID3D12GraphicsCommandList* list = ctx->commandList;
+    bool copiedViaCopyQueue = false;
+    if (isCopyQueueEnabled() && gState.indexState == D3D12_RESOURCE_STATE_COMMON) {
+        CopyBufferRegionOp op{};
+        op.src = gState.indexInitStaging.Get();
+        op.srcOffset = 0;
+        op.dst = gState.indexBuffer.Get();
+        op.dstOffset = 0;
+        op.size = static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t);
+        UINT64 copyFv = submitCopyQueueBatch(&op, 1);
+        if (copyFv > 0) {
+            directQueueWaitForCopy(copyFv);
+            UINT slot = ctx->currentListSlot % kFrameSlots;
+            std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+            gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
+            markSlotUsed(slot);
+            gState.slotCopyFence[slot] = std::max(gState.slotCopyFence[slot], copyFv);
+            copiedViaCopyQueue = true;
+        }
+    }
+    if (!copiedViaCopyQueue) {
+        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_COPY_DEST);
+        list->CopyBufferRegion(gState.indexBuffer.Get(), 0, gState.indexInitStaging.Get(), 0,
+            static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t));
+        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        // Release staging once GPU completes via overflow list on current slot
+        UINT slot = ctx->currentListSlot % kFrameSlots;
+        std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+        gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
+        markSlotUsed(slot);
+    }
+    gState.indexBufReady = true;
+}
+
 void flushUploads(CommandContext* ctx) {
     if (!ctx || !ctx->commandList) return;
     { std::string flushErr; flushPendingEndRenderPass(ctx, flushErr); }
@@ -2833,39 +2779,7 @@ void flushUploads(CommandContext* ctx) {
     syncCommandListGeneration(ctx);
     ID3D12GraphicsCommandList* list = ctx->commandList;
 
-    if (!gState.indexBufReady && gState.indexInitStaging) {
-        bool copiedViaCopyQueue = false;
-        if (isCopyQueueEnabled() && gState.indexState == D3D12_RESOURCE_STATE_COMMON) {
-            CopyBufferRegionOp op{};
-            op.src = gState.indexInitStaging.Get();
-            op.srcOffset = 0;
-            op.dst = gState.indexBuffer.Get();
-            op.dstOffset = 0;
-            op.size = static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t);
-            UINT64 copyFv = submitCopyQueueBatch(&op, 1);
-            if (copyFv > 0) {
-                directQueueWaitForCopy(copyFv);
-                UINT slot = ctx->currentListSlot % kFrameSlots;
-                std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-                gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
-                markSlotUsed(slot);
-                gState.slotCopyFence[slot] = std::max(gState.slotCopyFence[slot], copyFv);
-                copiedViaCopyQueue = true;
-            }
-        }
-        if (!copiedViaCopyQueue) {
-            transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_COPY_DEST);
-            list->CopyBufferRegion(gState.indexBuffer.Get(), 0, gState.indexInitStaging.Get(), 0,
-                static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t));
-            transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
-            // Release staging once GPU completes via overflow list on current slot
-            UINT slot = ctx->currentListSlot % kFrameSlots;
-            std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-            gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
-            markSlotUsed(slot);
-        }
-        gState.indexBufReady = true;
-    }
+    ensureIndexBufferReadyLocked(ctx);
 
     std::vector<PendingCopy> copies;
     UINT flushedSlot = 0;
@@ -3051,8 +2965,8 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
     b.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
     list->ResourceBarrier(1, &b);
 
-    if (!ensureDrawHeapBound(ctx)) return;
-    list->SetComputeRootSignature(gState.hizRootSig.Get());
+    if (!ensureTerrainHeapBound(ctx)) return;
+    list->SetComputeRootSignature(gState.univRootSig.Get());
 
     int curW = gState.hizWidth;
     int curH = gState.hizHeight;
@@ -3084,7 +2998,8 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
         };
         list->SetPipelineState(gState.hizPass1Pso.Get());
         list->SetComputeRoot32BitConstants(0, 6, consts, 0);
-        list->SetComputeRootDescriptorTable(1, descGpu(slot, kDescBaseHiZPass1));
+        list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseHiZPass1 + 0));
+        list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseHiZPass1 + 1));
         list->Dispatch((curW + 31) / 32, (curH + 31) / 32, 1);
     }
 
@@ -3125,7 +3040,8 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
             };
             list->SetPipelineState(gState.hizPass2Pso.Get());
             list->SetComputeRoot32BitConstants(0, 6, consts, 0);
-            list->SetComputeRootDescriptorTable(1, descGpu(slot, kDescBaseHiZPass2));
+            list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseHiZPass2 + 0));
+            list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseHiZPass2 + 1));
             list->Dispatch(1, 1, 1);
 
             // Batch transition all remaining UAV mips (0..4, 6..N-1) -> NON_PIXEL_SHADER_RESOURCE.
@@ -3175,7 +3091,8 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
                     1u
                 };
                 list->SetComputeRoot32BitConstants(0, 6, consts, 0);
-                list->SetComputeRootDescriptorTable(1, descGpu(slot, kDescBaseHiZFallback));
+                list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseHiZFallback + 0));
+                list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseHiZFallback + 1));
                 list->Dispatch((nw + 7) / 8, (nh + 7) / 8, 1);
 
                 D3D12_RESOURCE_BARRIER tb{};
@@ -3251,7 +3168,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
                     dev->CreateUnorderedAccessView(gState.countBuffer.Get(), nullptr, &cntUav,
                         descCpu(slot, kDescSlotCountClear));
                 }
-                if (ensureDrawHeapBound(ctx)) {
+                if (ensureTerrainHeapBound(ctx)) {
                     transitionBuf(list, gState.countBuffer.Get(), gState.countState,
                         D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
                     const UINT zeros[4] = { 0, 0, 0, 0 };
@@ -3399,7 +3316,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.cullCachedHizRes[slot] = gState.hizTex.Get();
     }
 
-    if (!ensureDrawHeapBound(ctx)) return;
+    if (!ensureTerrainHeapBound(ctx)) return;
 
     // Zero count buffer (solid=0, cutout=0, translucent=0) via ClearUnorderedAccessViewUint
     const UINT zeros[4] = { 0, 0, 0, 0 };
@@ -3412,12 +3329,13 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
 
     // When SM 6.5 AS+MS is active for solid/cutout, still run the lightweight
     // translucent-only cull + GPU bitonic sort so translucent stays sorted.
-    list->SetComputeRootSignature(gState.cullRootSig.Get());
+    list->SetComputeRootSignature(gState.univRootSig.Get());
     list->SetPipelineState(useMesh ? gState.cullTranslucentOnlyPso.Get() : gState.cullPso.Get());
-    list->SetComputeRootConstantBufferView(0,
+    list->SetComputeRootConstantBufferView(1,
         gState.frameUniformBuf[slot]->GetGPUVirtualAddress() + gState.frameUniformActiveOffset[slot]);
-    list->SetComputeRoot32BitConstant(1, gState.maxTranslucentArgs, 0);
-    list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseCull));
+    list->SetComputeRoot32BitConstant(0, gState.maxTranslucentArgs, 0);
+    list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseCull + 0));
+    list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseCull + 2));
 
     UINT groups = (clampedCount + 63u) / 64u;
     if (groups > 0) {
@@ -3446,8 +3364,9 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         }
         flushBarriers();
 
-        list->SetComputeRootSignature(gState.sortRootSig.Get());
-        list->SetComputeRootDescriptorTable(1, descGpu(slot, kDescBaseSort));
+        list->SetComputeRootSignature(gState.univRootSig.Get());
+        list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseSort + 0));
+        list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseSort + 2));
 
         const uint32_t sortUpper = static_cast<uint32_t>(transUpperBound);
         if (sortUpper <= kSortFastN) {
@@ -3717,7 +3636,7 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             tc.meshLightmapRes = tableWrapped ? nullptr : lightmapRes;
         }
 
-        if (!ensureDrawHeapBound(ctx)) {
+        if (!ensureTerrainHeapBound(ctx)) {
             logEarlyRet(1u << 11, "heap_bind_failed");
             return;
         }
@@ -3804,7 +3723,7 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         return;
     }
 
-    if (!gState.indexBuffer || !gState.countBuffer || !gState.cmdSig || !gState.gfxRootSig) return;
+    if (!gState.indexBuffer || !gState.countBuffer || !gState.cmdSig || !gState.univRootSig) return;
     if (gState.vertexStride == 0) return;
 
     transitionBuf(list, gState.vertexArena.Get(), gState.vertexState,
@@ -3849,9 +3768,9 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         tc.hizMips = 0;
     }
 
-    if (!ensureDrawHeapBound(ctx)) return;
+    if (!ensureTerrainHeapBound(ctx)) return;
 
-    list->SetGraphicsRootSignature(gState.gfxRootSig.Get());
+    list->SetGraphicsRootSignature(gState.univRootSig.Get());
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 
     if (width > 0 && height > 0) {
@@ -3891,9 +3810,8 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
     ibv.Format = DXGI_FORMAT_R32_UINT;
     list->IASetIndexBuffer(&ibv);
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
+    list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
     list->SetGraphicsRootDescriptorTable(2, descGpu(slot, baseOff + 0));
-    list->SetGraphicsRootDescriptorTable(3, descGpu(slot, baseOff + 1));
 
     for (int i = 0; i < passCount; ++i) {
         int pass = passes[i];
@@ -3965,6 +3883,18 @@ void renderTranslucent(CommandContext* ctx,
     recordRenderPassesLocked(ctx, kPasses, 1, atlasView, lightmapView, hasDepth, width, height, false);
 }
 
+void renderOpaqueInScene(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView,
+    bool hasDepth, bool flipY, int width, int height) {
+    renderSolidAndCutout(ctx, atlasView, lightmapView, nullptr, hasDepth, flipY, width, height);
+}
+
+void renderTranslucentInScene(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView,
+    bool hasDepth, bool flipY, int width, int height) {
+    renderTranslucent(ctx, atlasView, lightmapView, nullptr, hasDepth, flipY, width, height);
+}
+
 int getArenaUsedVertices() {
     std::lock_guard<std::mutex> ulock(gState.uploadMutex);
     return gState.usedVertices;
@@ -3998,6 +3928,114 @@ HiZPyramidInfo getHiZPyramidInfo() {
     info.reverseZ = (gState.hizLastReverseZ != 0u);
     info.valid = true;
     return info;
+}
+
+ActiveTargetInfo getActiveTargetInfo() {
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    ActiveTargetInfo info{};
+    if (!gState.ready.load(std::memory_order_acquire)) {
+        return info;
+    }
+    info.vertexArena = gState.vertexArena.Get();
+    info.sectionBuffer = gState.sectionBuffer.Get();
+    info.vertexArenaBytes = static_cast<uint64_t>(gState.maxVertices) * gState.vertexStride;
+    info.maxSections = static_cast<uint32_t>(gState.maxSections);
+    info.vertexStride = gState.vertexStride;
+    info.ready = (info.vertexArena != nullptr && info.sectionBuffer != nullptr);
+    info.meshShaderActive = isMeshShaderActiveLocked();
+    info.sharedArena = gState.sharedTerrain;
+    info.univRootSig = gState.univRootSigActive;
+    info.useBindlessHeap = gState.useBindlessHeap;
+    return info;
+}
+
+void flushExternalCopies(CommandContext* ctx,
+    const CopyBufferRegionOp* copyOps, size_t copyCount,
+    bool touchVerts, bool touchSecs,
+    const ExternalSectionMeta* sectionMeta, size_t sectionMetaCount) {
+    if (!ctx || !ctx->commandList) return;
+    { std::string flushErr; flushPendingEndRenderPass(ctx, flushErr); }
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    if (!gState.ready.load(std::memory_order_acquire)) return;
+
+    syncCommandListGeneration(ctx);
+    ensureIndexBufferReadyLocked(ctx);
+
+    if (copyCount > 0 && copyOps) {
+        ID3D12GraphicsCommandList* list = ctx->commandList;
+        D3D12_RESOURCE_BARRIER barriers[2];
+        UINT bCount = 0;
+        auto pushTransition = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
+            if (!res || cur == dst) return;
+            D3D12_RESOURCE_BARRIER& b = barriers[bCount++];
+            b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource = res;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b.Transition.StateBefore = cur;
+            b.Transition.StateAfter = dst;
+            cur = dst;
+        };
+
+        if (touchVerts) pushTransition(gState.vertexArena.Get(), gState.vertexState, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (touchSecs) pushTransition(gState.sectionBuffer.Get(), gState.sectionState, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (bCount > 0) {
+            list->ResourceBarrier(bCount, barriers);
+            bCount = 0;
+        }
+
+        for (size_t i = 0; i < copyCount; ++i) {
+            const CopyBufferRegionOp& c = copyOps[i];
+            if (!c.dst || !c.src || c.size == 0) continue;
+            list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
+        }
+
+        if (touchVerts) {
+            D3D12_RESOURCE_STATES dstVertState = isMeshShaderActiveLocked()
+                ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+            pushTransition(gState.vertexArena.Get(), gState.vertexState, dstVertState);
+        }
+        if (touchSecs) {
+            pushTransition(gState.sectionBuffer.Get(), gState.sectionState,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        if (bCount > 0) {
+            list->ResourceBarrier(bCount, barriers);
+        }
+    }
+
+    if (sectionMetaCount > 0 && sectionMeta) {
+        int activeTransSnapshot = 0;
+        {
+            std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+            for (size_t i = 0; i < sectionMetaCount; ++i) {
+                const ExternalSectionMeta& m = sectionMeta[i];
+                if (m.sectionSlot >= static_cast<uint32_t>(gState.maxSections)) continue;
+                uint8_t wasValid = gState.sectionValid[m.sectionSlot];
+                uint8_t nowValid = m.valid ? 1u : 0u;
+                if (wasValid != nowValid) {
+                    gState.sectionValid[m.sectionSlot] = nowValid;
+                    gState.activeSections.fetch_add(nowValid ? 1 : -1, std::memory_order_release);
+                }
+                uint8_t wasTrans = gState.sectionHasTranslucent[m.sectionSlot];
+                uint8_t nowTrans = (nowValid && m.hasTranslucent) ? 1u : 0u;
+                if (wasTrans != nowTrans) {
+                    gState.sectionHasTranslucent[m.sectionSlot] = nowTrans;
+                    gState.activeTranslucentSections.fetch_add(nowTrans ? 1 : -1, std::memory_order_release);
+                }
+            }
+            activeTransSnapshot = gState.activeTranslucentSections.load(std::memory_order_relaxed);
+        }
+        if (touchSecs) {
+            gState.flushedTranslucentSections = activeTransSnapshot;
+        }
+    }
+
+    if (touchVerts || touchSecs) {
+        ++gState.geometryRevision;
+        gState.hizValid = false;
+    }
 }
 
 }  // namespace dx12mc::gpu_terrain

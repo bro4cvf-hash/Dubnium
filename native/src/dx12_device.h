@@ -295,6 +295,7 @@ void unmapBuffer(Dx12Object* buffer);
 // （双 ring + 等 value-2 会差一帧：帧 N+2 复用帧 N 的 allocator 但只等了 N-1。）
 // ---------------------------------------------------------------------------
 struct Dx12Pipeline;  // forward，CommandContext 持有其裸指针
+struct Dx12Surface;   // forward，submitCommandListSlot / async renderer 使用
 
 // P64：帧级瞬态 RTV/DSV 缓存键。(资源指针, mip) 唯一决定视图内容（见 makeRtvDesc）。
 struct RtvDsvKey {
@@ -580,6 +581,10 @@ bool endCommandList(CommandContext* ctx, std::string& err);
 // 非阻塞（GPU 异步执行）；fence 信号值同时写入当前 active surface 的 per-backbuffer 记录。
 // 返回本次提交的 fence value。
 UINT64 submitCommandList(CommandContext* ctx, std::string& err);
+// Submit a specific ring slot using snapshotted surface/backbuffer index.
+// When alreadyClosed is true, endCommandList() has already run on the producer thread.
+UINT64 submitCommandListSlot(CommandContext* ctx, UINT listSlot,
+    Dx12Surface* surface, int backBufferIdx, bool alreadyClosed, std::string& err);
 // 等待 fence 值达到 value；timeoutNs 为纳秒。返回是否完成。
 bool waitForFenceValue(CommandContext* ctx, UINT64 value, UINT64 timeoutNs,
     std::string& err);
@@ -626,6 +631,8 @@ bool asyncRenderWaitRecordingReady(CommandContext* ctx, UINT64 timeoutMs);
 void asyncSendCommandsReady(CommandContext* ctx);
 // 主动清除 gAsyncRenderCtx（供 Java 侧超时降级时同步调用）。
 void clearAsyncRenderCtx();
+// Boost calling thread to THREAD_PRIORITY_ABOVE_NORMAL + dynamic MMCSS "Games" once per thread.
+void boostCurrentThreadMmcss(const char* role);
 // 查询命令列表是否已打开。
 bool isListOpen(CommandContext* ctx);
 
@@ -1129,29 +1136,10 @@ std::string runResourceSelfTest();
 std::string enumerateAdaptersJson();
 
 // ---------------------------------------------------------------------------
-// Shared drawHeap partitions for GPU-native engines (Wave 2 unification, 4-frame ring).
-// Total = 8,864 descriptors appended after kBlitSrvHeapBase + 8 (622,600),
-// yielding kDrawHeapSize = 631,464 (<< 1,000,000 D3D12 Tier-1 limit).
+// Note: Wave 2 GPU-native engine drawHeap partitions (kGpu*DescCount, 8,864
+// descriptors) and gpu*DescBase() helpers have been reclaimed. All 7
+// dx12_gpu_* engines now use dx12_scene's single global bindlessHeap.
 // ---------------------------------------------------------------------------
-constexpr UINT kGpuTerrainDescCount   = 640;   // 4 * 160
-constexpr UINT kGpuEntitiesDescCount  = 4608;  // 4096 bindless skins + 512 frame
-constexpr UINT kGpuItemsDescCount     = 1024;  // 4 * 32 * 8
-constexpr UINT kGpuParticlesDescCount = 256;   // 4 * 16 * 4
-constexpr UINT kGpuWeatherDescCount   = 256;   // 4 * 16 * 4
-constexpr UINT kGpuUiTextDescCount    = 832;   // 312 glyphs + 4 ui + 512 bindless UI (=828)
-constexpr UINT kGpuAnimTexDescCount   = 1152;  // 1024 bindless frames + 128 dyn
-constexpr UINT kGpuHeapTotalDescs     =
-    kGpuTerrainDescCount + kGpuEntitiesDescCount + kGpuItemsDescCount +
-    kGpuParticlesDescCount + kGpuWeatherDescCount + kGpuUiTextDescCount +
-    kGpuAnimTexDescCount;
-
-UINT gpuTerrainDescBase();
-UINT gpuEntitiesDescBase();
-UINT gpuItemsDescBase();
-UINT gpuParticlesDescBase();
-UINT gpuWeatherDescBase();
-UINT gpuUiTextDescBase();
-UINT gpuAnimTexDescBase();
 
 D3D12_CPU_DESCRIPTOR_HANDLE drawHeapCpuAt(UINT absSlot);
 D3D12_GPU_DESCRIPTOR_HANDLE drawHeapGpuAt(UINT absSlot);

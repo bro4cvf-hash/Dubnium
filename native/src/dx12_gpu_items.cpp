@@ -6,6 +6,7 @@
 #include "dx12_device.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
@@ -13,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -33,8 +35,8 @@ static constexpr UINT kStagingSlotBytes = 4 * 1024 * 1024;  // 4 MB per staging 
 static constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB pooled overflow cap
 static constexpr UINT kMaxBatchesPerFrame = 32;
 static constexpr UINT kDescStride = 8;  // t0=instances, t1=verts, t2=indices, t3=atlas/glint, t4=lightmap
-static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 768
-static_assert(kTotalDescCount <= kGpuItemsDescCount, "gpu_items exceeds drawHeap partition");
+static constexpr UINT kTotalDescCount = kFrameSlots * kMaxBatchesPerFrame * kDescStride;  // 1024
+static_assert(kTotalDescCount <= scene::kBindlessItemsCount, "gpu_items exceeds scene bindlessHeap partition");
 static constexpr UINT kMaxFrameCbvSlots = 32;
 
 static constexpr UINT kDescInstances = 0;  // t0
@@ -363,6 +365,9 @@ struct State {
     std::vector<GpuItemInstance> bucketMega;
 
     // Root signature & PSO matrix
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
+    bool useSharedWhiteTex = false;
     ComPtr<ID3D12RootSignature> rootSig;
     // [pass: 0=opaque,1=cutout,2=translucent,3=glint][hasDepth: 0,1][revZ: 0,1][mode: 0=pull,1=mega]
     ComPtr<ID3D12PipelineState> psos[kPassCount][2][2][2];
@@ -455,11 +460,43 @@ void transitionRes(ID3D12GraphicsCommandList* list, ID3D12Resource* res,
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuItemsDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        h.ptr += static_cast<SIZE_T>(scene::kBindlessItemsBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-items] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuItemsDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        h.ptr += static_cast<UINT64>(scene::kBindlessItemsBase + index) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-items] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
+}
+
+bool ensureItemsHeapBound(CommandContext* ctx) {
+    if (gState.useBindlessHeap) {
+        ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
+        if (!bh) return false;
+        ID3D12DescriptorHeap* heaps[] = { bh };
+        ctx->commandList->SetDescriptorHeaps(1, heaps);
+        ctx->drawHeapBound = false;
+        return true;
+    }
+    return ensureDrawHeapBound(ctx);
 }
 
 UINT batchDescBase(UINT slot, UINT batchIdx) {
@@ -467,7 +504,13 @@ UINT batchDescBase(UINT slot, UINT batchIdx) {
 }
 
 void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (gState.whiteTexUploaded || !gState.whiteTex || !gState.whiteUploadBuf || !ctx || !ctx->commandList) {
+    if (!ctx || !ctx->commandList) return;
+    if (gState.useSharedWhiteTex) {
+        scene::ensureWhiteTexUploaded(ctx->commandList);
+        gState.whiteTexUploaded = true;
+        return;
+    }
+    if (gState.whiteTexUploaded || !gState.whiteTex || !gState.whiteUploadBuf) {
         return;
     }
     ID3D12GraphicsCommandList* list = ctx->commandList;
@@ -567,10 +610,34 @@ bool allocFromFreeList(std::vector<FreeBlock>& list, uint32_t count,
     return false;
 }
 
+bool ensureStagingSlotAllocatedLocked(UINT slot) {
+    if (slot >= kFrameSlots) return false;
+    if (gState.stagingRing[slot] && gState.stagingPtr[slot]) return true;
+    DeviceContext& dc = deviceContextForJni();
+    if (!dc.device) return false;
+    gState.stagingRing[slot] = createBuffer(dc.device.Get(), D3D12_HEAP_TYPE_UPLOAD,
+        kStagingSlotBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+    if (!gState.stagingRing[slot]) return false;
+    void* stgMapped = nullptr;
+    D3D12_RANGE zeroRange{ 0, 0 };
+    if (FAILED(gState.stagingRing[slot]->Map(0, &zeroRange, &stgMapped)) || !stgMapped) {
+        gState.stagingRing[slot].Reset();
+        gState.stagingPtr[slot] = nullptr;
+        setErr("Failed to map gpu_items staging upload buffer");
+        return false;
+    }
+    gState.stagingPtr[slot] = static_cast<uint8_t*>(stgMapped);
+    gState.stagingCursor[slot] = 0;
+    return true;
+}
+
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,
                       ID3D12Resource*& outRes, uint64_t& outOffset) {
     if (!data || size == 0) return false;
     UINT slot = gState.frameSlot % kFrameSlots;
+    if (size <= kStagingSlotBytes && !gState.stagingPtr[slot]) {
+        ensureStagingSlotAllocatedLocked(slot);
+    }
     uint64_t aligned = alignUp(gState.stagingCursor[slot], align);
 
     if (aligned + size <= kStagingSlotBytes && gState.stagingPtr[slot]) {
@@ -626,6 +693,15 @@ bool stageBytesLocked(const void* data, size_t size, uint64_t align,
 // ---------------------------------------------------------------------------
 
 bool createRootSignatureLocked(ID3D12Device* dev) {
+    if (gState.useUnivRootSig) {
+        ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
+        if (!sRootSig) {
+            setErr("dx12_scene universal root signature unavailable for gpu_items");
+            return false;
+        }
+        gState.rootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+        return true;
+    }
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
     srvRange.NumDescriptors = 5;  // t0=instances, t1=verts, t2=indices, t3=atlas/glint, t4=lightmap
@@ -826,7 +902,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                         gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
                     }
 
-                    static const char kItemsRsId[] = "gpu_items_v2";
+                    static const char kItemsRsId[] = "gpu_items_v3";
                     const uint32_t itemVariant = static_cast<uint32_t>((p << 3) | (hd << 2) | (rz << 1) | mode);
                     const psocache::Key128 itemKey = psocache::computeGraphicsPsoKey(
                         gpsd, kItemsRsId, sizeof(kItemsRsId) - 1, itemVariant);
@@ -917,6 +993,9 @@ void shutdownLocked() {
     gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
 
     gState.rootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
+    gState.useSharedWhiteTex = false;
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
 }
@@ -989,9 +1068,20 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
     gState.maxInstances = (maxInstances > 0) ? maxInstances : kDefaultMaxInstances;
     gState.lastError.clear();
 
-    // 1. Verify shared SHADER_VISIBLE drawHeap slice
-    if (!dc.drawHeap) {
-        setErr("Shared drawHeap not initialized");
+    // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex).
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
+
+    // 1. Verify SHADER_VISIBLE scene bindlessHeap
+    if (!gState.useBindlessHeap || !scene::getBindlessHeap()) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-items] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap not initialized");
         shutdownLocked();
         return false;
     }
@@ -1052,20 +1142,9 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
     D3D12_RANGE zeroRange{ 0, 0 };
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.stagingRing[s] = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
-            kStagingSlotBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
-        if (!gState.stagingRing[s]) {
-            setErr("Failed to create gpu_items staging upload buffer");
-            shutdownLocked();
-            return false;
-        }
-        void* stgMapped = nullptr;
-        if (FAILED(gState.stagingRing[s]->Map(0, &zeroRange, &stgMapped)) || !stgMapped) {
-            setErr("Failed to map gpu_items staging upload buffer");
-            shutdownLocked();
-            return false;
-        }
-        gState.stagingPtr[s] = static_cast<uint8_t*>(stgMapped);
+        // stagingRing[s] is lazily allocated on first uploadMesh()
+        gState.stagingRing[s].Reset();
+        gState.stagingPtr[s] = nullptr;
 
         gState.instanceBuf[s] = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
             instBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
@@ -1099,39 +1178,45 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
     }
 
-    // 5. 1x1 white fallback Texture2D + upload staging buffer
-    D3D12_HEAP_PROPERTIES defaultHeap{};
-    defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
+    // 5. 1x1 white fallback Texture2D + upload staging buffer (shared from dx12_scene when ready)
+    if (gState.useSharedWhiteTex) {
+        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
+        gState.whiteUploadBuf.Reset();
+        gState.whiteTexUploaded = false;
+    } else {
+        D3D12_HEAP_PROPERTIES defaultHeap{};
+        defaultHeap.Type = D3D12_HEAP_TYPE_DEFAULT;
 
-    D3D12_RESOURCE_DESC texDesc{};
-    texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-    texDesc.Width = 1;
-    texDesc.Height = 1;
-    texDesc.DepthOrArraySize = 1;
-    texDesc.MipLevels = 1;
-    texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    texDesc.SampleDesc.Count = 1;
-    texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
+        D3D12_RESOURCE_DESC texDesc{};
+        texDesc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        texDesc.Width = 1;
+        texDesc.Height = 1;
+        texDesc.DepthOrArraySize = 1;
+        texDesc.MipLevels = 1;
+        texDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        texDesc.SampleDesc.Count = 1;
+        texDesc.Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN;
 
-    if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
-            D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
-        setErr("Failed to create gpu_items white fallback texture");
-        shutdownLocked();
-        return false;
-    }
+        if (FAILED(dev->CreateCommittedResource(&defaultHeap, D3D12_HEAP_FLAG_NONE, &texDesc,
+                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
+            setErr("Failed to create gpu_items white fallback texture");
+            shutdownLocked();
+            return false;
+        }
 
-    gState.whiteUploadBuf = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
-        D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_RESOURCE_STATE_GENERIC_READ);
-    if (!gState.whiteUploadBuf) {
-        setErr("Failed to create gpu_items white upload buffer");
-        shutdownLocked();
-        return false;
-    }
-    void* whiteMapped = nullptr;
-    if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
-        uint32_t whitePixel = 0xFFFFFFFFu;
-        std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
-        gState.whiteUploadBuf->Unmap(0, nullptr);
+        gState.whiteUploadBuf = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
+            D3D12_TEXTURE_DATA_PITCH_ALIGNMENT, D3D12_RESOURCE_STATE_GENERIC_READ);
+        if (!gState.whiteUploadBuf) {
+            setErr("Failed to create gpu_items white upload buffer");
+            shutdownLocked();
+            return false;
+        }
+        void* whiteMapped = nullptr;
+        if (SUCCEEDED(gState.whiteUploadBuf->Map(0, &zeroRange, &whiteMapped)) && whiteMapped) {
+            uint32_t whitePixel = 0xFFFFFFFFu;
+            std::memcpy(whiteMapped, &whitePixel, sizeof(whitePixel));
+            gState.whiteUploadBuf->Unmap(0, nullptr);
+        }
     }
 
     gState.whiteSrvDesc = {};
@@ -1141,6 +1226,12 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
     gState.whiteSrvDesc.Texture2D.MipLevels = 1;
 
     gState.ready = true;
+    std::fprintf(stderr,
+        "[dx12-items] initialized: maxVerts=%u maxIndices=%u maxInstances=%u univRootSig=%s bindlessHeap=%s sharedWhiteTex=%s\n",
+        gState.maxVerts, gState.maxIndices, gState.maxInstances,
+        gState.useUnivRootSig ? "true" : "false",
+        gState.useBindlessHeap ? "true" : "false",
+        gState.useSharedWhiteTex ? "true" : "false");
     return true;
 }
 
@@ -1386,6 +1477,7 @@ bool renderPass(CommandContext* ctx, int pass,
 
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
+    bool useUnivRootSig = false;
     ID3D12PipelineState* pullPso = nullptr;
     ID3D12PipelineState* megaPso = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
@@ -1549,6 +1641,7 @@ bool renderPass(CommandContext* ctx, int pass,
         int rzIdx = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
 
         rootSig = gState.rootSig.Get();
+        useUnivRootSig = gState.useUnivRootSig;
         pullPso = gState.psos[pass][hdIdx][rzIdx][0].Get();
         megaPso = gState.psos[pass][hdIdx][rzIdx][1].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
@@ -1565,7 +1658,7 @@ bool renderPass(CommandContext* ctx, int pass,
     }
 
     // Lock-free command recording
-    if (!ensureDrawHeapBound(ctx)) return false;
+    if (!ensureItemsHeapBound(ctx)) return false;
 
     list->SetGraphicsRootSignature(rootSig);
     list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
@@ -1577,22 +1670,23 @@ bool renderPass(CommandContext* ctx, int pass,
         list->RSSetScissorRects(1, &sc);
     }
 
-    list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
+    const UINT constRootIdx = useUnivRootSig ? 0u : 1u;
+    list->SetGraphicsRootConstantBufferView(useUnivRootSig ? 1u : 0u, frameCbvAddr);
     list->SetGraphicsRootDescriptorTable(2, batchDescGpu);
 
     // 1. Vertex-pulling buckets (<=36, <=96, <=256 indices)
     if (c36 > 0 || c96 > 0 || c256 > 0) {
         list->SetPipelineState(pullPso);
         if (c36 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, off36, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, off36, 0);
             list->DrawInstanced(max36, c36, 0, 0);
         }
         if (c96 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, off96, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, off96, 0);
             list->DrawInstanced(max96, c96, 0, 0);
         }
         if (c256 > 0) {
-            list->SetGraphicsRoot32BitConstant(1, off256, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, off256, 0);
             list->DrawInstanced(max256, c256, 0, 0);
         }
     }
@@ -1604,7 +1698,7 @@ bool renderPass(CommandContext* ctx, int pass,
         list->IASetIndexBuffer(&ibView);
         for (uint32_t i = 0; i < cMega; ++i) {
             const GpuItemInstance& inst = localMega[i];
-            list->SetGraphicsRoot32BitConstant(1, offMega + i, 0);
+            list->SetGraphicsRoot32BitConstant(constRootIdx, offMega + i, 0);
             list->DrawIndexedInstanced(inst.indexCount, 1, inst.baseIndex, inst.baseVertex, 0);
         }
     }

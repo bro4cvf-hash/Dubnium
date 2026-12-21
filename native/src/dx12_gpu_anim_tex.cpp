@@ -4,12 +4,14 @@
 
 #include "dx12_device.h"
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -34,7 +36,6 @@ static constexpr UINT kDynDescBase = kBindlessBase + kBindlessCount;
 static constexpr UINT kDynDescStride = 2;  // +0 = gUpdates SRV (t0), +1 = gAtlasMip UAV (u0)
 static constexpr UINT kTotalDescCount =
     kDynDescBase + kFrameSlots * kMaxDispatchesPerFrame * kDynDescStride;  // 1120
-static_assert(kTotalDescCount <= kGpuAnimTexDescCount, "gpu_anim_tex exceeds drawHeap partition");
 
 // ---------------------------------------------------------------------------
 // HLSL Compute Shader (cs_5_1 via D3DCompile)
@@ -56,7 +57,7 @@ struct AnimSpriteUpdate {
     uint pad2;
 };
 
-cbuffer AnimParams : register(b0) {
+cbuffer AnimParams : register(b1) {
     uint updateCount;
     uint baseOffset;
     uint maxTileDim;
@@ -181,6 +182,8 @@ struct State {
     std::vector<AnimSpriteUpdate> scratchUpdates;
 
     ComPtr<ID3D12RootSignature> rootSig;
+    bool useUnivRootSig = false;
+    bool useBindlessHeap = false;
     ComPtr<ID3D12PipelineState> pso;
     ComPtr<ID3D12PipelineState> psoStep;
 
@@ -215,11 +218,37 @@ void setErr(const std::string& msg) {
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    return drawHeapCpuAt(gpuAnimTexDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
+        const uint32_t slot = (index < kBindlessCount)
+            ? (scene::kBindlessAnimTexBase + index)
+            : (scene::kBindlessAnimTexFrameBase + (index - kDynDescBase));
+        h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-anim-tex] descCpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    return drawHeapGpuAt(gpuAnimTexDescBase() + index);
+    if (gState.useBindlessHeap) {
+        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
+        const uint32_t slot = (index < kBindlessCount)
+            ? (scene::kBindlessAnimTexBase + index)
+            : (scene::kBindlessAnimTexFrameBase + (index - kDynDescBase));
+        h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
+        return h;
+    }
+    static bool sWarned = false;
+    if (!sWarned) {
+        sWarned = true;
+        fprintf(stderr, "[dx12-anim-tex] descGpu called without scene bindlessHeap\n");
+    }
+    return {};
 }
 
 UINT dynDescIndex(UINT slot, UINT dispatchIdx, UINT offset) {
@@ -360,7 +389,7 @@ void maybeExecutePendingClearLocked() {
     gState.pendingClear = false;
     std::memset(gState.uavDescCache, 0, sizeof(gState.uavDescCache));
 
-    if (dc.drawHeap) {
+    if (gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (dc.drawHeap != nullptr)) {
         writeNullBindlessDescriptorsLocked(dc.device.Get());
     }
     reclaimDeferredFreesLocked();
@@ -405,85 +434,149 @@ bool init(uint32_t maxUpdatesPerDispatch) {
         : kDefaultMaxUpdatesPerDispatch;
     gState.maxUpdatesPerFrame = gState.maxUpdatesPerDispatch * kMaxDispatchesPerFrame;
 
-    // 1. Shared SHADER_VISIBLE drawHeap partition: [0..1023] bindless frames + dynamic SRV/UAV slots
-    if (!dc.drawHeap) {
-        setErr("Shared drawHeap not initialized for GPU anim tex");
+    // 1. Bindless descriptor heap: prefer dx12_scene's single global bindlessHeap.
+    // Lazily initialize ONLY the shared core so title-screen anim-tex shares v1.1 root sig & heap.
+    scene::ensureSharedCore();
+    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
+    if (!gState.useBindlessHeap) {
+        static bool sWarned = false;
+        if (!sWarned) {
+            sWarned = true;
+            fprintf(stderr, "[dx12-anim-tex] dx12_scene bindlessHeap unavailable\n");
+        }
+        setErr("dx12_scene bindlessHeap unavailable for GPU anim tex");
         return false;
     }
     writeNullBindlessDescriptorsLocked(dev);
 
-    // 2. Root signature:
-    //    [0] 32-bit root constants (b0, space0): updateCount, maxTileDim
-    //    [1] SRV table (t0, space0): StructuredBuffer<AnimSpriteUpdate> gUpdates
-    //    [2] UAV table (u0, space0): RWTexture2D<float4> gAtlasMip
-    //    [3] Bindless SRV table (t0, space1): Texture2D<float4> gFrames[1024]
-    D3D12_DESCRIPTOR_RANGE srvRange{};
-    srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors = 1;
-    srvRange.BaseShaderRegister = 0;
-    srvRange.RegisterSpace = 0;
-    srvRange.OffsetInDescriptorsFromTableStart = 0;
+    // 2. Root signature: alias universal RS v1.1 (DESCRIPTORS_VOLATILE on Root 4 t0.., space1)
+    //    to eliminate static null-SRV caching that turned lava black.
+    //    Fallback standalone RS is also upgraded to v1.1 DESCRIPTORS_VOLATILE.
+    if (gState.useUnivRootSig) {
+        gState.rootSig = scene::getUniversalRootSignature();  // AddRef alias; dx12_scene retains ownership
+    } else {
+        D3D12_DESCRIPTOR_RANGE1 srvRange1{};
+        srvRange1.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        srvRange1.NumDescriptors = 1;
+        srvRange1.BaseShaderRegister = 0;
+        srvRange1.RegisterSpace = 0;
+        srvRange1.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE;
+        srvRange1.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_DESCRIPTOR_RANGE uavRange{};
-    uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
-    uavRange.NumDescriptors = 1;
-    uavRange.BaseShaderRegister = 0;
-    uavRange.RegisterSpace = 0;
-    uavRange.OffsetInDescriptorsFromTableStart = 0;
+        D3D12_DESCRIPTOR_RANGE1 uavRange1{};
+        uavRange1.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+        uavRange1.NumDescriptors = 1;
+        uavRange1.BaseShaderRegister = 0;
+        uavRange1.RegisterSpace = 0;
+        uavRange1.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                        | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+        uavRange1.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_DESCRIPTOR_RANGE bindlessRange{};
-    bindlessRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    bindlessRange.NumDescriptors = kBindlessCount;
-    bindlessRange.BaseShaderRegister = 0;
-    bindlessRange.RegisterSpace = 1;
-    bindlessRange.OffsetInDescriptorsFromTableStart = 0;
+        D3D12_DESCRIPTOR_RANGE1 bindlessRange1{};
+        bindlessRange1.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+        bindlessRange1.NumDescriptors = kBindlessCount;
+        bindlessRange1.BaseShaderRegister = 0;
+        bindlessRange1.RegisterSpace = 1;
+        bindlessRange1.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE;
+        bindlessRange1.OffsetInDescriptorsFromTableStart = 0;
 
-    D3D12_ROOT_PARAMETER params[4]{};
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[0].Constants.ShaderRegister = 0;
-    params[0].Constants.RegisterSpace = 0;
-    params[0].Constants.Num32BitValues = 4;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        D3D12_ROOT_PARAMETER1 params1[4]{};
+        params1[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+        params1[0].Constants.ShaderRegister = 1;
+        params1[0].Constants.RegisterSpace = 0;
+        params1[0].Constants.Num32BitValues = 4;
+        params1[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[1].DescriptorTable.NumDescriptorRanges = 1;
-    params[1].DescriptorTable.pDescriptorRanges = &srvRange;
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params1[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params1[1].DescriptorTable.NumDescriptorRanges = 1;
+        params1[1].DescriptorTable.pDescriptorRanges = &srvRange1;
+        params1[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[2].DescriptorTable.NumDescriptorRanges = 1;
-    params[2].DescriptorTable.pDescriptorRanges = &uavRange;
-    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params1[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params1[2].DescriptorTable.NumDescriptorRanges = 1;
+        params1[2].DescriptorTable.pDescriptorRanges = &uavRange1;
+        params1[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[3].DescriptorTable.NumDescriptorRanges = 1;
-    params[3].DescriptorTable.pDescriptorRanges = &bindlessRange;
-    params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+        params1[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+        params1[3].DescriptorTable.NumDescriptorRanges = 1;
+        params1[3].DescriptorTable.pDescriptorRanges = &bindlessRange1;
+        params1[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
 
-    D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 4;
-    rsd.pParameters = params;
-    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+        D3D12_VERSIONED_ROOT_SIGNATURE_DESC vrsd{};
+        vrsd.Version = D3D_ROOT_SIGNATURE_VERSION_1_1;
+        vrsd.Desc_1_1.NumParameters = 4;
+        vrsd.Desc_1_1.pParameters = params1;
+        vrsd.Desc_1_1.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
 
-    ComPtr<ID3DBlob> sigBlob;
-    ComPtr<ID3DBlob> errBlob;
-    if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob))) {
-        std::string msg = "Failed to serialize GPU anim tex root signature: ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
+        ComPtr<ID3DBlob> sigBlob;
+        ComPtr<ID3DBlob> errBlob;
+        HRESULT sHr = D3D12SerializeVersionedRootSignature(&vrsd, &sigBlob, &errBlob);
+        if (FAILED(sHr)) {
+            D3D12_DESCRIPTOR_RANGE srvRange{};
+            srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            srvRange.NumDescriptors = 1;
+            srvRange.BaseShaderRegister = 0;
+            srvRange.RegisterSpace = 0;
+
+            D3D12_DESCRIPTOR_RANGE uavRange{};
+            uavRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
+            uavRange.NumDescriptors = 1;
+            uavRange.BaseShaderRegister = 0;
+            uavRange.RegisterSpace = 0;
+
+            D3D12_DESCRIPTOR_RANGE bindlessRange{};
+            bindlessRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+            bindlessRange.NumDescriptors = kBindlessCount;
+            bindlessRange.BaseShaderRegister = 0;
+            bindlessRange.RegisterSpace = 1;
+
+            D3D12_ROOT_PARAMETER params[4]{};
+            params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+            params[0].Constants.ShaderRegister = 1;
+            params[0].Constants.RegisterSpace = 0;
+            params[0].Constants.Num32BitValues = 4;
+            params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+            params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[1].DescriptorTable.NumDescriptorRanges = 1;
+            params[1].DescriptorTable.pDescriptorRanges = &srvRange;
+            params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+            params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[2].DescriptorTable.NumDescriptorRanges = 1;
+            params[2].DescriptorTable.pDescriptorRanges = &uavRange;
+            params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+            params[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            params[3].DescriptorTable.NumDescriptorRanges = 1;
+            params[3].DescriptorTable.pDescriptorRanges = &bindlessRange;
+            params[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+
+            D3D12_ROOT_SIGNATURE_DESC rsd{};
+            rsd.NumParameters = 4;
+            rsd.pParameters = params;
+            rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE;
+            errBlob.Reset();
+            if (FAILED(D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob))) {
+                std::string msg = "Failed to serialize GPU anim tex root signature: ";
+                if (errBlob && errBlob->GetBufferPointer()) {
+                    msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
+                        errBlob->GetBufferSize());
+                }
+                setErr(msg);
+                return false;
+            }
         }
-        setErr(msg);
-        return false;
-    }
-    if (FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
-            IID_PPV_ARGS(&gState.rootSig)))) {
-        setErr("Failed to create GPU anim tex root signature");
-        return false;
+        if (FAILED(dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
+                IID_PPV_ARGS(&gState.rootSig)))) {
+            setErr("Failed to create GPU anim tex root signature");
+            return false;
+        }
     }
 
     // 3. Compile compute shaders (cs_5_1) and create interpolated + step PSOs
-    ComPtr<ID3DBlob> csBlob = compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1", "gpu_anim_tex_v2.hlsl");
+    ComPtr<ID3DBlob> csBlob = compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1", "gpu_anim_tex_v3.hlsl");
     if (!csBlob) {
         return false;
     }
@@ -491,7 +584,7 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     D3D12_COMPUTE_PIPELINE_STATE_DESC psd{};
     psd.pRootSignature = gState.rootSig.Get();
     psd.CS = { csBlob->GetBufferPointer(), csBlob->GetBufferSize() };
-    static const char kRsId[] = "gpu_anim_tex_v2";
+    static const char kRsId[] = "gpu_anim_tex_v3";
     const psocache::Key128 psoKey = psocache::computeComputePsoKey(
         psd, kRsId, sizeof(kRsId) - 1, 0u);
     if (FAILED(psocache::getOrCreateComputePso(dev, psoKey, psd, IID_PPV_ARGS(&gState.pso)))) {
@@ -499,12 +592,12 @@ bool init(uint32_t maxUpdatesPerDispatch) {
         return false;
     }
 
-    ComPtr<ID3DBlob> csStepBlob = compileShader(kAnimTexShaderSrc, "CSMainStep", "cs_5_1", "gpu_anim_tex_step_v2.hlsl");
+    ComPtr<ID3DBlob> csStepBlob = compileShader(kAnimTexShaderSrc, "CSMainStep", "cs_5_1", "gpu_anim_tex_step_v3.hlsl");
     if (csStepBlob) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC psdStep{};
         psdStep.pRootSignature = gState.rootSig.Get();
         psdStep.CS = { csStepBlob->GetBufferPointer(), csStepBlob->GetBufferSize() };
-        static const char kRsStepId[] = "gpu_anim_tex_step_v2";
+        static const char kRsStepId[] = "gpu_anim_tex_step_v3";
         const psocache::Key128 psoStepKey = psocache::computeComputePsoKey(
             psdStep, kRsStepId, sizeof(kRsStepId) - 1, 0u);
         if (FAILED(psocache::getOrCreateComputePso(dev, psoStepKey, psdStep, IID_PPV_ARGS(&gState.psoStep)))) {
@@ -546,6 +639,16 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     gState.scratchUpdates.clear();
 
     gState.ready = true;
+    static bool sLoggedInit = false;
+    if (!sLoggedInit) {
+        sLoggedInit = true;
+        std::fprintf(stderr,
+            "[dx12-anim-tex] initialized: univRootSig=%d bindlessHeap=%d sharedWhiteTex=n/a framesBase=%u frameBase=%u\n",
+            gState.useUnivRootSig ? 1 : 0,
+            gState.useBindlessHeap ? 1 : 0,
+            scene::kBindlessAnimTexBase,
+            scene::kBindlessAnimTexFrameBase);
+    }
     return true;
 }
 
@@ -586,6 +689,8 @@ void shutdown() {
     gState.psoStep.Reset();
     gState.pso.Reset();
     gState.rootSig.Reset();
+    gState.useUnivRootSig = false;
+    gState.useBindlessHeap = false;
     gState.lastCmdCtx = nullptr;
     gState.lastCmdFence = UINT64_MAX;
     gState.lastCmdSlot = UINT_MAX;
@@ -914,16 +1019,22 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         interpPrefixContiguous && gState.psoStep != nullptr);
     ID3D12PipelineState* initialPso = allStep ? gState.psoStep.Get() : gState.pso.Get();
     if (!isContinuation) {
-        ensureDrawHeapBound(ctx);
+        if (gState.useBindlessHeap) {
+            ID3D12DescriptorHeap* heaps[] = { scene::getBindlessHeap() };
+            list->SetDescriptorHeaps(1, heaps);
+            ctx->drawHeapBound = false;
+        } else {
+            ensureDrawHeapBound(ctx);
+        }
         list->SetComputeRootSignature(gState.rootSig.Get());
         list->SetPipelineState(initialPso);
-        list->SetComputeRootDescriptorTable(3, descGpu(kBindlessBase));
+        list->SetComputeRootDescriptorTable(gState.useUnivRootSig ? 4 : 3, descGpu(kBindlessBase));
     } else if (allStep || splitInterpStep) {
         list->SetPipelineState(initialPso);
     }
 
-    list->SetComputeRootDescriptorTable(1, descGpu(srvIdx));
-    list->SetComputeRootDescriptorTable(2, descGpu(uavIdx));
+    list->SetComputeRootDescriptorTable(gState.useUnivRootSig ? 2 : 1, descGpu(srvIdx));
+    list->SetComputeRootDescriptorTable(gState.useUnivRootSig ? 3 : 2, descGpu(uavIdx));
 
     if (splitTileSizes) {
         uint32_t constsSmall[4] = { smallCount, 0u, std::max(smallMaxW, smallMaxH), 0u };

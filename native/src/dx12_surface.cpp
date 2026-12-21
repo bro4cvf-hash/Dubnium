@@ -871,6 +871,20 @@ static bool acquireSurfaceImpl(Dx12Surface* s, bool waitPresents, std::string& e
         err = "surface not created";
         return false;
     }
+    if (gRenderRunning.load(std::memory_order_acquire)) {
+        static const bool sMainMmcss = []() {
+            const char* env = std::getenv("DX12_MAIN_THREAD_MMCSS");
+            if (!env || !*env) return true;  // default ON
+            return env[0] != '0';
+        }();
+        if (sMainMmcss) {
+            thread_local bool sBoosted = false;
+            if (!sBoosted) {
+                sBoosted = true;
+                boostCurrentThreadMmcss("main");
+            }
+        }
+    }
     // P48（多帧飞行）：Present 尚未完成时 GetCurrentBackBufferIndex 不会轮转，会返回
     // 上一帧已 Present 的同一个 back buffer（两帧写同一处 → 闪帧/撕裂）。真实 acquire
     // 已推迟到 blit 之前（Java Dx12GpuSurface.ensureAcquired），此时本帧录制已完成，
@@ -1156,25 +1170,75 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
     }
 
     // P22: Draw-based blit（全屏四边形）— 绕过 CopyTextureRegion 格式不兼容问题。
-    // srcTex 格式（如 R32G32B32A32_FLOAT）与 backbuffer（R8G8B8A8_UNORM）不同，
-    // CopyTextureRegion 静默失败；改用 GPU 光栅器采样+格式转换。
-    //
-    // 步骤：
-    //   1. PRESENT → RENDER_TARGET（backbuffer）
-    //   2. OMSetRenderTargets + SetGraphicsRootSignature + SetPipelineState
-    //   3. 源纹理 → PIXEL_SHADER_RESOURCE（采样前必须过渡）
-    //   4. 在 srvHeap 分配 SRV 槽位，绑定到根描述符表
-    //   5. 绑定顶点/索引缓冲，DrawIndexedInstanced(6,1,0,0,0)
-    //   6. RENDER_TARGET → PRESENT（backbuffer）
-    //   7. 源纹理 → COMMON（下一帧准备）
+    // Fast path: when source and backbuffer match in dimensions/format/sample count
+    // with no SR/CAS/RT/DLSS-G active, issue a direct CopyResource / CopyTextureRegion.
     {
-        // P67：可见光追演示（默认关闭，DX12_RT_DEMO=1 开启）。
-        // 演示已实机验证跑通；默认不占用渲染开销、不遮挡 UI。
-        bool rtReady = false;
         static const bool rtDemoEnabled = []() {
             const char* v = std::getenv("DX12_RT_DEMO");
             return v && v[0] == '1';
         }();
+        static const bool blitCopyEnabled = []() {
+            const char* v = std::getenv("DX12_BLIT_COPY");
+            if (!v || !*v) return true;  // default ON
+            return v[0] != '0';
+        }();
+        int upscaleMode = 0;
+        float upscaleSharpness = 0.0f;
+        getBlitUpscaleParams(upscaleMode, upscaleSharpness);
+
+        if (blitCopyEnabled && dlssSrTex == nullptr && xessSrTex == nullptr &&
+            !rtDemoEnabled && !(upscaleMode == 1 && upscaleSharpness > 0.0f) &&
+            !ngxDlssIsFgActive() && srcTex && srcTex->resource && dst) {
+            const D3D12_RESOURCE_DESC srcDesc = srcTex->resource->GetDesc();
+            const D3D12_RESOURCE_DESC dstDesc = dst->GetDesc();
+            if (srcDesc.Width == w && srcDesc.Height == h &&
+                srcDesc.Format == dstDesc.Format &&
+                srcDesc.SampleDesc.Count == 1 && dstDesc.SampleDesc.Count == 1 &&
+                srcDesc.DepthOrArraySize == 1) {
+                D3D12_RESOURCE_BARRIER preBarriers[2];
+                UINT preCount = 0;
+                appendTransition(ctx, dst, D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_DEST, preBarriers, preCount, 2);
+                appendTransition(ctx, srcTex->resource.Get(), D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_COPY_SOURCE, preBarriers, preCount, 2);
+                if (preCount > 0) {
+                    cmd->ResourceBarrier(preCount, preBarriers);
+                }
+
+                if (srcDesc.MipLevels == 1 && dstDesc.MipLevels == 1) {
+                    cmd->CopyResource(dst, srcTex->resource.Get());
+                } else {
+                    D3D12_TEXTURE_COPY_LOCATION dstLoc{};
+                    dstLoc.pResource = dst;
+                    dstLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    dstLoc.SubresourceIndex = 0;
+                    D3D12_TEXTURE_COPY_LOCATION srcLoc{};
+                    srcLoc.pResource = srcTex->resource.Get();
+                    srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                    srcLoc.SubresourceIndex = 0;
+                    cmd->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
+                }
+
+                D3D12_RESOURCE_BARRIER postBarriers[2];
+                UINT postCount = 0;
+                appendTransition(ctx, dst, D3D12_RESOURCE_STATE_COPY_DEST,
+                    dstEndState, postBarriers, postCount, 2);
+                appendTransition(ctx, srcTex->resource.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE,
+                    D3D12_RESOURCE_STATE_COMMON, postBarriers, postCount, 2);
+                if (postCount > 0) {
+                    cmd->ResourceBarrier(postCount, postBarriers);
+                }
+
+                ngxDlssBindSoftwareFgMotion(ctx);
+                s->lastBlitIndex = s->currentImageIndex;
+                invalidateCommandStateCaches(ctx);
+                return true;
+            }
+        }
+
+        // P67：可见光追演示（默认关闭，DX12_RT_DEMO=1 开启）。
+        // 演示已实机验证跑通；默认不占用渲染开销、不遮挡 UI。
+        bool rtReady = false;
         if (rtDemoEnabled) {
             std::string rtErr;
             if (ensureDxrDemo(rtErr) && dxrDemoDispatch(cmd, nowMs() * 0.001, rtErr)) {
@@ -1230,9 +1294,6 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
             bp = getBlitPipeline();
         }
         // 上采样：渲染缩放 < 100% 时按配置选择双线性 / CAS 锐化 PSO。
-        int upscaleMode = 0;
-        float upscaleSharpness = 0.0f;
-        getBlitUpscaleParams(upscaleMode, upscaleSharpness);
         // DLSS / XeSS 输出已是全分辨率，不能再叠加 CAS（会二次锐化并破坏时间稳定性）。
         bool sharpen = dlssSrTex == nullptr && xessSrTex == nullptr
             && upscaleMode == 1 && upscaleSharpness > 0.0f;

@@ -4,6 +4,7 @@
 #include "dx12_gpu_terrain_mesh.h"
 
 #include "dx12_pso_cache.h"
+#include "dx12_scene.h"
 #include "gpu_terrain_mesh_dxil.h"
 
 #include <wrl/client.h>
@@ -92,94 +93,17 @@ D3D12_RASTERIZER_DESC defaultRasterizerDesc(bool isCutout, bool flipY) {
     return desc;
 }
 
-bool createRootSignature(ID3D12Device* dev) {
-    D3D12_DESCRIPTOR_RANGE srvRange{};
-    srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors = 5;  // t0=sections, t1=vertexArena, t2=hiz, t3=atlas, t4=lightmap
-    srvRange.BaseShaderRegister = 0;
-    srvRange.RegisterSpace = 0;
-    srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
-
-    D3D12_ROOT_PARAMETER params[3] = {};
-
-    // Slot 0: FrameCB (b0), visible to AS, MS, PS.
-    params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
-    params[0].Descriptor.ShaderRegister = 0;
-    params[0].Descriptor.RegisterSpace = 0;
-    params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-    // Slot 1: PassCB (b1), 1 DWORD passFlag (0=solid, 1=cutout), visible to AS.
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants.ShaderRegister = 1;
-    params[1].Constants.RegisterSpace = 0;
-    params[1].Constants.Num32BitValues = 1;
-    params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_AMPLIFICATION;
-
-    // Slot 2: SRV descriptor table (t0..t4), visible to AS, MS, PS.
-    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-    params[2].DescriptorTable.NumDescriptorRanges = 1;
-    params[2].DescriptorTable.pDescriptorRanges = &srvRange;
-    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
-
-    D3D12_STATIC_SAMPLER_DESC samplers[2] = {};
-    // Linear min/mag is required by MC 26.2 sampleNearest() for flicker-free texel-edge transitions.
-    samplers[0].Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-    samplers[0].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[0].MipLODBias = 0.0f;
-    samplers[0].MaxAnisotropy = 1;
-    samplers[0].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    samplers[0].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
-    samplers[0].MinLOD = 0.0f;
-    samplers[0].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[0].ShaderRegister = 0;
-    samplers[0].RegisterSpace = 0;
-    samplers[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    samplers[1].Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
-    samplers[1].AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-    samplers[1].MipLODBias = 0.0f;
-    samplers[1].MaxAnisotropy = 1;
-    samplers[1].ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
-    samplers[1].BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
-    samplers[1].MinLOD = 0.0f;
-    samplers[1].MaxLOD = D3D12_FLOAT32_MAX;
-    samplers[1].ShaderRegister = 1;
-    samplers[1].RegisterSpace = 0;
-    samplers[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-
-    D3D12_ROOT_SIGNATURE_DESC rsd{};
-    rsd.NumParameters = 3;
-    rsd.pParameters = params;
-    rsd.NumStaticSamplers = 2;
-    rsd.pStaticSamplers = samplers;
-    rsd.Flags = D3D12_ROOT_SIGNATURE_FLAG_DENY_VERTEX_SHADER_ROOT_ACCESS
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_HULL_SHADER_ROOT_ACCESS
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_DOMAIN_SHADER_ROOT_ACCESS
-        | D3D12_ROOT_SIGNATURE_FLAG_DENY_GEOMETRY_SHADER_ROOT_ACCESS;
-
-    ComPtr<ID3DBlob> sigBlob;
-    ComPtr<ID3DBlob> errBlob;
-    HRESULT hr = D3D12SerializeRootSignature(&rsd, D3D_ROOT_SIGNATURE_VERSION_1, &sigBlob, &errBlob);
-    if (FAILED(hr)) {
-        if (errBlob) {
-            setErr(std::string(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize()));
-        } else {
-            setErrHr("D3D12SerializeRootSignature failed", hr);
-        }
+bool bindUniversalRootSignature() {
+    ID3D12RootSignature* rs = scene::getUniversalRootSignature();
+    if (!rs) {
+        scene::init();
+        rs = scene::getUniversalRootSignature();
+    }
+    if (!rs) {
+        setErr("dx12_scene universal root signature unavailable");
         return false;
     }
-
-    hr = dev->CreateRootSignature(0, sigBlob->GetBufferPointer(), sigBlob->GetBufferSize(),
-        IID_PPV_ARGS(&gState.rootSig));
-    if (FAILED(hr)) {
-        setErrHr("CreateRootSignature failed", hr);
-        return false;
-    }
+    gState.rootSig = rs;  // AddRef alias; dx12_scene retains ownership
     return true;
 }
 
@@ -230,7 +154,7 @@ bool createPipelines(ID3D12Device2* dev2) {
                     streamDesc.SizeInBytes = sizeof(stream);
                     streamDesc.pPipelineStateSubobjectStream = &stream;
 
-                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_rs_v1";
+                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_univ_rs_v2";
                     const uint32_t variantTag = static_cast<uint32_t>(
                         (pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 psoKey = psocache::computePipelineStreamKey(
@@ -286,7 +210,7 @@ bool init(ID3D12Device* device) {
         return false;
     }
 
-    if (!createRootSignature(device)) {
+    if (!bindUniversalRootSignature()) {
         gState.rootSig.Reset();
         return false;
     }
@@ -365,12 +289,12 @@ void dispatchPass(
 
     if (bindSharedState) {
         cmdList6->SetGraphicsRootSignature(rs);
-        cmdList6->SetGraphicsRootConstantBufferView(0, frameCbv);
-        cmdList6->SetGraphicsRootDescriptorTable(2, srvTableGpu);
+        cmdList6->SetGraphicsRootConstantBufferView(1, frameCbv);    // Root 1 = b0 FrameCB
+        cmdList6->SetGraphicsRootDescriptorTable(2, srvTableGpu);   // Root 2 = t0..t4 SRV table
     }
     cmdList6->SetPipelineState(pso);
     UINT passFlag = static_cast<UINT>(p);
-    cmdList6->SetGraphicsRoot32BitConstant(1, passFlag, 0);
+    cmdList6->SetGraphicsRoot32BitConstant(0, passFlag, 0);        // Root 0 = b1 passFlag
 
     // 32 sections per AS group (1 full warp) -> zero cross-section truncation.
     uint32_t groupCount = (sectionCount + 31u) / 32u;
