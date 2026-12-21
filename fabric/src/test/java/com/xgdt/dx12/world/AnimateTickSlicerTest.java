@@ -108,4 +108,25 @@ class AnimateTickSlicerTest {
         assertEquals(AnimateTickSlicer.PAIRS_PER_TICK, calls.get());
         assertFalse(slicer.hasRemaining());
     }
+
+    @Test
+    void wallBudgetCapStopsSliceEarlyBeforeFullBudget() {
+        AnimateTickSlicer slicer = new AnimateTickSlicer(2);
+        Object world = new Object();
+        AtomicInteger calls = new AtomicInteger();
+        long looseDeadline = System.nanoTime() + 60_000_000_000L; // 60s
+        AnimateTickSlicer.PairTicker slowTicker = (x, y, z, target) -> {
+            calls.incrementAndGet();
+            long until = System.nanoTime() + 200_000L; // ~0.2 ms per pair
+            while (System.nanoTime() < until) {
+                Thread.onSpinWait();
+            }
+        };
+
+        slicer.beginTick(world, 0, 0, 0, null, slowTicker);
+        int drained = slicer.drainSlice(world, slowTicker, looseDeadline);
+        assertEquals(drained, calls.get());
+        org.junit.jupiter.api.Assertions.assertTrue(drained >= 1 && drained < slicer.budget(),
+            "Expected wall-budget cap to stop before full budget " + slicer.budget() + ", got " + drained);
+    }
 }

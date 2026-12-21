@@ -18,7 +18,26 @@ public final class AnimateTickSlicer {
         ClientTickSlicer.resolveEnabled(System.getProperty("dx12.animateTickSlicer"));
     public static final int DEFAULT_SLICES =
         ClientTickSlicer.resolveSlices(System.getProperty("dx12.animateTickSlices"), 8);
+    public static final long MAX_SLICE_WALL_NS =
+        resolveMaxWallNs(System.getProperty("dx12.animateTickMaxWallUs"), 500L);
     public static final int PAIRS_PER_TICK = 667;
+
+    private static long resolveMaxWallNs(String prop, long defaultUs) {
+        long us = defaultUs;
+        if (prop != null && !prop.isBlank()) {
+            try {
+                us = Long.parseLong(prop.trim());
+            } catch (NumberFormatException ignored) {
+                us = defaultUs;
+            }
+        }
+        if (us < 50L) {
+            us = 50L;
+        } else if (us > 10_000L) {
+            us = 10_000L;
+        }
+        return us * 1_000L;
+    }
 
     private static final AnimateTickSlicer SHARED = new AnimateTickSlicer(DEFAULT_SLICES);
 
@@ -116,12 +135,22 @@ public final class AnimateTickSlicer {
         int y = this.originY;
         int z = this.originZ;
         Object target = this.markerTarget;
+        long effectiveDeadline = deadlineNs;
+        if (effectiveDeadline > 0L) {
+            long capDeadline = System.nanoTime() + MAX_SLICE_WALL_NS;
+            if (capDeadline < effectiveDeadline) {
+                effectiveDeadline = capDeadline;
+            }
+        }
         int drained = 0;
         while (drained < count && this.remaining > 0) {
+            if (effectiveDeadline > 0L && drained > 0 && System.nanoTime() >= effectiveDeadline) {
+                break;
+            }
             this.remaining--;
             drained++;
             ticker.tickPair(x, y, z, target);
-            if (deadlineNs > 0L && System.nanoTime() >= deadlineNs) {
+            if (effectiveDeadline > 0L && System.nanoTime() >= effectiveDeadline) {
                 break;
             }
         }

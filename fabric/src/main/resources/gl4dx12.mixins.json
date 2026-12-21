@@ -181,7 +181,14 @@
         "ModelViewCopyReuseMixin$QuadParticleMvMixin",
         "ModelViewCopyReuseMixin$SkyDiscMvMixin",
         "GuiRenderStateNodePresizeMixin",
-        "PhaseSubmitGrouperPresizeMixin"
+        "PhaseSubmitGrouperPresizeMixin",
+        "PalettedStorageAccessors$SimpleBitStorageAccessor",
+        "PalettedStorageAccessors$LinearPaletteAccessor",
+        "PalettedStorageAccessors$HashMapPaletteAccessor",
+        "PalettedStorageAccessors$BiMapAccessor",
+        "PalettedStorageAccessors$SingleValuePaletteAccessor",
+        "PalettedContainerFastMixin",
+        "EntityShouldRenderFastMixin"
     ],
     "injectors": {
         "defaultRequire": 1

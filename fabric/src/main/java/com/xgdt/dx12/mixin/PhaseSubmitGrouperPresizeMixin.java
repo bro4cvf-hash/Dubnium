@@ -16,7 +16,7 @@ public abstract class PhaseSubmitGrouperPresizeMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;"),
             remap = false)
     private static ArrayList<?> dx12_presizeFeatureGroupList() {
-        return new ArrayList<>(16);
+        return new ArrayList<>(8);
     }
 
     @Redirect(
@@ -24,6 +24,6 @@ public abstract class PhaseSubmitGrouperPresizeMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;"),
             remap = false)
     private static ArrayList<?> dx12_presizePhaseGroupList() {
-        return new ArrayList<>(32);
+        return new ArrayList<>(8);
     }
 }

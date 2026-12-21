@@ -4,6 +4,7 @@ import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.dx12.PerfClock;
 import com.xgdt.dx12.entity.ClientTickSlicer;
 import com.xgdt.dx12.particle.ParticleTickSlicer;
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimDispatcher;
 import com.xgdt.dx12.world.AnimateTickSlicer;
 import com.xgdt.dx12.world.BlockEntityTickSlicer;
 import java.util.function.BooleanSupplier;
@@ -61,6 +62,7 @@ public class MinecraftClientTickProfMixin {
             ClientTickSlicer.clearShared();
             BlockEntityTickSlicer.clearShared();
             AnimateTickSlicer.clearShared();
+            AtlasAnimDispatcher.clearPendingStaggered();
             if (this.particleEngine != null) {
                 ((ParticleTickSlicer.SlicedEngine) this.particleEngine).dx12_clearParticleSlices();
             }
@@ -69,6 +71,7 @@ public class MinecraftClientTickProfMixin {
         if (this.pause) {
             return;
         }
+        AtlasAnimDispatcher.drainPendingStaggered();
         boolean normalLevel = this.isLevelRunningNormally();
         boolean entActive = ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1;
         boolean beActive = BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1;

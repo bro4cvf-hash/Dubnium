@@ -128,6 +128,7 @@ public final class AtlasAnimCache {
     }
 
     public void invalidateCache() {
+        AtlasAnimPendingQueue.clearForCache(this);
         this.cachedStatesRef = null;
         this.spriteX = null;
         this.spriteY = null;

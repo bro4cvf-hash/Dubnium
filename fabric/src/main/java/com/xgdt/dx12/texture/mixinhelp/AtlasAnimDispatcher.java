@@ -96,7 +96,21 @@ public final class AtlasAnimDispatcher {
             if (outIdx < MIN_DIRTY_FOR_GPU) {
                 return false;
             }
-            return dispatchMips(encoder, atlasTex.handle(), mips, outIdx);
+            int staggerFrames = AnimTexStagger.DEFAULT_FRAMES;
+            AtlasAnimPendingQueue.flushExistingForCache(encoder, cache);
+            if (!AnimTexStagger.shouldStagger(outIdx, staggerFrames)) {
+                return dispatchMipsRange(encoder, atlasTex.handle(), mips, 0, outIdx);
+            }
+            int sliceSize = AnimTexStagger.computeSliceCount(outIdx, staggerFrames);
+            if (!dispatchMipsRange(encoder, atlasTex.handle(), mips, 0, sliceSize)) {
+                return false;
+            }
+            AtlasAnimPendingQueue.enqueue(
+                cache, atlasTex, Dx12GpuAnimTexNative.getCacheGeneration(),
+                mips, outIdx, sliceSize, sliceSize,
+                srcASlots, srcBSlots, dstX, dstY, dstW, dstH, dstPad, flags, blends,
+                interpOrder, lastInterpCount, stepOrder, lastStepCount);
+            return true;
         } catch (Throwable t) {
             if (!errorLogged) {
                 errorLogged = true;
@@ -218,34 +232,43 @@ public final class AtlasAnimDispatcher {
         return cache.resolveFrameSlot(dxView.handle());
     }
 
-    private static boolean dispatchMips(
-            Dx12CommandEncoderBackend encoder, long atlasHandle, int mips, int outIdx) {
+    /** Drains one staggered slice per pending atlas (call before any render pass is active). */
+    public static void drainPendingStaggered() {
+        AtlasAnimPendingQueue.drainOneSliceAll();
+    }
+
+    /** Clears all queued staggered animated-texture dispatches (e.g. on world unload). */
+    public static void clearPendingStaggered() {
+        AtlasAnimPendingQueue.clearAll();
+    }
+
+    private static boolean dispatchMipsRange(
+            Dx12CommandEncoderBackend encoder, long atlasHandle, int mips, int start, int end) {
+        int count = end - start;
+        if (count <= 0) return true;
         encoder.dx12EnsureListOpen();
         long cmdCtx = encoder.dx12NativeHandle();
-        if (cmdCtx == 0L) {
-            return false;
-        }
-        int totalUpdates = mips * outIdx;
+        if (cmdCtx == 0L) return false;
+        int totalUpdates = mips * count;
         ensureMipScratch(mips, totalUpdates);
         ByteBuffer buf = updateBuf;
         buf.clear();
         for (int mip = 0; mip < mips; mip++) {
             mipLevelsScratch[mip] = mip;
-            mipCountsScratch[mip] = outIdx;
-            for (int k = 0; k < lastInterpCount; k++) {
-                putUpdate(buf, interpOrder[k], mip);
+            mipCountsScratch[mip] = count;
+            int idx = 0;
+            for (int k = 0; k < lastInterpCount; k++, idx++) {
+                if (idx >= start && idx < end) putUpdate(buf, interpOrder[k], mip);
             }
-            for (int k = 0; k < lastStepCount; k++) {
-                putUpdate(buf, stepOrder[k], mip);
+            for (int k = 0; k < lastStepCount; k++, idx++) {
+                if (idx >= start && idx < end) putUpdate(buf, stepOrder[k], mip);
             }
         }
         buf.flip();
         boolean ok = Dx12GpuAnimTexNative.dispatchAtlasMips(
             cmdCtx, atlasHandle, mipLevelsScratch, mipCountsScratch, mips, buf, 0, totalUpdates);
         encoder.dx12InvalidatePsoAndDescriptorCache();
-        if (!ok) {
-            return false;
-        }
+        if (!ok) return false;
         Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ANIM_TEX, totalUpdates, 0, 0L);
         return true;
     }
@@ -264,18 +287,11 @@ public final class AtlasAnimDispatcher {
     }
 
     private static void putUpdate(ByteBuffer buf, int i, int mip) {
-        buf.putInt(srcASlots[i]);
-        buf.putInt(srcBSlots[i]);
-        buf.putInt(dstX[i] >> mip);
-        buf.putInt(dstY[i] >> mip);
-        buf.putInt(Math.max(1, dstW[i] >> mip));
-        buf.putInt(Math.max(1, dstH[i] >> mip));
-        buf.putInt(mip);
-        buf.putInt(flags[i]);
-        buf.putFloat(blends[i]);
-        buf.putInt(dstPad[i] >> mip);
-        buf.putInt(0);
-        buf.putInt(0);
+        buf.putInt(srcASlots[i]).putInt(srcBSlots[i]);
+        buf.putInt(dstX[i] >> mip).putInt(dstY[i] >> mip);
+        buf.putInt(Math.max(1, dstW[i] >> mip)).putInt(Math.max(1, dstH[i] >> mip));
+        buf.putInt(mip).putInt(flags[i]).putFloat(blends[i]);
+        buf.putInt(dstPad[i] >> mip).putInt(0).putInt(0);
     }
 
     private static boolean ensureNativeReady() {

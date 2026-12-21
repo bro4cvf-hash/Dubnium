@@ -71,6 +71,7 @@ public final class GuiRenderStateUnionTracker {
     private Object trackedRoot;
     private boolean unionValid;
 
+    private final GuiDepthBoundsIndex depthIndex = new GuiDepthBoundsIndex();
     private final HudDirtyTracker dirtyTracker = new HudDirtyTracker();
 
     private void ensureCapacity(int required) {
@@ -118,6 +119,7 @@ public final class GuiRenderStateUnionTracker {
             if (right > this.unionMaxX[d]) this.unionMaxX[d] = right;
             if (bottom > this.unionMaxY[d]) this.unionMaxY[d] = bottom;
         }
+        this.depthIndex.addRect(d, left, top, right, bottom);
     }
 
     public void onReset() {
@@ -138,6 +140,7 @@ public final class GuiRenderStateUnionTracker {
         this.maxDepth = 0;
         this.nodes[0] = root;
         this.unionSet[0] = false;
+        this.depthIndex.resetDepth(0);
         this.unionValid = true;
     }
 
@@ -150,6 +153,7 @@ public final class GuiRenderStateUnionTracker {
         if (d > this.maxDepth) {
             this.maxDepth = d;
             this.unionSet[d] = false;
+            this.depthIndex.resetDepth(d);
             this.nodes[d] = CURRENT_VH.get(state);
         }
     }
@@ -210,6 +214,7 @@ public final class GuiRenderStateUnionTracker {
         final int[] localUnionMaxX = this.unionMaxX;
         final int[] localUnionMinY = this.unionMinY;
         final int[] localUnionMaxY = this.unionMaxY;
+        final GuiDepthBoundsIndex localIndex = this.depthIndex;
         Object node = localNodes[depth];
         boolean found = false;
         while (true) {
@@ -218,7 +223,7 @@ public final class GuiRenderStateUnionTracker {
                     && localUnionMaxX[depth] > bLeft
                     && localUnionMinY[depth] < bBottom
                     && localUnionMaxY[depth] > bTop) {
-                found = nodeIntersects(node, bLeft, bTop, bRight, bBottom);
+                found = localIndex.intersectsDepth(depth, bLeft, bTop, bRight, bBottom);
             }
             if (found || depth == 0) {
                 break;
@@ -253,11 +258,8 @@ public final class GuiRenderStateUnionTracker {
         if (list == null) {
             return false;
         }
-        int i = list.size() - 1;
-        if (i < 0) {
-            return false;
-        }
-        for (; i >= 0; i--) {
+        final int size = list.size();
+        for (int i = size - 1; i >= 0; i--) {
             ScreenRectangle r = list.get(i).bounds();
             if (r != null
                     && r.left() < bRight
