@@ -1,5 +1,6 @@
 package com.xgdt.dx12.gui;
 
+import com.mojang.blaze3d.platform.cursor.CursorTypes;
 import com.xgdt.dx12.shaderpack.ShaderPack;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import java.util.HashMap;
@@ -12,25 +13,15 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * 光影包设置界面的渲染器与行级缓动状态。
+ * Renders {@link Dx12ShaderPackScreen} using the unified glass design system
+ * and smooth SDF vector atlas primitives.
  */
 final class ShaderPackRenderer {
     private static final long ANIM_FAST = Dx12GlassUi.ANIM_FAST;
 
-    // ---- 玻璃配色：由 Dx12GlassUi 按当前深色 / 浅色主题实时提供 ----
-    private int text;
-    private int textDim;
-    private int textMuted;
-    private int accent;
-    private int rowBg;
-    private int rowBgHover;
-    private int panelTop;
-    private int panelBottom;
-    private int navTop;
-    private int navBottom;
-    private int shadow;
+    private int text, textDim, textMuted, accent, onAccent;
+    private int border, divider, rowBg, rowBgHover, panelBg, navBg, shadow;
 
-    /** 每一行（光影包 / 设置项）的悬停与开关缓动。 */
     private final Map<Integer, Dx12GlassUi.Anim> packAnims = new HashMap<>();
     private final Map<Integer, Dx12GlassUi.Anim> settingAnims = new HashMap<>();
     private final Map<Integer, Dx12GlassUi.Anim> settingSwitchAnims = new HashMap<>();
@@ -39,115 +30,112 @@ final class ShaderPackRenderer {
     private final Dx12GlassUi.Anim folderAnim = new Dx12GlassUi.Anim();
     private final Dx12GlassUi.Anim doneAnim = new Dx12GlassUi.Anim();
 
-    /** 每帧把 Dx12GlassUi 的当前主题配色同步到本界面（支持运行时切换主题与强调色）。 */
     void refreshPalette() {
         this.text = Dx12GlassUi.text();
         this.textDim = Dx12GlassUi.textDim();
         this.textMuted = Dx12GlassUi.textMuted();
         this.accent = Dx12GlassUi.accent();
+        this.onAccent = Dx12GlassUi.onAccentText();
+        this.border = Dx12GlassUi.border();
+        this.divider = Dx12GlassUi.divider();
         this.rowBg = Dx12GlassUi.rowBg();
         this.rowBgHover = Dx12GlassUi.rowBgHover();
-        this.panelTop = Dx12GlassUi.panelTop();
-        this.panelBottom = Dx12GlassUi.panelBottom();
-        this.navTop = Dx12GlassUi.navTop();
-        this.navBottom = Dx12GlassUi.navBottom();
+        this.panelBg = Dx12GlassUi.panelBg();
+        this.navBg = Dx12GlassUi.navBg();
         this.shadow = Dx12GlassUi.shadow();
     }
 
     void drawPanels(GuiGraphicsExtractor graphics, ShaderPackLayout lay) {
-        this.drawGlassPanel(graphics, lay.listX, lay.listY, lay.listW, lay.listH,
-            this.navTop, this.navBottom);
-        this.drawGlassPanel(graphics, lay.settingsX, lay.settingsY, lay.settingsW,
-            lay.settingsH, this.panelTop, this.panelBottom);
+        GlassUiDraw.drawSplitRoundedWindow(graphics, lay.winX, lay.winY, lay.winW, lay.winH,
+            lay.settingsX, ShaderPackLayout.PANEL_RADIUS, this.navBg, this.panelBg,
+            this.border, this.shadow);
+        graphics.fill(lay.settingsX, lay.winY + 1, lay.settingsX + 1, lay.winY + lay.winH - 1, this.divider);
+        graphics.fill(lay.listX + 1, lay.headerBottom, lay.winX + lay.winW - 1, lay.headerBottom + 1, this.divider);
+        graphics.fill(lay.settingsX + 1, lay.footerTop, lay.winX + lay.winW - 1, lay.footerTop + 1, this.divider);
     }
 
-    void drawTopButtons(GuiGraphicsExtractor graphics, ShaderPackLayout lay,
-                        int mouseX, int mouseY) {
+    void drawTopButtons(GuiGraphicsExtractor graphics, ShaderPackLayout lay, int mouseX, int mouseY) {
         int s = ShaderPackLayout.CLOSE_SIZE;
-        boolean themeHovered = ShaderPackLayout.isInside(mouseX, mouseY, lay.themeX, lay.closeY, s, s);
-        Dx12GlassUi.drawThemeButton(graphics, lay.themeX, lay.closeY, s, themeHovered);
-        boolean accentHovered = ShaderPackLayout.isInside(mouseX, mouseY, lay.accentX, lay.closeY, s, s);
-        Dx12GlassUi.drawAccentButton(graphics, lay.accentX, lay.closeY, s, accentHovered);
-
-        boolean closeHovered = ShaderPackLayout.isInside(mouseX, mouseY, lay.closeX, lay.closeY, s, s);
-        Dx12GlassUi.roundedRect(graphics, lay.closeX, lay.closeY, s, s, s / 2,
-            Dx12GlassUi.onSurface(closeHovered ? 0.16f : 0.06f));
-        int color = closeHovered ? this.text : this.textDim;
-        int cx = lay.closeX + s / 2;
-        int cy = lay.closeY + s / 2;
-        for (int i = 0; i < 8; i++) {
-            graphics.fill(cx - 4 + i, cy - 4 + i, cx - 3 + i, cy - 3 + i, color);
-            graphics.fill(cx + 3 - i, cy - 4 + i, cx + 4 - i, cy - 3 + i, color);
+        boolean themeHov = ShaderPackLayout.isInside(mouseX, mouseY, lay.themeX, lay.closeY, s, s);
+        boolean accentHov = ShaderPackLayout.isInside(mouseX, mouseY, lay.accentX, lay.closeY, s, s);
+        boolean closeHov = ShaderPackLayout.isInside(mouseX, mouseY, lay.closeX, lay.closeY, s, s);
+        if (themeHov || accentHov || closeHov) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
         }
+        Dx12GlassUi.drawThemeButton(graphics, lay.themeX, lay.closeY, s, themeHov);
+        Dx12GlassUi.drawAccentButton(graphics, lay.accentX, lay.closeY, s, accentHov);
+        Dx12GlassUi.drawCloseButton(graphics, lay.closeX, lay.closeY, s, closeHov);
     }
 
     void drawPacks(GuiGraphicsExtractor graphics, Font font, ShaderPackLayout lay,
                    ShaderPackManager manager, List<ShaderPackManager.PackEntry> packs,
                    int mouseX, int mouseY, boolean chinese) {
+        int titleY = lay.listY + (ShaderPackLayout.HEADER_HEIGHT - font.lineHeight) / 2 + 1;
         graphics.text(font, chinese ? "光影包" : "Shader Packs",
-            lay.listX + ShaderPackLayout.PANEL_PADDING,
-            lay.listY + ShaderPackLayout.PANEL_PADDING + 2, this.text);
+            lay.listX + ShaderPackLayout.PANEL_PADDING, titleY, this.text, false);
 
-        int rowX = lay.listX + 12;
-        int rowW = lay.listW - 24;
+        int rowX = lay.listX + 8;
+        int rowW = lay.listW - 16;
         int rowRight = rowX + rowW;
 
-        graphics.enableScissor(lay.listX, lay.packTop, lay.listX + lay.listW, lay.packBottom);
+        graphics.enableScissor(lay.listX + 1, lay.packTop, lay.listX + lay.listW - 1, lay.packBottom);
         int y = lay.packTop - lay.packScroll;
 
-        // 第 0 行：关闭光影
         boolean offSelected = manager.activeId().isEmpty();
-        this.drawPackRow(graphics, font, lay, 0, chinese ? "关闭（原版画面）" : "Off (Vanilla)",
-            chinese ? "不加载任何光影" : "No shader pack", rowX, y, rowRight, offSelected,
-            offSelected, true, mouseX, mouseY);
+        this.drawPackRow(graphics, font, lay, 0, chinese ? "关闭（原版）" : "Off (Vanilla)",
+            chinese ? "不加载光影" : "No shader pack", rowX, y, rowRight, offSelected, true, mouseX, mouseY);
         y += ShaderPackLayout.PACK_PITCH;
 
         for (int i = 0; i < packs.size(); i++) {
             ShaderPackManager.PackEntry entry = packs.get(i);
             boolean selected = entry.id().equalsIgnoreCase(manager.activeId());
             String detail = entry.valid()
-                ? (entry.passCount() + (chinese ? " 个 pass" : " passes"))
+                ? (entry.passCount() + (chinese ? " pass" : " passes"))
                 : (chinese ? "无效" : "Invalid");
             this.drawPackRow(graphics, font, lay, i + 1, entry.name(), detail, rowX, y, rowRight,
-                selected, entry.valid(), selected, mouseX, mouseY);
+                selected, entry.valid(), mouseX, mouseY);
             y += ShaderPackLayout.PACK_PITCH;
         }
         graphics.disableScissor();
 
         if (packs.isEmpty() && lay.packTop + ShaderPackLayout.PACK_PITCH < lay.packBottom) {
-            graphics.text(font,
-                chinese ? "把光影 .zip 放进 shaderpacks/" : "Put .zip packs in shaderpacks/",
-                rowX + 2, lay.packTop + ShaderPackLayout.PACK_PITCH + 6, this.textDim);
+            graphics.text(font, chinese ? "放入 shaderpacks/" : "Add .zip to shaderpacks/",
+                rowX + 4, lay.packTop + ShaderPackLayout.PACK_PITCH + 6, this.textMuted, false);
         }
 
-        drawScrollBar(graphics, lay.listX + lay.listW - 9, lay.packTop,
+        drawScrollBar(graphics, lay.listX + lay.listW - 6, lay.packTop,
             lay.packBottom - lay.packTop, lay.packScroll, lay.packMaxScroll);
     }
 
     private void drawPackRow(GuiGraphicsExtractor graphics, Font font, ShaderPackLayout lay,
                              int index, String name, String detail, int x, int y, int rowRight,
-                             boolean selected, boolean valid, boolean clickable,
-                             int mouseX, int mouseY) {
-        boolean hovered = clickable
+                             boolean selected, boolean valid, int mouseX, int mouseY) {
+        boolean hovered = valid
             && ShaderPackLayout.isInside(mouseX, mouseY, x, Math.max(y, lay.packTop),
                 rowRight - x, ShaderPackLayout.PACK_ROW_HEIGHT)
             && mouseY >= lay.packTop && mouseY < lay.packBottom;
-        Dx12GlassUi.Anim anim = this.packAnims.computeIfAbsent(index,
-            key -> new Dx12GlassUi.Anim());
+        if (hovered) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        Dx12GlassUi.Anim anim = this.packAnims.computeIfAbsent(index, k -> new Dx12GlassUi.Anim());
         float hover = anim.target(hovered ? 1f : 0f, ANIM_FAST);
 
         int bg = selected
-            ? Dx12GlassUi.alphaMul(this.accent, 0.16f + 0.06f * hover)
+            ? Dx12GlassUi.alphaMul(this.accent, 0.16f + 0.05f * hover)
             : Dx12GlassUi.lerpColor(this.rowBg, this.rowBgHover, hover);
         Dx12GlassUi.roundedRect(graphics, x, y, rowRight - x, ShaderPackLayout.PACK_ROW_HEIGHT,
             ShaderPackLayout.ROW_RADIUS, bg);
+        if (selected) {
+            Dx12GlassUi.roundedRect(graphics, x + 1, y + 6, 2,
+                ShaderPackLayout.PACK_ROW_HEIGHT - 12, 1, this.accent);
+        }
 
+        int maxW = rowRight - x - 16;
         int textColor = valid
-            ? (selected ? this.accent : Dx12GlassUi.lerpColor(this.textDim, this.text, hover))
-            : 0xFFE05C5C;
-        graphics.text(font, name, x + ShaderPackLayout.CONTROL_RIGHT_PADDING, y + 8, textColor);
-        graphics.text(font, detail, x + ShaderPackLayout.CONTROL_RIGHT_PADDING,
-            y + 8 + font.lineHeight + 3, selected ? this.text : this.textDim);
+            ? (selected ? this.text : Dx12GlassUi.lerpColor(this.textDim, this.text, hover))
+            : 0xFFF87171;
+        graphics.text(font, font.plainSubstrByWidth(name, maxW), x + 8, y + 5, textColor, false);
+        graphics.text(font, detail, x + 8, y + 16, selected ? this.accent : this.textMuted, false);
     }
 
     void drawSettings(GuiGraphicsExtractor graphics, Font font, ShaderPackLayout lay,
@@ -156,23 +144,22 @@ final class ShaderPackRenderer {
         ShaderPack pack = manager.activePack();
         int textX = lay.settingsX + ShaderPackLayout.PANEL_PADDING;
         int textW = lay.settingsW - ShaderPackLayout.PANEL_PADDING * 2;
-        int y = lay.settingsY + ShaderPackLayout.PANEL_PADDING;
-        graphics.text(font,
-            Component.literal(pack == null
-                ? (chinese ? "未启用光影" : "Shader packs disabled")
-                : pack.displayName()),
-            textX, y, this.text);
-        y += font.lineHeight + 4;
+        int headerY = lay.settingsY + (ShaderPackLayout.HEADER_HEIGHT - font.lineHeight) / 2 + 1;
+        String header = pack == null
+            ? (chinese ? "未启用光影" : "Shaders Disabled")
+            : pack.displayName();
+        graphics.text(font, header, textX, headerY, this.text, false);
 
+        int y = lay.headerBottom + 6;
         if (pack == null) {
             graphics.text(font,
-                Component.literal(chinese ? "在左侧选择一个光影包。" : "Select a shader pack on the left."),
-                textX, y, this.textDim);
+                chinese ? "在左侧选择一个光影包。" : "Select a shader pack on the left.",
+                textX, y, this.textDim, false);
             y += font.lineHeight + 6;
             String error = manager.lastError();
             if (error != null && !error.isEmpty()) {
                 for (String line : ShaderPackLayout.wrap(font, error, textW)) {
-                    graphics.text(font, Component.literal(line), textX, y, 0xFFE05C5C);
+                    graphics.text(font, line, textX, y, 0xFFF87171, false);
                     y += font.lineHeight + 1;
                 }
             }
@@ -181,27 +168,26 @@ final class ShaderPackRenderer {
 
         String meta = ShaderPackLayout.metaLine(pack);
         if (!meta.isEmpty()) {
-            graphics.text(font, Component.literal(meta), textX, y, this.textDim);
+            graphics.text(font, meta, textX, y, this.textMuted, false);
             y += font.lineHeight + 2;
         }
         for (String line : ShaderPackLayout.wrap(font, pack.description(), textW)) {
-            graphics.text(font, Component.literal(line), textX, y, this.textDim);
+            graphics.text(font, line, textX, y, this.textDim, false);
             y += font.lineHeight + 1;
         }
 
         int listTop = lay.settingsTop(font, manager);
         int listBottom = lay.settingsBottom();
-        int rowX = lay.settingsX + 12;
-        int rowRight = lay.settingsX + lay.settingsW - 12;
+        int rowX = lay.settingsX + ShaderPackLayout.PANEL_PADDING;
+        int rowRight = lay.settingsX + lay.settingsW - ShaderPackLayout.PANEL_PADDING;
 
         if (settings.isEmpty()) {
-            graphics.text(font,
-                Component.literal(chinese ? "该光影包没有可调选项" : "This shader pack has no options"),
-                textX, listTop + 6, this.textDim);
+            graphics.text(font, chinese ? "该光影包没有可调选项" : "No configurable options",
+                textX, listTop + 6, this.textMuted, false);
             return;
         }
 
-        graphics.enableScissor(lay.settingsX, listTop, lay.settingsX + lay.settingsW, listBottom);
+        graphics.enableScissor(lay.settingsX + 1, listTop, lay.settingsX + lay.settingsW - 1, listBottom);
         for (int i = 0; i < settings.size(); i++) {
             int rowY = listTop + i * ShaderPackLayout.SETTING_PITCH - lay.settingScroll;
             if (rowY + ShaderPackLayout.SETTING_ROW_HEIGHT <= listTop || rowY >= listBottom) {
@@ -214,136 +200,133 @@ final class ShaderPackRenderer {
         }
         graphics.disableScissor();
 
-        drawScrollBar(graphics, lay.settingsX + lay.settingsW - 9, listTop,
+        drawScrollBar(graphics, lay.settingsX + lay.settingsW - 6, listTop,
             listBottom - listTop, lay.settingScroll, lay.settingMaxScroll);
     }
 
     private void drawSettingRow(GuiGraphicsExtractor graphics, Font font, ShaderPack.Setting setting,
                                 int index, int x, int y, int rowRight, boolean hovered) {
-        // 悬停缓动（160ms）：整行底色在两层极低透明度之间平滑过渡。
-        Dx12GlassUi.Anim anim = this.settingAnims.computeIfAbsent(index,
-            key -> new Dx12GlassUi.Anim());
+        Dx12GlassUi.Anim anim = this.settingAnims.computeIfAbsent(index, k -> new Dx12GlassUi.Anim());
         float hover = anim.target(hovered ? 1f : 0f, ANIM_FAST);
         Dx12GlassUi.roundedRect(graphics, x, y, rowRight - x, ShaderPackLayout.SETTING_ROW_HEIGHT,
             ShaderPackLayout.ROW_RADIUS, Dx12GlassUi.lerpColor(this.rowBg, this.rowBgHover, hover));
+        if (hover > 0.08f) {
+            Dx12GlassUi.roundedOutline(graphics, x, y, rowRight - x, ShaderPackLayout.SETTING_ROW_HEIGHT,
+                ShaderPackLayout.ROW_RADIUS, Dx12GlassUi.alphaMul(this.border, hover));
+        }
 
-        int textY = y + (ShaderPackLayout.SETTING_ROW_HEIGHT - font.lineHeight) / 2;
-        graphics.text(font, setting.name(), x + ShaderPackLayout.CONTROL_RIGHT_PADDING, textY, this.text);
+        int textY = y + (ShaderPackLayout.SETTING_ROW_HEIGHT - font.lineHeight) / 2 + 1;
+        graphics.text(font, setting.name(), x + ShaderPackLayout.CONTROL_RIGHT_PADDING, textY, this.text, false);
 
         int controlRight = rowRight - ShaderPackLayout.CONTROL_RIGHT_PADDING;
         if (setting.isBoolean()) {
-            this.drawSettingSwitch(graphics, setting, index, controlRight, y);
+            if (hovered) {
+                graphics.requestCursor(CursorTypes.POINTING_HAND);
+            }
+            this.drawSettingSwitch(graphics, setting, index, controlRight, y, hover);
             return;
         }
-
-        // 滑块常显，悬停时轨道 / 填充 / thumb 缓动提亮，不再瞬间闪现。
+        if (hovered) {
+            graphics.requestCursor(CursorTypes.RESIZE_EW);
+        }
         String value = ShaderPackLayout.formatNumber(setting.numericValue());
         int valueW = font.width(value);
-        int valueX = controlRight - valueW;
-        graphics.text(font, value, valueX, textY, this.text);
+        graphics.text(font, value, controlRight - valueW, textY,
+            Dx12GlassUi.lerpColor(this.textDim, this.text, hover), false);
 
-        int sliderX = valueX - ShaderPackLayout.VALUE_GAP - ShaderPackLayout.SLIDER_WIDTH;
+        int sliderX = controlRight - valueW - ShaderPackLayout.VALUE_GAP - ShaderPackLayout.SLIDER_WIDTH;
         int trackY = y + (ShaderPackLayout.SETTING_ROW_HEIGHT - ShaderPackLayout.SLIDER_TRACK_HEIGHT) / 2;
         float frac = Mth.clamp((float) ShaderPackLayout.fraction(setting), 0f, 1f);
         Dx12GlassUi.roundedRect(graphics, sliderX, trackY, ShaderPackLayout.SLIDER_WIDTH,
-            ShaderPackLayout.SLIDER_TRACK_HEIGHT, ShaderPackLayout.SLIDER_TRACK_HEIGHT / 2,
-            Dx12GlassUi.lerpColor(Dx12GlassUi.onSurface(0.2f), Dx12GlassUi.onSurface(0.36f), hover));
+            ShaderPackLayout.SLIDER_TRACK_HEIGHT, 1, Dx12GlassUi.onSurface(0.16f + 0.10f * hover));
 
-        int fillW = (int) (frac * ShaderPackLayout.SLIDER_WIDTH);
+        int thumbCX = sliderX + Math.round(frac * ShaderPackLayout.SLIDER_WIDTH);
+        int fillW = thumbCX - sliderX;
         if (fillW > 0) {
-            Dx12GlassUi.roundedRect(graphics, sliderX, trackY,
-                Math.max(ShaderPackLayout.SLIDER_TRACK_HEIGHT, fillW),
-                ShaderPackLayout.SLIDER_TRACK_HEIGHT, ShaderPackLayout.SLIDER_TRACK_HEIGHT / 2,
-                Dx12GlassUi.lerpColor(Dx12GlassUi.alphaMul(this.accent, 0.6f), this.accent, hover));
+            Dx12GlassUi.roundedRect(graphics, sliderX, trackY, fillW,
+                ShaderPackLayout.SLIDER_TRACK_HEIGHT, 1,
+                Dx12GlassUi.lerpColor(Dx12GlassUi.alphaMul(this.accent, 0.85f), this.accent, hover));
         }
-
-        int travel = ShaderPackLayout.SLIDER_WIDTH - ShaderPackLayout.SLIDER_THUMB_SIZE;
-        int thumbX = sliderX + (int) (frac * travel);
-        int thumbY = y + (ShaderPackLayout.SETTING_ROW_HEIGHT - ShaderPackLayout.SLIDER_THUMB_SIZE) / 2;
-        Dx12GlassUi.roundedRect(graphics, thumbX, thumbY, ShaderPackLayout.SLIDER_THUMB_SIZE,
-            ShaderPackLayout.SLIDER_THUMB_SIZE, ShaderPackLayout.SLIDER_THUMB_SIZE / 2,
-            Dx12GlassUi.lerpColor(Dx12GlassUi.alphaMul(this.text, 0.78f), this.text, hover));
+        Dx12GlassUi.drawDisc(graphics, thumbCX, y + ShaderPackLayout.SETTING_ROW_HEIGHT / 2,
+            5, 0xFFFFFFFF);
     }
 
-    /** 开关：胶囊轨道 + 圆形 knob，选中时 knob 缓动滑向右侧。 */
     private void drawSettingSwitch(GuiGraphicsExtractor graphics, ShaderPack.Setting setting,
-                                   int index, int controlRight, int rowY) {
+                                   int index, int controlRight, int rowY, float hover) {
         boolean checked = setting.numericValue() != 0.0f;
-        Dx12GlassUi.Anim anim = this.settingSwitchAnims.computeIfAbsent(index,
-            key -> new Dx12GlassUi.Anim());
+        Dx12GlassUi.Anim anim = this.settingSwitchAnims.computeIfAbsent(index, k -> new Dx12GlassUi.Anim());
         float t = anim.target(checked ? 1f : 0f, ANIM_FAST);
-        int x = controlRight - ShaderPackLayout.SWITCH_WIDTH;
-        int y = rowY + (ShaderPackLayout.SETTING_ROW_HEIGHT - ShaderPackLayout.SWITCH_HEIGHT) / 2;
-        Dx12GlassUi.roundedRect(graphics, x, y, ShaderPackLayout.SWITCH_WIDTH,
-            ShaderPackLayout.SWITCH_HEIGHT, ShaderPackLayout.SWITCH_HEIGHT / 2,
-            Dx12GlassUi.lerpColor(Dx12GlassUi.onSurface(0.2f), this.accent, t));
-
-        int knob = ShaderPackLayout.SWITCH_HEIGHT - 6;
-        int travel = ShaderPackLayout.SWITCH_WIDTH - knob - 6;
-        int knobX = x + 3 + (int) (t * travel);
-        Dx12GlassUi.roundedRect(graphics, knobX, y + 3, knob, knob, knob / 2, this.text);
+        int sw = ShaderPackLayout.SWITCH_WIDTH;
+        int sh = ShaderPackLayout.SWITCH_HEIGHT;
+        int x = controlRight - sw;
+        int y = rowY + (ShaderPackLayout.SETTING_ROW_HEIGHT - sh) / 2;
+        Dx12GlassUi.roundedRect(graphics, x, y, sw, sh, sh / 2,
+            Dx12GlassUi.lerpColor(Dx12GlassUi.onSurface(0.16f + 0.06f * hover), this.accent, t));
+        int knob = sh - 4;
+        int travel = sw - knob - 4;
+        Dx12GlassUi.drawDisc(graphics, x + 2 + Math.round(t * travel) + knob / 2, y + sh / 2,
+            knob / 2, 0xFFFFFFFF);
     }
 
     void drawFooter(GuiGraphicsExtractor graphics, Font font, ShaderPackLayout lay,
                     ShaderPackManager manager, int mouseX, int mouseY, boolean chinese) {
         boolean enabled = manager.isEnabled();
-        String label = chinese
-            ? (enabled ? "启用光影：开" : "启用光影：关")
+        String label = chinese ? (enabled ? "启用光影：开" : "启用光影：关")
             : (enabled ? "Shaders: ON" : "Shaders: OFF");
-        float hover = this.enabledAnim.target(
-            ShaderPackLayout.isInside(mouseX, mouseY, lay.enabledX, lay.enabledY,
-                lay.enabledW, lay.enabledH) ? 1f : 0f, ANIM_FAST);
-        int bg = Dx12GlassUi.lerpColor(Dx12GlassUi.onSurface(0.10f + 0.05f * hover),
-            this.accent, enabled ? 0.85f : hover);
-        this.drawButton(graphics, font, label, lay.enabledX, lay.enabledY, lay.enabledW,
-            lay.enabledH, bg, enabled ? 0xFF0A0F14 : Dx12GlassUi.lerpColor(this.text, 0xFF0A0F14, hover));
+        boolean enHov = ShaderPackLayout.isInside(mouseX, mouseY, lay.enabledX, lay.enabledY,
+            lay.enabledW, lay.enabledH);
+        if (enHov) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        float hover = this.enabledAnim.target(enHov ? 1f : 0f, ANIM_FAST);
+        this.drawButton(graphics, font, label, lay.enabledX, lay.enabledY, lay.enabledW, lay.enabledH,
+            enabled || hover > 0.05f, hover, enabled);
 
-        this.drawButton(graphics, font, this.reloadAnim, chinese ? "重新加载" : "Reload",
-            lay.reloadX, lay.reloadY, lay.reloadW, lay.reloadH, mouseX, mouseY);
-        this.drawButton(graphics, font, this.folderAnim, chinese ? "打开文件夹" : "Open Folder",
-            lay.folderX, lay.folderY, lay.folderW, lay.folderH, mouseX, mouseY);
-        this.drawButton(graphics, font, this.doneAnim, CommonComponents.GUI_DONE.getString(),
-            lay.doneX, lay.doneY, lay.doneW, lay.doneH, mouseX, mouseY);
+        this.drawFooterBtn(graphics, font, this.reloadAnim, chinese ? "重新加载" : "Reload",
+            lay.reloadX, lay.reloadY, lay.reloadW, lay.reloadH, mouseX, mouseY, false);
+        this.drawFooterBtn(graphics, font, this.folderAnim, chinese ? "打开文件夹" : "Folder",
+            lay.folderX, lay.folderY, lay.folderW, lay.folderH, mouseX, mouseY, false);
+        this.drawFooterBtn(graphics, font, this.doneAnim, CommonComponents.GUI_DONE.getString(),
+            lay.doneX, lay.doneY, lay.doneW, lay.doneH, mouseX, mouseY, true);
     }
 
-    private void drawButton(GuiGraphicsExtractor graphics, Font font, Dx12GlassUi.Anim anim,
-                            String label, int x, int y, int w, int h, int mouseX, int mouseY) {
-        float hover = anim.target(
-            ShaderPackLayout.isInside(mouseX, mouseY, x, y, w, h) ? 1f : 0f, ANIM_FAST);
-        int bg = Dx12GlassUi.lerpColor(Dx12GlassUi.onSurface(0.10f + 0.05f * hover),
-            this.accent, hover);
-        this.drawButton(graphics, font, label, x, y, w, h, bg,
-            Dx12GlassUi.lerpColor(this.text, 0xFF0A0F14, hover));
+    private void drawFooterBtn(GuiGraphicsExtractor graphics, Font font, Dx12GlassUi.Anim anim,
+                               String label, int x, int y, int w, int h,
+                               int mouseX, int mouseY, boolean primary) {
+        boolean hov = ShaderPackLayout.isInside(mouseX, mouseY, x, y, w, h);
+        if (hov) {
+            graphics.requestCursor(CursorTypes.POINTING_HAND);
+        }
+        float hover = anim.target(hov ? 1f : 0f, ANIM_FAST);
+        this.drawButton(graphics, font, label, x, y, w, h, primary, hover, primary);
     }
 
     private void drawButton(GuiGraphicsExtractor graphics, Font font, String label, int x, int y,
-                            int w, int h, int bg, int textColor) {
-        int radius = Math.min(ShaderPackLayout.PANEL_RADIUS, h / 2);
-        Dx12GlassUi.roundedRect(graphics, x, y, w, h, radius, bg);
-        graphics.centeredText(font, label, x + w / 2, y + (h - font.lineHeight) / 2, textColor);
+                            int w, int h, boolean tinted, float hover, boolean solidAccent) {
+        int r = h / 2;
+        if (solidAccent) {
+            int bg = Dx12GlassUi.lerpColor(Dx12GlassUi.alphaMul(this.accent, 0.88f), this.accent, hover);
+            Dx12GlassUi.roundedRect(graphics, x, y, w, h, r, bg);
+            graphics.text(font, label, x + (w - font.width(label)) / 2,
+                y + (h - font.lineHeight) / 2 + 1, this.onAccent, false);
+            return;
+        }
+        Dx12GlassUi.roundedRect(graphics, x, y, w, h, r, Dx12GlassUi.onSurface(0.06f + 0.08f * hover));
+        Dx12GlassUi.roundedOutline(graphics, x, y, w, h, r,
+            Dx12GlassUi.lerpColor(this.border, Dx12GlassUi.alphaMul(this.accent, 0.55f), hover));
+        graphics.text(font, label, x + (w - font.width(label)) / 2,
+            y + (h - font.lineHeight) / 2 + 1,
+            tinted ? Dx12GlassUi.lerpColor(this.textDim, this.text, hover) : this.textDim, false);
     }
 
-    /** 竖直滚动条：圆角轨道 + 圆角滑块。 */
     private static void drawScrollBar(GuiGraphicsExtractor graphics, int barX, int barTop,
                                       int barHeight, int scroll, int maxScroll) {
         if (maxScroll <= 0 || barHeight <= 0) {
             return;
         }
-        int barW = 6;
-        Dx12GlassUi.roundedRect(graphics, barX, barTop, barW, barHeight, barW / 2,
-            Dx12GlassUi.onSurface(0.12f));
-        int thumbHeight = Math.max(24, barHeight * barHeight / (barHeight + maxScroll));
+        Dx12GlassUi.roundedRect(graphics, barX, barTop, 3, barHeight, 1, Dx12GlassUi.onSurface(0.08f));
+        int thumbHeight = Math.max(18, barHeight * barHeight / (barHeight + maxScroll));
         int thumbY = barTop + (barHeight - thumbHeight) * scroll / maxScroll;
-        Dx12GlassUi.roundedRect(graphics, barX, thumbY, barW, thumbHeight, barW / 2,
-            Dx12GlassUi.onSurface(0.6f));
-    }
-
-    /** 一块带柔和投影的玻璃面板（半透明纵向渐变）。 */
-    private void drawGlassPanel(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
-                                int topColor, int bottomColor) {
-        Dx12GlassUi.roundedRect(graphics, x - 2, y + 6, w + 4, h,
-            ShaderPackLayout.PANEL_RADIUS + 4, this.shadow);
-        Dx12GlassUi.roundedGradient(graphics, x, y, w, h,
-            ShaderPackLayout.PANEL_RADIUS, topColor, bottomColor);
+        Dx12GlassUi.roundedRect(graphics, barX, thumbY, 3, thumbHeight, 1, Dx12GlassUi.onSurface(0.32f));
     }
 }

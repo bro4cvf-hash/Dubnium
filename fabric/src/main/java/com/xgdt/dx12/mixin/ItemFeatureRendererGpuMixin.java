@@ -7,6 +7,7 @@ import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
+import com.xgdt.dx12.entity.GpuEntityConfig;
 import com.xgdt.dx12.item.GpuItemConfig;
 import com.xgdt.dx12.item.GpuItemManager;
 import java.util.Collections;
@@ -35,8 +36,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * and items inside item frames into {@link GpuItemManager} for GPU-driven instanced
  * rendering.
  *
- * <p>GUI items ({@link ItemDisplayContext#GUI}) and outlined items bypass this hook
- * so {@code GuiItemAtlas} and outline rendering remain unchanged.
+ * <p>GUI, outlined, and first-person hand items bypass this hook so {@code GuiItemAtlas},
+ * outline, and {@code renderItemInHand} ({@code hudProjection}) match vanilla.
  */
 @Mixin(ItemFeatureRenderer.class)
 public abstract class ItemFeatureRendererGpuMixin {
@@ -87,15 +88,13 @@ public abstract class ItemFeatureRendererGpuMixin {
             return;
         }
         try {
-            if (!GpuItemConfig.shouldUseGpuItems()
-                    || submit.outlineColor() != 0
-                    || submit.quads().isEmpty()
-                    || submit.displayContext() == ItemDisplayContext.GUI) {
+            if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isInHandPass()
+                    || submit.outlineColor() != 0 || submit.quads().isEmpty()
+                    || submit.displayContext() == ItemDisplayContext.GUI
+                    || submit.displayContext().firstPerson()) {
                 return;
             }
-            if (this.dx12_textureManager == null) {
-                return;
-            }
+            if (this.dx12_textureManager == null) return;
             GpuItemManager mgr = GpuItemManager.getInstance();
             if (!mgr.isInFrame() || Dx12Device.sharedEncoder() == null || !mgr.ensureInitialized()) {
                 return;

@@ -65,7 +65,7 @@ public abstract class ClientLevelBiomeBlendMixin {
                 return resolver.getColor(self.getBiome(cursor).value(), wx, wz);
             }
         );
-        cir.setReturnValue(color);
+        cir.setReturnValue(0xFF000000 | color);
     }
 
     @Inject(

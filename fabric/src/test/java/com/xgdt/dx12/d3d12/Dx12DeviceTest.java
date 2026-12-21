@@ -150,6 +150,58 @@ public class Dx12DeviceTest {
         }
     }
 
+    @Test
+    @Order(12)
+    void testUnalignedTextureReadback() {
+        final int FORMAT_RGBA8 = 6;
+        final int USAGE_RW = 15;   // COPY_DST | COPY_SRC | TEXTURE_BINDING | RENDER_ATTACHMENT
+        Dx12DeviceContext device = Dx12DeviceContext.create();
+        assertNotNull(device, "Device context must be created");
+
+        long ctx = Dx12Native.dx12CreateCommandEncoder();
+        assertNotEquals(0L, ctx, "Command encoder must be created");
+        try {
+            // Mirror BackendSelfTest (8x8, rowBytes=32) plus unaligned dstOffset cases.
+            int[][] cases = {
+                {8, 8, 0, 11},
+                {4, 4, 32, 23},
+                {64, 1, 128, 37},
+            };
+            for (int[] c : cases) {
+                int w = c[0], h = c[1], dstOffset = c[2], seed = c[3];
+                long copyBytes = (long) w * h * 4;
+                long rbSize = dstOffset + copyBytes;
+                long tex = Dx12Native.dx12CreateTexture(USAGE_RW, FORMAT_RGBA8, w, h, 1, 1);
+                long upload = Dx12Native.dx12CreateBuffer(2 /* MAP_WRITE */, copyBytes);
+                long rb = Dx12Native.dx12CreateBuffer(1 /* MAP_READ */, rbSize);
+                try {
+                    ByteBuffer src = Dx12Native.dx12MapBuffer(upload, 0, copyBytes, false, true);
+                    assertNotNull(src);
+                    fillPattern(src, w, h, seed);
+                    Dx12Native.dx12UnmapBuffer(upload);
+
+                    Dx12Native.dx12BeginCommandList(ctx);
+                    Dx12Native.dx12WriteToTexture(ctx, upload, 0, w, h, tex, 0, 0, 0, 0);
+                    Dx12Native.dx12CopyTextureToBuffer(ctx, tex, 0, 0, 0, 0, w, h, rb, dstOffset);
+                    long fence = Dx12Native.dx12Submit(ctx);
+                    assertTrue(Dx12Native.dx12WaitForFence(ctx, fence, 10_000_000_000L), "GPU must finish");
+
+                    ByteBuffer out = Dx12Native.dx12MapBuffer(rb, dstOffset, copyBytes, true, false);
+                    assertNotNull(out);
+                    int mismatches = countMismatches(out, w, 0, 0, w, h, seed);
+                    Dx12Native.dx12UnmapBuffer(rb);
+                    assertEquals(0, mismatches, w + "x" + h + " off=" + dstOffset + " readback must round-trip");
+                } finally {
+                    Dx12Native.dx12DestroyResource(rb);
+                    Dx12Native.dx12DestroyResource(upload);
+                    Dx12Native.dx12DestroyResource(tex);
+                }
+            }
+        } finally {
+            Dx12Native.dx12DestroyCommandEncoder(ctx);
+        }
+    }
+
     // =========================================================================
     // Render loop test
     // =========================================================================

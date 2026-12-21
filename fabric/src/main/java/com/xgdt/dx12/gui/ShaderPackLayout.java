@@ -10,129 +10,105 @@ import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.util.Mth;
 
 /**
- * 光影包设置界面的布局常量、几何计算与纯文本/数值辅助方法。
+ * Compact unified floating-window layout metrics for {@link Dx12ShaderPackScreen}.
  */
 final class ShaderPackLayout {
-    // ---- 尺寸（玻璃拟态：大圆角 + 充足留白）----
-    static final int MARGIN = 12;
-    static final int PANEL_GAP = 10;
-    static final int PANEL_RADIUS = 20;
-    static final int PANEL_PADDING = 16;
-    static final int ROW_RADIUS = 16;
-    static final int PACK_ROW_HEIGHT = 40;
-    static final int ROW_GAP = 8;
+    static final int MARGIN = 14;
+    static final int PANEL_RADIUS = 10;
+    static final int PANEL_PADDING = 12;
+    static final int ROW_RADIUS = 6;
+    static final int PACK_ROW_HEIGHT = 28;
+    static final int ROW_GAP = 3;
     static final int PACK_PITCH = PACK_ROW_HEIGHT + ROW_GAP;
-    static final int SETTING_ROW_HEIGHT = 34;
+    static final int SETTING_ROW_HEIGHT = 24;
     static final int SETTING_PITCH = SETTING_ROW_HEIGHT + ROW_GAP;
-    static final int CONTROL_RIGHT_PADDING = 14;
-    static final int SLIDER_WIDTH = 96;
-    static final int SLIDER_TRACK_HEIGHT = 6;
-    static final int SLIDER_THUMB_SIZE = 16;
-    static final int VALUE_GAP = 10;
-    static final int SWITCH_WIDTH = 40;
-    static final int SWITCH_HEIGHT = 22;
-    static final int BUTTON_HEIGHT = 34;
-    static final int CLOSE_SIZE = 30;
+    static final int CONTROL_RIGHT_PADDING = 9;
+    static final int SLIDER_WIDTH = 82;
+    static final int SLIDER_TRACK_HEIGHT = 3;
+    static final int SLIDER_THUMB_SIZE = 10;
+    static final int VALUE_GAP = 7;
+    static final int SWITCH_WIDTH = 28;
+    static final int SWITCH_HEIGHT = 15;
+    static final int BUTTON_HEIGHT = 20;
+    static final int CLOSE_SIZE = 20;
+    static final int HEADER_HEIGHT = 34;
+    static final int FOOTER_HEIGHT = 32;
 
-    int listX;
-    int listY;
-    int listW;
-    int listH;
-    int packTop;
-    int packBottom;
-    int settingsX;
-    int settingsY;
-    int settingsW;
-    int settingsH;
+    int winX, winY, winW, winH;
+    int listX, listY, listW, listH;
+    int packTop, packBottom;
+    int settingsX, settingsY, settingsW, settingsH;
+    int headerBottom, footerTop;
 
-    int closeX;
-    int closeY;
-    int themeX;
-    int accentX;
+    int closeX, closeY, themeX, accentX;
+    int enabledX, enabledY, enabledW, enabledH;
+    int reloadX, reloadY, reloadW, reloadH;
+    int folderX, folderY, folderW, folderH;
+    int doneX, doneY, doneW, doneH;
 
-    int enabledX;
-    int enabledY;
-    int enabledW;
-    int enabledH;
-    int reloadX;
-    int reloadY;
-    int reloadW;
-    int reloadH;
-    int folderX;
-    int folderY;
-    int folderW;
-    int folderH;
-    int doneX;
-    int doneY;
-    int doneW;
-    int doneH;
-
-    int packScroll;
-    int packMaxScroll;
-    int settingScroll;
-    int settingMaxScroll;
+    int packScroll, packMaxScroll;
+    int settingScroll, settingMaxScroll;
 
     void compute(int width, int height, Font font, ShaderPackManager manager,
                  List<ShaderPackManager.PackEntry> packs, List<ShaderPack.Setting> settings,
                  boolean chinese) {
-        // 固定设计尺寸 1787x895：屏幕更小时才收缩，并整体居中，不再贴边铺满。
-        int panelW = Math.min(Dx12GlassUi.DESIGN_WIDTH, Math.max(2, width - 2 * MARGIN));
-        int panelH = Math.min(Dx12GlassUi.DESIGN_HEIGHT, Math.max(2, height - 2 * MARGIN));
-        int panelX = (width - panelW) / 2;
-        int panelY = (height - panelH) / 2;
+        this.winW = Math.min(Dx12GlassUi.DESIGN_WIDTH, Math.max(300, width - 2 * MARGIN));
+        this.winH = Math.min(Dx12GlassUi.DESIGN_HEIGHT, Math.max(200, height - 2 * MARGIN));
+        this.winX = (width - this.winW) / 2;
+        this.winY = (height - this.winH) / 2;
 
-        this.listW = Mth.clamp(panelW / 4, 200, 300);
-        this.listX = panelX;
-        this.listY = panelY;
-        this.listH = panelH;
+        this.listW = Mth.clamp(this.winW / 4, 140, 180);
+        this.listX = this.winX;
+        this.listY = this.winY;
+        this.listH = this.winH;
 
-        this.settingsX = this.listX + this.listW + PANEL_GAP;
-        this.settingsY = panelY;
-        this.settingsW = Math.max(200, panelW - this.listW - PANEL_GAP);
-        this.settingsH = panelH;
+        this.settingsX = this.listX + this.listW;
+        this.settingsY = this.winY;
+        this.settingsW = this.winW - this.listW;
+        this.settingsH = this.winH;
 
-        this.packTop = this.listY + PANEL_PADDING + 24;
+        this.headerBottom = this.settingsY + HEADER_HEIGHT;
+        this.footerTop = this.settingsY + this.settingsH - FOOTER_HEIGHT;
+        this.packTop = this.listY + HEADER_HEIGHT + 6;
         this.packBottom = this.listY + this.listH - PANEL_PADDING;
 
+        int gap = 4;
+        this.closeY = this.settingsY + (HEADER_HEIGHT - CLOSE_SIZE) / 2;
         this.closeX = this.settingsX + this.settingsW - PANEL_PADDING - CLOSE_SIZE;
-        this.closeY = this.settingsY + PANEL_PADDING - 4;
-        this.accentX = this.closeX - CLOSE_SIZE - 8;
-        this.themeX = this.accentX - CLOSE_SIZE - 8;
+        this.accentX = this.closeX - gap - CLOSE_SIZE;
+        this.themeX = this.accentX - gap - CLOSE_SIZE;
 
         this.enabledH = BUTTON_HEIGHT;
-        this.enabledY = this.settingsY + this.settingsH - PANEL_PADDING - BUTTON_HEIGHT;
+        this.enabledY = this.footerTop + (FOOTER_HEIGHT - BUTTON_HEIGHT) / 2;
         this.enabledX = this.settingsX + PANEL_PADDING;
-        this.enabledW = font.width(chinese ? "启用光影：开" : "Shaders: ON") + 36;
+        this.enabledW = font.width(chinese ? "启用光影：开" : "Shaders: ON") + 18;
 
-        this.doneW = font.width(CommonComponents.GUI_DONE) + 36;
+        this.doneW = Math.max(46, font.width(CommonComponents.GUI_DONE) + 20);
         this.doneX = this.settingsX + this.settingsW - PANEL_PADDING - this.doneW;
         this.doneY = this.enabledY;
         this.doneH = BUTTON_HEIGHT;
-        this.folderW = font.width(chinese ? "打开文件夹" : "Open Folder") + 36;
-        this.folderX = this.doneX - PANEL_GAP - this.folderW;
+        this.folderW = font.width(chinese ? "打开文件夹" : "Folder") + 18;
+        this.folderX = this.doneX - 5 - this.folderW;
         this.folderY = this.enabledY;
         this.folderH = BUTTON_HEIGHT;
-        this.reloadW = font.width(chinese ? "重新加载" : "Reload") + 36;
-        this.reloadX = this.folderX - PANEL_GAP - this.reloadW;
+        this.reloadW = font.width(chinese ? "重新加载" : "Reload") + 18;
+        this.reloadX = this.folderX - 5 - this.reloadW;
         this.reloadY = this.enabledY;
         this.reloadH = BUTTON_HEIGHT;
 
         int packVisible = Math.max(0, this.packBottom - this.packTop);
-        this.packMaxScroll = Math.max(0,
-            (packs.size() + 1) * PACK_PITCH - ROW_GAP - packVisible);
+        this.packMaxScroll = Math.max(0, (packs.size() + 1) * PACK_PITCH - ROW_GAP - packVisible);
         this.packScroll = Mth.clamp(this.packScroll, 0, this.packMaxScroll);
 
         int top = this.settingsTop(font, manager);
-        int settingVisible = Math.max(0, this.enabledY - 14 - top);
-        this.settingMaxScroll = Math.max(0,
-            settings.size() * SETTING_PITCH - ROW_GAP - settingVisible);
+        int settingVisible = Math.max(0, this.settingsBottom() - top);
+        this.settingMaxScroll = Math.max(0, settings.size() * SETTING_PITCH - ROW_GAP - settingVisible);
         this.settingScroll = Mth.clamp(this.settingScroll, 0, this.settingMaxScroll);
     }
 
-    /** 右侧设置列表的起点（标题 / 作者 / 描述之下）；绘制与命中共用。 */
     int settingsTop(Font font, ShaderPackManager manager) {
         ShaderPack pack = manager.activePack();
-        int y = this.settingsY + PANEL_PADDING + font.lineHeight + 4;
+        int y = this.headerBottom + 6;
         if (pack == null) {
             y += font.lineHeight + 6;
             String error = manager.lastError();
@@ -140,7 +116,7 @@ final class ShaderPackLayout {
                 y += wrap(font, error, this.settingsW - PANEL_PADDING * 2).size()
                     * (font.lineHeight + 1);
             }
-            return Math.min(y + 8, this.settingsY + this.settingsH);
+            return Math.min(y + 6, this.footerTop);
         }
         String meta = metaLine(pack);
         if (!meta.isEmpty()) {
@@ -148,19 +124,18 @@ final class ShaderPackLayout {
         }
         y += wrap(font, pack.description(), this.settingsW - PANEL_PADDING * 2).size()
             * (font.lineHeight + 1);
-        return Math.min(y + 10, this.settingsY + this.settingsH);
+        return Math.min(y + 6, this.footerTop);
     }
 
-    /** 设置列表底边（底部按钮上方留白 14px）。 */
     int settingsBottom() {
-        return this.enabledY - 14;
+        return this.footerTop - 4;
     }
 
     static String metaLine(ShaderPack pack) {
         if (pack.author().isEmpty()) {
             return pack.version();
         }
-        return pack.author() + (pack.version().isEmpty() ? "" : "  ·  " + pack.version());
+        return pack.author() + (pack.version().isEmpty() ? "" : " · " + pack.version());
     }
 
     static double fraction(ShaderPack.Setting setting) {
@@ -182,7 +157,6 @@ final class ShaderPackLayout {
         return mx >= x && mx < x + w && my >= y && my < y + h;
     }
 
-    /** 按像素宽度折行；中文按字符断行，英文优先在空格处断行。 */
     static List<String> wrap(Font font, String text, int maxWidth) {
         List<String> lines = new ArrayList<>();
         if (text == null || text.isEmpty()) {
@@ -198,9 +172,8 @@ final class ShaderPackLayout {
             }
             if (line.length() > 1 && font.width(line.toString()) > maxWidth) {
                 if (lastSpace > 0) {
-                    String head = line.substring(0, lastSpace);
+                    lines.add(line.substring(0, lastSpace));
                     String tail = line.substring(lastSpace + 1);
-                    lines.add(head);
                     line.setLength(0);
                     line.append(tail);
                     lastSpace = tail.indexOf(' ');

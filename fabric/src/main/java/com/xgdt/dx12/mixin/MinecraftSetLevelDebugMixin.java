@@ -1,6 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.xgdt.dx12.entity.GpuEntityManager;
+import com.xgdt.dx12.item.GpuItemManager;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -26,6 +27,7 @@ public class MinecraftSetLevelDebugMixin {
     private void dx12_setLevelDebug(ClientLevel level, CallbackInfo ci) {
         GpuTerrainManager.clearAllIfInitialized();
         GpuEntityManager.clearAllIfInitialized();
+        GpuItemManager.getInstance().clearAll();
         System.err.println("[dx12-debug] Minecraft.setLevel() called: level=" + (level != null ? "non-null" : "NULL"));
         System.err.flush();
     }

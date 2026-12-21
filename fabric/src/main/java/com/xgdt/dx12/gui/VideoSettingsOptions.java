@@ -125,7 +125,7 @@ final class VideoSettingsOptions {
             "options.gl4dx12.upscale_mode", OptionInstance.noTooltip(),
             (caption, value) -> Options.genericValueLabel(caption,
                 Component.literal(VideoSettingsLabels.upscaleModeLabel(value, isChinese.getAsBoolean()))),
-            new OptionInstance.Enum<>(List.of(0, 1), Codec.INT), cfg.getUpscaleMode(),
+            new OptionInstance.Enum<>(List.of(0, 1, 2), Codec.INT), cfg.getUpscaleMode(),
             value -> { cfg.setUpscaleMode(value); Dx12Backend.pushUpscaleParams(); });
         this.upscaleSharpnessOption = new OptionInstance<>(
             "options.gl4dx12.upscale_sharpness", OptionInstance.noTooltip(),

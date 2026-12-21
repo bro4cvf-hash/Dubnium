@@ -11,13 +11,12 @@ import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
 
 /**
- * DX 支持页：读取显卡的 DX12 / DX12 Ultimate 能力并逐项展示。
+ * DX Support page: reads GPU DX12 / DX12 Ultimate capabilities and renders crisp rows.
  */
 final class VideoSettingsCapabilities {
     private VideoSettingsCapabilities() {
     }
 
-    /** DX 支持页的一行：分组标题 / 带对勾叉号的能力项。 */
     record SupportEntry(String label, String value, boolean header, boolean supported) {
         static SupportEntry header(String label) {
             return new SupportEntry(label, "", true, true);
@@ -28,20 +27,16 @@ final class VideoSettingsCapabilities {
         }
     }
 
-    /** 解析 dx12GetCapabilities() 的 "key=value;..." 摘要。 */
     static final class Capabilities {
         final boolean available;
         final String backend;
         final String adapter;
         final int featureLevelMajor;
         final int featureLevelMinor;
-        /** 0=不支持 / 10=DXR 1.0 / 11=DXR 1.1 */
         final int raytracingTier;
         final boolean device5;
-        /** 0=不支持 / 10=Tier 1 */
         final int meshShaderTier;
         final int vrsTier;
-        /** 0 / 90(0.9) / 100(1.0) */
         final int samplerFeedbackTier;
 
         private Capabilities(boolean available, String backend, String adapter,
@@ -68,7 +63,6 @@ final class VideoSettingsCapabilities {
                 backend = info.backendName();
                 adapter = info.name();
             } catch (Throwable ignored) {
-                // 设备信息不可用时保留默认值，下面按"不可用"展示。
             }
             if (!"DX12".equals(backend)) {
                 return unavailable(backend, adapter);
@@ -108,7 +102,6 @@ final class VideoSettingsCapabilities {
                 device5, meshShader, vrs, samplerFeedback);
         }
 
-        /** 按分隔符拆分两个整数；不能用 String.split，"." 在正则里是通配符。 */
         private static int[] parsePair(String text, char separator) {
             int index = text.indexOf(separator);
             if (index < 0) {
@@ -126,7 +119,6 @@ final class VideoSettingsCapabilities {
             }
         }
 
-        /** FL 11_0 → 110，FL 12_2 → 122，便于比较。 */
         int featureLevel() {
             return this.featureLevelMajor * 10 + this.featureLevelMinor;
         }
@@ -135,7 +127,6 @@ final class VideoSettingsCapabilities {
             return this.featureLevelMajor + "." + this.featureLevelMinor;
         }
 
-        /** DX12 Ultimate 要素（DXR / Mesh Shader / VRS / Sampler Feedback）+ Device5 全部具备。 */
         boolean fullySupportsUltimate() {
             return this.available
                 && this.featureLevel() >= 122
@@ -151,43 +142,25 @@ final class VideoSettingsCapabilities {
         if (!caps.available) {
             if ("DX12".equals(caps.backend)) {
                 return chinese ? "无法读取 DirectX 12 能力信息。"
-                    : "Unable to read DirectX 12 capability information.";
+                    : "Unable to read DirectX 12 capability info.";
             }
             return chinese
-                ? "当前未运行在 DirectX 12 后端（" + caps.backend + "），无法读取 DX12 特性。"
-                : "DirectX 12 backend is not active (" + caps.backend
-                    + "); DX12 features are unavailable.";
+                ? "当前后端：" + caps.backend + "（DX12 特性不可用）"
+                : "Active backend: " + caps.backend + " (DX12 unavailable)";
         }
         if (caps.fullySupportsUltimate()) {
-            return chinese ? "恭喜你！你的显卡完全支持 DX12 的所有特性！"
-                : "Congratulations! Your GPU fully supports all DirectX 12 features!";
+            return chinese ? "显卡完全支持 DX12 Ultimate 全部特性"
+                : "GPU fully supports DirectX 12 Ultimate";
         }
         return chinese
-            ? "你的显卡支持到 DirectX " + caps.versionLabel() + "，部分 DX12 Ultimate 特性不可用。"
-            : "Your GPU supports up to DirectX " + caps.versionLabel()
-                + "; some DX12 Ultimate features are unavailable.";
-    }
-
-    static List<String> supportHeadlineLines(Font font, Capabilities caps,
-                                             int contentW, boolean chinese) {
-        return VideoSettingsLayout.wrapText(font, supportHeadline(caps, chinese),
-            Math.max(80, contentW - 20));
-    }
-
-    /** 标题 + 结论 + 显卡名占用的高度。 */
-    static int supportHeaderHeight(Font font, Capabilities caps, int contentW, boolean chinese) {
-        int height = 38;
-        height += supportHeadlineLines(font, caps, contentW, chinese).size() * (font.lineHeight + 1);
-        if (caps.available && !caps.adapter.isEmpty()) {
-            height += font.lineHeight + 4;
-        }
-        return height + 6;
+            ? "支持 DirectX " + caps.versionLabel() + "（部分 Ultimate 特性不可用）"
+            : "Supports DirectX " + caps.versionLabel() + " (partial Ultimate)";
     }
 
     static int supportListTop(Font font, Capabilities caps, VideoSettingsLayout lay,
                               boolean chinese) {
-        return Math.min(lay.contentY + supportHeaderHeight(font, caps, lay.contentW, chinese),
-            lay.contentY + lay.contentH);
+        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 34 : 24;
+        return Math.min(lay.headerBottom + bannerH + 6, lay.listBottom);
     }
 
     static List<SupportEntry> supportEntries(Capabilities caps, boolean chinese) {
@@ -201,58 +174,53 @@ final class VideoSettingsCapabilities {
         entries.add(SupportEntry.feature("DirectX 12.2 Ultimate (FL 12_2)", "", caps.featureLevel() >= 122));
 
         entries.add(SupportEntry.header("DX12 Ultimate"));
-        entries.add(SupportEntry.feature("DirectX Raytracing (DXR) 1.0", "", caps.raytracingTier >= 10));
-        entries.add(SupportEntry.feature("DirectX Raytracing (DXR) 1.1", "", caps.raytracingTier >= 11));
-        entries.add(SupportEntry.feature("DirectX Raytracing (DXR) 1.2", "", caps.raytracingTier >= 12));
-        entries.add(SupportEntry.feature(chinese ? "网格着色器 Mesh Shader" : "Mesh Shader",
+        entries.add(SupportEntry.feature("Raytracing (DXR) 1.0", "", caps.raytracingTier >= 10));
+        entries.add(SupportEntry.feature("Raytracing (DXR) 1.1", "", caps.raytracingTier >= 11));
+        entries.add(SupportEntry.feature("Raytracing (DXR) 1.2", "", caps.raytracingTier >= 12));
+        entries.add(SupportEntry.feature("Mesh Shader",
             caps.meshShaderTier > 0 ? "Tier 1" : "-", caps.meshShaderTier > 0));
-        entries.add(SupportEntry.feature(
-            chinese ? "可变速率着色 VRS" : "Variable Rate Shading (VRS)",
+        entries.add(SupportEntry.feature("Variable Rate Shading",
             caps.vrsTier > 0 ? "Tier " + caps.vrsTier : "-", caps.vrsTier > 0));
-        entries.add(SupportEntry.feature(
-            chinese ? "采样器反馈 Sampler Feedback" : "Sampler Feedback",
+        entries.add(SupportEntry.feature("Sampler Feedback",
             caps.samplerFeedbackTier >= 100 ? "1.0" : caps.samplerFeedbackTier >= 90 ? "0.9" : "-",
             caps.samplerFeedbackTier > 0));
 
-        entries.add(SupportEntry.header(chinese ? "本模组光追管线" : "Mod RT Pipeline"));
+        entries.add(SupportEntry.header(chinese ? "光追管线" : "Ray Tracing Pipeline"));
         entries.add(SupportEntry.feature("BLAS / TLAS / RTPSO / DispatchRays", "", caps.device5));
         return entries;
     }
 
     static void drawSupportPage(GuiGraphicsExtractor graphics, Font font, VideoSettingsLayout lay,
                                 VideoSettingsPalette pal, Capabilities caps,
-                                VideoSettingsTypes.Category category,
                                 int scroll, int maxScroll, boolean chinese) {
-        int centerX = lay.contentX + lay.contentW / 2;
-        graphics.text(font, category.label(chinese),
-            lay.contentX + VideoSettingsLayout.PANEL_PADDING, lay.contentY + 20, pal.text);
-
-        int color = !caps.available ? 0xFFE05C5C
-            : caps.fullySupportsUltimate() ? 0xFF7ED957 : 0xFFFFD37A;
-        int y = lay.contentY + 38;
-        for (String line : supportHeadlineLines(font, caps, lay.contentW, chinese)) {
-            graphics.centeredText(font, Component.literal(line), centerX, y, color);
-            y += font.lineHeight + 1;
-        }
+        int statusColor = !caps.available ? 0xFFF87171
+            : caps.fullySupportsUltimate() ? 0xFF4ADE80 : 0xFFFBBF24;
+        int bannerX = lay.listLeft;
+        int bannerY = lay.headerBottom + 6;
+        int bannerW = lay.listRight - lay.listLeft;
+        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 28 : 18;
+        Dx12GlassUi.roundedRect(graphics, bannerX, bannerY, bannerW, bannerH, 6,
+            Dx12GlassUi.alphaMul(statusColor, 0.12f));
+        Dx12GlassUi.roundedOutline(graphics, bannerX, bannerY, bannerW, bannerH, 6,
+            Dx12GlassUi.alphaMul(statusColor, 0.35f));
+        graphics.text(font, supportHeadline(caps, chinese), bannerX + 9, bannerY + 5,
+            statusColor, false);
         if (caps.available && !caps.adapter.isEmpty()) {
-            graphics.centeredText(font,
-                Component.literal((chinese ? "显卡：" : "GPU: ") + caps.adapter),
-                centerX, y + 3, pal.textDim);
+            graphics.text(font, font.plainSubstrByWidth(caps.adapter, bannerW - 18),
+                bannerX + 9, bannerY + 16, pal.textDim, false);
         }
 
         int listTop = supportListTop(font, caps, lay, chinese);
-        int listBottom = lay.listBottom;
-        int rowX = lay.contentX + 12;
-        int rowRight = rowX + lay.contentW - 24;
         List<SupportEntry> entries = supportEntries(caps, chinese);
 
-        graphics.enableScissor(lay.contentX, listTop, lay.contentX + lay.contentW, listBottom);
+        graphics.enableScissor(lay.contentX + 1, listTop, lay.contentX + lay.contentW - 1, lay.listBottom);
         for (int i = 0; i < entries.size(); i++) {
             int rowY = listTop + i * VideoSettingsLayout.ROW_PITCH - scroll;
-            if (rowY + VideoSettingsLayout.ROW_HEIGHT <= listTop || rowY >= listBottom) {
+            if (rowY + VideoSettingsLayout.ROW_HEIGHT <= listTop || rowY >= lay.listBottom) {
                 continue;
             }
-            drawSupportEntry(graphics, font, pal, entries.get(i), rowX, rowY, rowRight);
+            drawSupportEntry(graphics, font, pal, entries.get(i),
+                lay.listLeft, rowY, lay.listRight);
         }
         graphics.disableScissor();
 
@@ -262,45 +230,31 @@ final class VideoSettingsCapabilities {
     private static void drawSupportEntry(GuiGraphicsExtractor graphics, Font font,
                                          VideoSettingsPalette pal, SupportEntry entry,
                                          int x, int y, int rowRight) {
-        int textY = y + (VideoSettingsLayout.ROW_HEIGHT - font.lineHeight) / 2;
         if (entry.header()) {
-            graphics.text(font, entry.label(),
-                x + VideoSettingsLayout.CONTROL_RIGHT_PADDING, textY, pal.textDim);
+            int labelY = y + VideoSettingsLayout.ROW_HEIGHT - font.lineHeight - 4;
+            graphics.text(font, entry.label(), x + 3, labelY, pal.textMuted, false);
+            int lineX = x + 3 + font.width(entry.label()) + 7;
+            if (lineX < rowRight - 4) {
+                graphics.fill(lineX, labelY + font.lineHeight / 2,
+                    rowRight - 2, labelY + font.lineHeight / 2 + 1, pal.divider);
+            }
             return;
         }
         Dx12GlassUi.roundedRect(graphics, x, y, rowRight - x, VideoSettingsLayout.ROW_HEIGHT,
             VideoSettingsLayout.ROW_RADIUS, pal.rowBg);
-        graphics.text(font, entry.label(),
-            x + VideoSettingsLayout.CONTROL_RIGHT_PADDING, textY, pal.text);
+        int textY = y + (VideoSettingsLayout.ROW_HEIGHT - font.lineHeight) / 2 + 1;
+        graphics.text(font, entry.label(), x + VideoSettingsLayout.ROW_PAD_X, textY, pal.text, false);
 
-        int controlRight = rowRight - VideoSettingsLayout.CONTROL_RIGHT_PADDING;
-        int iconColor = entry.supported() ? 0xFF7ED957 : 0xFFE05C5C;
-        int iconX = controlRight - 8;
-        drawStatusIcon(graphics, iconX, y + (VideoSettingsLayout.ROW_HEIGHT - 8) / 2,
-            entry.supported(), iconColor);
+        int controlRight = rowRight - VideoSettingsLayout.ROW_PAD_X;
+        int iconColor = entry.supported() ? 0xFF4ADE80 : 0xFFF87171;
+        int iconSize = 10;
+        int iconX = controlRight - iconSize;
+        Dx12GlassUi.drawIcon(graphics,
+            entry.supported() ? GlassUiAtlas.Icon.CHECK : GlassUiAtlas.Icon.CROSS,
+            iconX, y + (VideoSettingsLayout.ROW_HEIGHT - iconSize) / 2, iconSize, iconColor);
         if (!entry.value().isEmpty()) {
             graphics.text(font, entry.value(),
-                iconX - 6 - font.width(entry.value()), textY, pal.textDim);
+                iconX - 7 - font.width(entry.value()), textY, pal.textDim, false);
         }
-    }
-
-    /** 手绘 8×8 对勾/叉号（默认字体不含 U+2713/U+2717 字形）。 */
-    private static void drawStatusIcon(GuiGraphicsExtractor graphics, int x, int y,
-                                       boolean ok, int color) {
-        if (ok) {
-            graphics.fill(x, y + 4, x + 2, y + 6, color);
-            graphics.fill(x + 2, y + 6, x + 4, y + 8, color);
-            graphics.fill(x + 4, y + 4, x + 6, y + 6, color);
-            graphics.fill(x + 6, y + 2, x + 8, y + 4, color);
-            return;
-        }
-        graphics.fill(x, y, x + 2, y + 2, color);
-        graphics.fill(x + 2, y + 2, x + 4, y + 4, color);
-        graphics.fill(x + 4, y + 4, x + 6, y + 6, color);
-        graphics.fill(x + 6, y + 6, x + 8, y + 8, color);
-        graphics.fill(x + 6, y, x + 8, y + 2, color);
-        graphics.fill(x + 4, y + 2, x + 6, y + 4, color);
-        graphics.fill(x + 2, y + 4, x + 4, y + 6, color);
-        graphics.fill(x, y + 6, x + 2, y + 8, color);
     }
 }

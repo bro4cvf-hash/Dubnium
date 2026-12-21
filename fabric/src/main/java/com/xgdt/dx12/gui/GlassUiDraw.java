@@ -1,9 +1,13 @@
 package com.xgdt.dx12.gui;
 
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.renderer.RenderPipelines;
 
 /**
- * 玻璃拟态 UI 的基础矢量绘制原语：图标按钮、圆盘、月牙与抗锯齿圆角渐变矩形。
+ * Smooth vector primitives backed by {@link GlassUiAtlas} (linearly sampled SDF
+ * corners, hairline borders, diffused shadows, discs, and crisp icons).
+ *
+ * <p>Falls back to solid fills if the atlas texture is unavailable (e.g. headless tests).
  */
 final class GlassUiDraw {
     private GlassUiDraw() {
@@ -12,170 +16,244 @@ final class GlassUiDraw {
     static void drawThemeButton(GuiGraphicsExtractor graphics, int x, int y, int size,
                                 boolean hovered) {
         roundedRect(graphics, x, y, size, size, size / 2,
-            Dx12GlassUi.onSurface(hovered ? 0.16f : 0.06f));
-        int cx = x + size / 2;
-        int cy = y + size / 2;
-        int r = size / 4;
-        if (Dx12GlassUi.isDark()) {
-            // 当前深色：显示太阳（点击切到浅色）。
-            drawDisc(graphics, cx, cy, r, Dx12GlassUi.text());
-            for (int i = 0; i < 4; i++) {
-                int dx = i == 0 ? 1 : i == 1 ? -1 : 0;
-                int dy = i == 2 ? 1 : i == 3 ? -1 : 0;
-                int sx = cx + dx * (r + 2);
-                int sy = cy + dy * (r + 2);
-                graphics.fill(sx + Math.min(dx, 0), sy + Math.min(dy, 0),
-                    sx + Math.max(dx, 0) + 1, sy + Math.max(dy, 0) + 1, Dx12GlassUi.text());
-            }
-        } else {
-            // 当前浅色：显示月牙（点击切到深色）。
-            drawCrescent(graphics, cx, cy, r + 1, Dx12GlassUi.text());
+            Dx12GlassUi.onSurface(hovered ? 0.14f : 0.05f));
+        if (hovered) {
+            roundedOutline(graphics, x, y, size, size, size / 2, Dx12GlassUi.border());
         }
+        int pad = Math.max(4, size / 4);
+        drawIcon(graphics, Dx12GlassUi.isDark() ? GlassUiAtlas.Icon.SUN : GlassUiAtlas.Icon.MOON,
+            x + pad, y + pad, size - pad * 2, hovered ? Dx12GlassUi.text() : Dx12GlassUi.textDim());
     }
 
     static void drawAccentButton(GuiGraphicsExtractor graphics, int x, int y, int size,
                                  boolean hovered) {
         roundedRect(graphics, x, y, size, size, size / 2,
-            Dx12GlassUi.onSurface(hovered ? 0.16f : 0.06f));
+            Dx12GlassUi.onSurface(hovered ? 0.14f : 0.05f));
+        if (hovered) {
+            roundedOutline(graphics, x, y, size, size, size / 2,
+                Dx12GlassUi.alphaMul(Dx12GlassUi.accent(), 0.5f));
+        }
+        int r = Math.max(4, (size - 10) / 2);
         int cx = x + size / 2;
         int cy = y + size / 2;
-        int r = (size - 14) / 2;
         if (hovered) {
-            drawDisc(graphics, cx, cy, r + 2, Dx12GlassUi.alphaMul(Dx12GlassUi.accent(), 0.35f));
+            drawDisc(graphics, cx, cy, r + 2, Dx12GlassUi.alphaMul(Dx12GlassUi.accent(), 0.25f));
         }
         drawDisc(graphics, cx, cy, r, Dx12GlassUi.accent());
     }
 
-    /** 像素圆盘（行扫描）。 */
-    static void drawDisc(GuiGraphicsExtractor graphics, int cx, int cy, int radius, int color) {
-        for (int dy = -radius; dy <= radius; dy++) {
-            float half = (float) Math.sqrt(Math.max(0f, (float) radius * radius - (float) dy * dy));
-            int left = cx - (int) half;
-            int right = cx + (int) half + 1;
-            if (right > left) {
-                graphics.fill(left, cy + dy, right, cy + dy + 1, color);
-            }
+    static void drawCloseButton(GuiGraphicsExtractor graphics, int x, int y, int size,
+                                boolean hovered) {
+        roundedRect(graphics, x, y, size, size, size / 2,
+            hovered ? 0x33EF4444 : Dx12GlassUi.onSurface(0.05f));
+        if (hovered) {
+            roundedOutline(graphics, x, y, size, size, size / 2, 0x66EF4444);
         }
+        int pad = Math.max(4, size / 4);
+        drawIcon(graphics, GlassUiAtlas.Icon.CLOSE,
+            x + pad, y + pad, size - pad * 2, hovered ? 0xFFFCA5A5 : Dx12GlassUi.textDim());
     }
 
-    /** 月牙：圆盘挖去右上偏移的圆（行扫描分段填充，无需擦除）。 */
-    private static void drawCrescent(GuiGraphicsExtractor graphics, int cx, int cy, int radius,
-                                     int color) {
-        int offsetX = Math.round(radius * 0.55f);
-        int offsetY = Math.round(radius * 0.4f);
-        float carve = radius * 0.92f;
-        for (int dy = -radius; dy <= radius; dy++) {
-            float half = (float) Math.sqrt(Math.max(0f, (float) radius * radius - (float) dy * dy));
-            int left = cx - (int) half;
-            int right = cx + (int) half + 1;
-            float carveDy = dy + offsetY;
-            if (Math.abs(carveDy) < carve) {
-                float halfCarve = (float) Math.sqrt(carve * carve - carveDy * carveDy);
-                int carveLeft = cx + offsetX - (int) halfCarve;
-                int carveRight = cx + offsetX + (int) halfCarve;
-                if (carveLeft > left) {
-                    graphics.fill(left, cy + dy, Math.min(carveLeft, right), cy + dy + 1, color);
-                }
-                if (carveRight < right) {
-                    graphics.fill(Math.max(carveRight, left), cy + dy, right, cy + dy + 1, color);
-                }
-            } else {
-                graphics.fill(left, cy + dy, right, cy + dy + 1, color);
-            }
+    static void drawIcon(GuiGraphicsExtractor graphics, GlassUiAtlas.Icon icon,
+                         int x, int y, int size, int color) {
+        if ((color >>> 24) == 0 || size <= 0) {
+            return;
         }
+        if (!GlassUiAtlas.ensureReady()) {
+            graphics.fill(x, y, x + size, y + size, color);
+            return;
+        }
+        graphics.blit(RenderPipelines.GUI_TEXTURED, GlassUiAtlas.TEXTURE_ID,
+            x, y, icon.u(), icon.v(), size, size,
+            GlassUiAtlas.ICON_SIZE, GlassUiAtlas.ICON_SIZE,
+            GlassUiAtlas.SIZE, GlassUiAtlas.SIZE, color);
+    }
+
+    /** Smooth anti-aliased disc centered at (cx, cy). */
+    static void drawDisc(GuiGraphicsExtractor graphics, int cx, int cy, int radius, int color) {
+        if ((color >>> 24) == 0 || radius <= 0) {
+            return;
+        }
+        int d = radius * 2;
+        if (!GlassUiAtlas.ensureReady()) {
+            graphics.fill(cx - radius, cy - radius, cx + radius, cy + radius, color);
+            return;
+        }
+        boolean lg = radius >= 9;
+        int ox = lg ? GlassUiAtlas.CIRCLE_LG_X : GlassUiAtlas.CIRCLE_SM_X;
+        int oy = lg ? GlassUiAtlas.CIRCLE_LG_Y : GlassUiAtlas.CIRCLE_SM_Y;
+        int sz = lg ? GlassUiAtlas.CIRCLE_LG_SIZE : GlassUiAtlas.CIRCLE_SM_SIZE;
+        graphics.blit(RenderPipelines.GUI_TEXTURED, GlassUiAtlas.TEXTURE_ID,
+            cx - radius, cy - radius, ox + 0.5f, oy + 0.5f, d, d,
+            sz - 1, sz - 1, GlassUiAtlas.SIZE, GlassUiAtlas.SIZE, color);
     }
 
     static void roundedRect(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
                             int radius, int color) {
-        roundedGradient(graphics, x, y, w, h, radius, color, color);
-    }
-
-    /**
-     * 行扫描绘制抗锯齿大圆角矩形（可选纵向渐变）。
-     * 每行按圆弧内缩，边缘不足 1px 的列用低 alpha 叠画羽化，避免像素锯齿。
-     */
-    static void roundedGradient(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
-                                int radius, int topColor, int bottomColor) {
-        if (w <= 0 || h <= 0) {
+        if (w <= 0 || h <= 0 || (color >>> 24) == 0) {
             return;
         }
         int r = Math.min(radius, Math.min(w / 2, h / 2));
-        if (r <= 0) {
-            if (topColor == bottomColor) {
-                graphics.fill(x, y, x + w, y + h, topColor);
-            } else {
-                graphics.fillGradient(x, y, x + w, y + h, topColor, bottomColor);
-            }
+        if (r <= 0 || !GlassUiAtlas.ensureReady()) {
+            graphics.fill(x, y, x + w, y + h, color);
+            return;
+        }
+        if (w == h && r * 2 == w) {
+            boolean lg = r >= 9;
+            int ox = lg ? GlassUiAtlas.CIRCLE_LG_X : GlassUiAtlas.CIRCLE_SM_X;
+            int oy = lg ? GlassUiAtlas.CIRCLE_LG_Y : GlassUiAtlas.CIRCLE_SM_Y;
+            int sz = lg ? GlassUiAtlas.CIRCLE_LG_SIZE : GlassUiAtlas.CIRCLE_SM_SIZE;
+            graphics.blit(RenderPipelines.GUI_TEXTURED, GlassUiAtlas.TEXTURE_ID,
+                x, y, ox + 0.5f, oy + 0.5f, w, h,
+                sz - 1, sz - 1, GlassUiAtlas.SIZE, GlassUiAtlas.SIZE, color);
             return;
         }
 
-        boolean solid = topColor == bottomColor;
-        float invH = h > 1 ? 1f / (h - 1) : 0f;
-        float rSq = (float) r * r;
+        boolean lg = r >= 9;
+        int ox = lg ? GlassUiAtlas.CIRCLE_LG_X : GlassUiAtlas.CIRCLE_SM_X;
+        int oy = lg ? GlassUiAtlas.CIRCLE_LG_Y : GlassUiAtlas.CIRCLE_SM_Y;
+        int q = (lg ? GlassUiAtlas.CIRCLE_LG_SIZE : GlassUiAtlas.CIRCLE_SM_SIZE) / 2;
+        int reg = q - 1;
+        int midW = w - r * 2;
+        int midH = h - r * 2;
 
-        emitRoundedCap(graphics, x, y, w, h, r, rSq, 0, r, true, topColor, bottomColor, solid, invH);
+        // 4 seamless anti-aliased corner quadrants
+        blitAtlas(graphics, x, y, ox + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x + w - r, y, ox + q + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x, y + h - r, ox + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x + w - r, y + h - r, ox + q + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
 
-        int midStart = r;
-        int midEnd = h - r;
-        if (midEnd > midStart) {
-            if (solid) {
-                graphics.fill(x, y + midStart, x + w, y + midEnd, topColor);
-            } else {
-                int midTopColor = Dx12GlassUi.lerpColor(topColor, bottomColor, midStart * invH);
-                int midBotColor = Dx12GlassUi.lerpColor(topColor, bottomColor, (midEnd - 1) * invH);
-                graphics.fillGradient(x, y + midStart, x + w, y + midEnd, midTopColor, midBotColor);
-            }
+        // Straight center & edge fills (exact integer rects, zero double-blend)
+        if (midW > 0) {
+            graphics.fill(x + r, y, x + w - r, y + h, color);
         }
-
-        int botStart = Math.max(r, h - r);
-        emitRoundedCap(graphics, x, y, w, h, r, rSq, botStart, h, false, topColor, bottomColor, solid, invH);
+        if (midH > 0) {
+            graphics.fill(x, y + r, x + r, y + h - r, color);
+            graphics.fill(x + w - r, y + r, x + w, y + h - r, color);
+        }
     }
 
-    private static void emitRoundedCap(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
-                                       int r, float rSq, int startRow, int endRow, boolean top,
-                                       int topColor, int bottomColor, boolean solid, float invH) {
-        int runLeft = 0;
-        int runRight = 0;
-        int runStart = -1;
-        int runEnd = -1;
-        for (int row = startRow; row < endRow; row++) {
-            float dy = top ? (r - (row + 0.5f)) : ((row + 0.5f) - (h - r));
-            float inset = r - (float) Math.sqrt(Math.max(0f, rSq - dy * dy));
-            int ix = (int) Math.floor(inset);
-            float frac = inset - ix;
-            int left = x + ix;
-            int right = x + w - ix;
-            if (right <= left) {
-                continue;
-            }
-            int color = solid ? topColor : Dx12GlassUi.lerpColor(topColor, bottomColor, row * invH);
-            if (frac > 0.02f) {
-                int edgeColor = Dx12GlassUi.alphaMul(color, 1f - frac);
-                graphics.fill(left, y + row, left + 1, y + row + 1, edgeColor);
-                graphics.fill(right - 1, y + row, right, y + row + 1, edgeColor);
-                left += 1;
-                right -= 1;
-            }
-            if (right > left) {
-                if (solid) {
-                    if (runStart >= 0 && runEnd == row && runLeft == left && runRight == right) {
-                        runEnd = row + 1;
-                    } else {
-                        if (runStart >= 0) {
-                            graphics.fill(runLeft, y + runStart, runRight, y + runEnd, topColor);
-                        }
-                        runLeft = left;
-                        runRight = right;
-                        runStart = row;
-                        runEnd = row + 1;
-                    }
-                } else {
-                    graphics.fill(left, y + row, right, y + row + 1, color);
-                }
-            }
+    /** Smooth hairline rounded border with zero alpha double-blending. */
+    static void roundedOutline(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
+                               int radius, int color) {
+        if (w <= 0 || h <= 0 || (color >>> 24) == 0 || !GlassUiAtlas.ensureReady()) {
+            return;
         }
-        if (runStart >= 0) {
-            graphics.fill(runLeft, y + runStart, runRight, y + runEnd, topColor);
+        int r = Math.min(radius, Math.min(w / 2, h / 2));
+        if (r <= 1) {
+            graphics.outline(x, y, w, h, color);
+            return;
         }
+        boolean lg = r >= 9;
+        int ox = lg ? GlassUiAtlas.RING_LG_X : GlassUiAtlas.RING_SM_X;
+        int oy = lg ? GlassUiAtlas.RING_LG_Y : GlassUiAtlas.RING_SM_Y;
+        int q = (lg ? GlassUiAtlas.RING_LG_SIZE : GlassUiAtlas.RING_SM_SIZE) / 2;
+        int reg = q - 1;
+        int midW = w - r * 2;
+        int midH = h - r * 2;
+
+        blitAtlas(graphics, x, y, ox + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x + w - r, y, ox + q + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x, y + h - r, ox + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, x + w - r, y + h - r, ox + q + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
+
+        if (midW > 0) {
+            graphics.fill(x + r, y, x + w - r, y + 1, color);
+            graphics.fill(x + r, y + h - 1, x + w - r, y + h, color);
+        }
+        if (midH > 0) {
+            graphics.fill(x, y + r, x + 1, y + h - r, color);
+            graphics.fill(x + w - 1, y + r, x + w, y + h - r, color);
+        }
+    }
+
+    /** Soft diffused elevation shadow behind a rounded panel or tooltip. */
+    static void drawPanelShadow(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
+                                int radius, int spread, int offsetY, int color) {
+        if (w <= 0 || h <= 0 || (color >>> 24) == 0 || !GlassUiAtlas.ensureReady()) {
+            return;
+        }
+        int sx = x - spread;
+        int sy = y - spread + offsetY;
+        int sw = w + spread * 2;
+        int sh = h + spread * 2;
+        int r = Math.min(radius + spread, Math.min(sw / 2, sh / 2));
+        int ox = GlassUiAtlas.SHADOW_X;
+        int oy = GlassUiAtlas.SHADOW_Y;
+        int q = GlassUiAtlas.SHADOW_SIZE / 2;
+        int reg = q - 1;
+        int midW = sw - r * 2;
+        int midH = sh - r * 2;
+
+        blitAtlas(graphics, sx, sy, ox + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, sx + sw - r, sy, ox + q + 0.5f, oy + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, sx, sy + sh - r, ox + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
+        blitAtlas(graphics, sx + sw - r, sy + sh - r, ox + q + 0.5f, oy + q + 0.5f, r, r, reg, reg, color);
+
+        if (midW > 0) {
+            blitAtlas(graphics, sx + r, sy, ox + q - 0.5f, oy + 0.5f, midW, r, 1, reg, color);
+            blitAtlas(graphics, sx + r, sy + sh - r, ox + q - 0.5f, oy + q + 0.5f, midW, r, 1, reg, color);
+        }
+        if (midH > 0) {
+            blitAtlas(graphics, sx, sy + r, ox + 0.5f, oy + q - 0.5f, r, midH, reg, 1, color);
+            blitAtlas(graphics, sx + sw - r, sy + r, ox + q + 0.5f, oy + q - 0.5f, r, midH, reg, 1, color);
+        }
+        if (midW > 0 && midH > 0) {
+            graphics.fill(sx + r, sy + r, sx + sw - r, sy + sh - r, color);
+        }
+    }
+
+    /**
+     * Unified rounded window split vertically at {@code splitX} with zero alpha
+     * double-blending between the sidebar rail and content pane.
+     */
+    static void drawSplitRoundedWindow(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
+                                       int splitX, int radius, int leftColor, int rightColor,
+                                       int borderColor, int shadowColor) {
+        drawPanelShadow(graphics, x, y, w, h, radius, 12, 4, shadowColor);
+        int r = Math.min(radius, Math.min(Math.min(splitX - x, x + w - splitX), h / 2));
+        if (r <= 0 || !GlassUiAtlas.ensureReady()) {
+            graphics.fill(x, y, splitX, y + h, leftColor);
+            graphics.fill(splitX, y, x + w, y + h, rightColor);
+            return;
+        }
+        boolean lg = r >= 9;
+        int ox = lg ? GlassUiAtlas.CIRCLE_LG_X : GlassUiAtlas.CIRCLE_SM_X;
+        int oy = lg ? GlassUiAtlas.CIRCLE_LG_Y : GlassUiAtlas.CIRCLE_SM_Y;
+        int q = (lg ? GlassUiAtlas.CIRCLE_LG_SIZE : GlassUiAtlas.CIRCLE_SM_SIZE) / 2;
+        int reg = q - 1;
+
+        // Left sidebar rail: TL + BL corners + straight strips (never overlaps right pane)
+        blitAtlas(graphics, x, y, ox + 0.5f, oy + 0.5f, r, r, reg, reg, leftColor);
+        blitAtlas(graphics, x, y + h - r, ox + 0.5f, oy + q + 0.5f, r, r, reg, reg, leftColor);
+        graphics.fill(x, y + r, x + r, y + h - r, leftColor);
+        graphics.fill(x + r, y, splitX, y + h, leftColor);
+
+        // Right content pane: TR + BR corners + straight strips (starts strictly at splitX)
+        blitAtlas(graphics, x + w - r, y, ox + q + 0.5f, oy + 0.5f, r, r, reg, reg, rightColor);
+        blitAtlas(graphics, x + w - r, y + h - r, ox + q + 0.5f, oy + q + 0.5f, r, r, reg, reg, rightColor);
+        graphics.fill(splitX, y, x + w - r, y + h, rightColor);
+        graphics.fill(x + w - r, y + r, x + w, y + h - r, rightColor);
+
+        roundedOutline(graphics, x, y, w, h, radius, borderColor);
+    }
+
+    /** Backwards-compatible rounded gradient helper using smooth atlas corners. */
+    static void roundedGradient(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
+                                int radius, int topColor, int bottomColor) {
+        if (topColor == bottomColor) {
+            roundedRect(graphics, x, y, w, h, radius, topColor);
+            return;
+        }
+        roundedRect(graphics, x, y, w, h, radius, Dx12GlassUi.lerpColor(topColor, bottomColor, 0.45f));
+    }
+
+    private static void blitAtlas(GuiGraphicsExtractor graphics, int x, int y,
+                                  float u, float v, int w, int h, int regW, int regH, int color) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        graphics.blit(RenderPipelines.GUI_TEXTURED, GlassUiAtlas.TEXTURE_ID,
+            x, y, u, v, w, h, regW, regH, GlassUiAtlas.SIZE, GlassUiAtlas.SIZE, color);
     }
 }

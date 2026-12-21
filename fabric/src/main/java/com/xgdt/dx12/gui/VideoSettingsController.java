@@ -3,24 +3,27 @@ package com.xgdt.dx12.gui;
 import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Category;
+import com.xgdt.dx12.gui.VideoSettingsTypes.ListItem;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Row;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Mth;
 
 /**
- * 视频设置界面的原生状态缓存（NGX / XeSS / Reflex）与鼠标点击分派逻辑。
+ * Native status caching (NGX / XeSS / Reflex), section-grouped list building,
+ * hit-testing, and mouse dispatch for {@link Dx12VideoSettingsScreen}.
  */
 final class VideoSettingsController {
-    /** 原生侧 NGX 状态一行文案；null = 尚未读取。 */
     private String ngxStatus;
-    /** 原生侧 XeSS 状态一行文案；null = 尚未读取。 */
     private String xessStatus;
-    /** 原生侧 Reflex 状态一行文案；显示页按 4Hz 刷新。 */
     private String reflexStatus = "";
     private long lastReflexStatusNs;
 
@@ -49,7 +52,6 @@ final class VideoSettingsController {
             && !this.reflexStatusLine().isEmpty();
     }
 
-    /** 原生侧 NGX 状态文案（只在首次进入页面时问一次 native，随后缓存）。 */
     String ngxStatusLine() {
         if (this.ngxStatus == null) {
             String text = "";
@@ -70,7 +72,6 @@ final class VideoSettingsController {
             && !this.ngxStatusLine().isEmpty();
     }
 
-    /** 原生侧 XeSS 状态文案（只在首次进入页面时问一次 native，随后缓存）。 */
     String xessStatusLine() {
         if (this.xessStatus == null) {
             String text = "";
@@ -91,22 +92,25 @@ final class VideoSettingsController {
             && !this.xessStatusLine().isEmpty();
     }
 
-    /** 选项列表的绘制起点（绘制与命中共用）。 */
-    int rowsTop(VideoSettingsLayout lay, Options options, String search, Category category) {
-        int top = lay.contentY + VideoSettingsLayout.HEADER_HEIGHT;
+    int statusBannerHeight(Options options, String search, Category category) {
+        int h = 0;
         if (options.isRestartRequiredToApplyVideoSettings()) {
-            top += 14;
+            h += 18;
         }
         if (this.showsNgxStatusLine(search, category)) {
-            top += 14;
+            h += 14;
         }
         if (this.showsXessStatusLine(search, category)) {
-            top += 14;
+            h += 14;
         }
         if (this.showsReflexStatusLine(search, category)) {
-            top += 14;
+            h += 14;
         }
-        return top;
+        return h;
+    }
+
+    int rowsTop(VideoSettingsLayout lay, Options options, String search, Category category) {
+        return lay.headerBottom + 5 + this.statusBannerHeight(options, search, category);
     }
 
     static List<Row> shownRows(List<Row> allRows, String search, Category category) {
@@ -115,22 +119,48 @@ final class VideoSettingsController {
         }
         String query = search.toLowerCase(Locale.ROOT);
         return allRows.stream()
-            .filter(row -> row.label.toLowerCase(Locale.ROOT).contains(query))
+            .filter(row -> row.label.toLowerCase(Locale.ROOT).contains(query)
+                || (row.section != null && row.section.toLowerCase(Locale.ROOT).contains(query)))
             .toList();
     }
 
-    static Row rowAt(List<Row> shown, VideoSettingsLayout lay, int rowTop, int scroll,
+    static List<ListItem> buildListItems(List<Row> shown, boolean showSections) {
+        List<ListItem> items = new ArrayList<>(shown.size() + 6);
+        int y = 0;
+        String lastSection = null;
+        for (Row row : shown) {
+            if (showSections && row.section != null && !row.section.equals(lastSection)) {
+                if (lastSection != null) {
+                    y += 4;
+                }
+                items.add(new ListItem(row.section, null, y, VideoSettingsLayout.SECTION_HEIGHT));
+                y += VideoSettingsLayout.SECTION_HEIGHT;
+                lastSection = row.section;
+            }
+            items.add(new ListItem(null, row, y, VideoSettingsLayout.ROW_HEIGHT));
+            y += VideoSettingsLayout.ROW_PITCH;
+        }
+        return items;
+    }
+
+    static int totalListHeight(List<ListItem> items) {
+        if (items.isEmpty()) {
+            return 0;
+        }
+        ListItem last = items.get(items.size() - 1);
+        return last.y() + last.height() + 4;
+    }
+
+    static Row rowAt(List<ListItem> items, VideoSettingsLayout lay, int rowTop, int scroll,
                      double mouseX, double mouseY) {
-        int rowX = lay.contentX + 12;
-        int rowW = lay.contentW - 24;
-        if (mouseX < rowX || mouseX >= rowX + rowW
+        if (mouseX < lay.listLeft || mouseX >= lay.listRight
             || mouseY < rowTop || mouseY >= lay.listBottom) {
             return null;
         }
-        for (int i = 0; i < shown.size(); i++) {
-            int y = rowTop + i * VideoSettingsLayout.ROW_PITCH - scroll;
-            if (mouseY >= y && mouseY < y + VideoSettingsLayout.ROW_HEIGHT) {
-                return shown.get(i);
+        double relY = mouseY - rowTop + scroll;
+        for (ListItem item : items) {
+            if (!item.isSection() && relY >= item.y() && relY < item.y() + item.height()) {
+                return item.row();
             }
         }
         return null;
@@ -138,29 +168,34 @@ final class VideoSettingsController {
 
     static void playClick(Minecraft minecraft) {
         minecraft.getSoundManager().play(
-            net.minecraft.client.resources.sounds.SimpleSoundInstance.forUI(
-                net.minecraft.sounds.SoundEvents.UI_BUTTON_CLICK, 1.0F));
+            SimpleSoundInstance.forUI(SoundEvents.UI_BUTTON_CLICK, 1.0F));
     }
 
-    static boolean handleRowClick(Row row, double mx, VideoSettingsLayout lay, Font font,
-                                  Minecraft minecraft, java.util.function.Consumer<Row> setDragging) {
+    static boolean handleRowClick(Row row, double mx, int button, VideoSettingsLayout lay,
+                                  Font font, Minecraft minecraft, Consumer<Row> setDragging) {
         if (row == null || !row.enabled()) {
             return true;
         }
         switch (row.kind) {
             case BOOLEAN -> {
-                row.setValue(!(Boolean) row.option.get());
-                playClick(minecraft);
+                if (button == 0) {
+                    row.setValue(!(Boolean) row.option.get());
+                    playClick(minecraft);
+                }
             }
             case CYCLE -> {
-                row.cycle(!minecraft.hasShiftDown());
+                boolean backwards = button == 1 || minecraft.hasShiftDown();
+                row.cycle(backwards);
                 playClick(minecraft);
             }
             case SLIDER -> {
-                int sliderX = row.sliderX(lay, font);
-                if (mx >= sliderX && mx < sliderX + VideoSettingsLayout.SLIDER_WIDTH) {
-                    setDragging.accept(row);
-                    row.setValueFromMouse(lay, font, mx);
+                if (button == 0) {
+                    int sliderX = row.sliderX(lay, font);
+                    int sliderEnd = sliderX + VideoSettingsLayout.SLIDER_WIDTH;
+                    if (mx >= sliderX - 6 && mx <= sliderEnd + 6) {
+                        setDragging.accept(row);
+                        row.setValueFromMouse(lay, font, mx);
+                    }
                 }
             }
             default -> {
@@ -171,22 +206,21 @@ final class VideoSettingsController {
 
     static int clampScroll(int scroll, int maxScroll, double scrollY) {
         return Mth.clamp(
-            scroll - (int) Math.signum(scrollY) * VideoSettingsLayout.ROW_PITCH,
+            scroll - (int) Math.signum(scrollY) * (VideoSettingsLayout.ROW_PITCH * 2),
             0, maxScroll);
     }
 
     static Category navCategoryAt(VideoSettingsLayout lay, double mx, double my) {
-        int navItemX = lay.navX + 10;
-        int navItemW = lay.navW - 20;
-        if (mx < navItemX || mx >= navItemX + navItemW) {
+        int itemX = lay.navX + 7;
+        int itemW = lay.navW - 14;
+        if (mx < itemX || mx >= itemX + itemW) {
             return null;
         }
-        int navItemY = lay.navItemTop();
         for (Category cat : Category.values()) {
-            if (my >= navItemY && my < navItemY + VideoSettingsLayout.NAV_ITEM_HEIGHT) {
+            int y = lay.navItemY(cat);
+            if (my >= y && my < y + VideoSettingsLayout.NAV_ITEM_HEIGHT) {
                 return cat;
             }
-            navItemY += VideoSettingsLayout.NAV_ITEM_HEIGHT + VideoSettingsLayout.NAV_ITEM_GAP;
         }
         return null;
     }

@@ -2,12 +2,12 @@ package com.xgdt.dx12.gui;
 
 import com.xgdt.dx12.gui.VideoSettingsCapabilities.Capabilities;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Category;
+import com.xgdt.dx12.gui.VideoSettingsTypes.ListItem;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Row;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
@@ -19,14 +19,8 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * gl4dx12 自定义视频设置界面。
- *
- * <p>外观照搬 Reese's Sodium Options：整屏深色面板、顶部搜索栏、左侧分组导航、
- * 右侧"左标签 + 右对齐控件"的选项行，底部 Apply / Done。
- *
- * <p>选项本身仍然直接读写原版 {@link Options} 里的 {@link OptionInstance}，
- * 因此行为、存档、快捷键与重启提示全部保持不变；仅额外把"图形 API"行灰化并
- * 固定显示当前实际后端。
+ * gl4dx12 Video Settings screen: compact unified glass window with icon sidebar,
+ * integrated search bar, inline section groups, aligned controls, and crisp vector edges.
  */
 public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private final List<Row> allRows = new ArrayList<>();
@@ -42,17 +36,13 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     private String search = "";
     private boolean searchFocused;
     private Row draggingRow;
+    private long savedUntilMs;
 
-    /** DX 支持页的显卡能力数据；首次进入该页时通过 JNI 读取并缓存。 */
     private Capabilities capabilityCache;
 
     public Dx12VideoSettingsScreen(Screen lastScreen, Minecraft minecraft, Options options) {
         super(lastScreen, minecraft, options);
     }
-
-    // ------------------------------------------------------------------
-    // 初始化
-    // ------------------------------------------------------------------
 
     @Override
     protected void init() {
@@ -66,10 +56,6 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         VideoSettingsRowBuilder.buildRows(this.allRows, this.options, this.modOpts);
     }
 
-    /**
-     * 不使用原版 OptionsList，因此跳过它的 tick 逻辑（否则会向界面塞入一个
-     * 没有布局的 StringWidget）。重启用警示改为每帧直接绘制。
-     */
     @Override
     public void tick() {
     }
@@ -78,16 +64,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     protected void repositionElements() {
     }
 
-    // ------------------------------------------------------------------
-    // 渲染
-    // ------------------------------------------------------------------
-
     @Override
     public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-        // 世界/全景背景交给父类；玻璃面板绘制在它之上的 stratum 里。
         super.extractBackground(graphics, mouseX, mouseY, a);
-        // 父类在 menuBackgroundBlurriness >= 1 时已经模糊过一次（一帧只能模糊一次），
-        // 因此只有在它没有模糊时才补一次，保证背景一定是高斯模糊的。
         if (this.minecraft.options.getMenuBackgroundBlurriness() < 1) {
             graphics.nextStratum();
             graphics.blurBeforeThisStratum();
@@ -98,28 +77,25 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
     public void extractRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
         this.palette.refresh();
         this.layout.compute(this.width, this.height, this.font);
-        this.updateMaxScroll();
+        List<Row> shown = this.shownRows();
+        List<ListItem> items = VideoSettingsController.buildListItems(shown, this.search.isEmpty());
+        this.updateMaxScroll(items);
 
-        VideoSettingsLayout.drawGlassPanel(graphics, this.layout.navX, this.layout.navY,
-            this.layout.navW, this.layout.navH, this.palette.navTop, this.palette.navBottom,
-            this.palette.shadow);
-        VideoSettingsLayout.drawGlassPanel(graphics, this.layout.contentX, this.layout.contentY,
-            this.layout.contentW, this.layout.contentH, this.palette.panelTop,
-            this.palette.panelBottom, this.palette.shadow);
+        this.layout.drawWindow(graphics, this.palette);
 
         boolean chinese = this.isChinese();
-        this.renderer.drawTopBar(graphics, this.font, this.layout, this.palette,
-            this.search, this.searchFocused, mouseX, mouseY);
-        this.renderer.drawNav(graphics, this.font, this.layout, this.palette,
+        this.renderer.drawSidebar(graphics, this.font, this.layout, this.palette,
             this.category, this.search, mouseX, mouseY, chinese);
-        this.drawContent(graphics, mouseX, mouseY, chinese);
-        this.renderer.drawFooter(graphics, this.font, this.layout, this.palette, mouseX, mouseY);
+        this.renderer.drawHeader(graphics, this.font, this.layout, this.palette,
+            this.category, this.search, this.searchFocused, shown.size(), mouseX, mouseY, chinese);
+        this.drawContent(graphics, items, mouseX, mouseY, chinese);
+        this.renderer.drawFooter(graphics, this.font, this.layout, this.palette, mouseX, mouseY,
+            chinese, System.currentTimeMillis() < this.savedUntilMs);
 
-        // 悬浮提示与性能影响徽章：渲染在所有面板之上，拖拽滑块时隐藏。
         if (this.draggingRow == null && !this.isSupportPage() && !this.isShaderPage()) {
             int rowTop = this.ctrl.rowsTop(this.layout, this.options, this.search, this.category);
-            Row hoveredRow = VideoSettingsController.rowAt(this.shownRows(), this.layout,
-                rowTop, this.scroll, mouseX, mouseY);
+            Row hoveredRow = VideoSettingsController.rowAt(items, this.layout, rowTop,
+                this.scroll, mouseX, mouseY);
             if (hoveredRow != null && hoveredRow.tooltipKey != null) {
                 Dx12GlassUi.drawTooltip(graphics, this.font,
                     Component.translatable(hoveredRow.tooltipKey),
@@ -128,38 +104,37 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         }
     }
 
-    private void updateMaxScroll() {
-        int pitch = VideoSettingsLayout.ROW_PITCH;
-        int gap = VideoSettingsLayout.ROW_GAP;
+    private void updateMaxScroll(List<ListItem> items) {
         if (this.isSupportPage()) {
             int listTop = VideoSettingsCapabilities.supportListTop(
                 this.font, this.capabilities(), this.layout, this.isChinese());
             int visible = Math.max(0, this.layout.listBottom - listTop);
             int count = VideoSettingsCapabilities.supportEntries(this.capabilities(), this.isChinese()).size();
-            this.maxScroll = Math.max(0, count * pitch - gap - visible);
+            this.maxScroll = Math.max(0, count * VideoSettingsLayout.ROW_PITCH - visible);
         } else if (this.isShaderPage()) {
             this.maxScroll = 0;
         } else {
             int rowTop = this.ctrl.rowsTop(this.layout, this.options, this.search, this.category);
             int visible = Math.max(0, this.layout.listBottom - rowTop);
-            this.maxScroll = Math.max(0, this.shownRows().size() * pitch - gap - visible);
+            this.maxScroll = Math.max(0, VideoSettingsController.totalListHeight(items) - visible);
         }
         this.scroll = Mth.clamp(this.scroll, 0, this.maxScroll);
     }
 
-    private void drawContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, boolean chinese) {
+    private void drawContent(GuiGraphicsExtractor graphics, List<ListItem> items,
+                             int mouseX, int mouseY, boolean chinese) {
         this.renderer.beginTabSlide(graphics);
         var pose = graphics.pose();
 
         if (this.isSupportPage()) {
             VideoSettingsCapabilities.drawSupportPage(graphics, this.font, this.layout,
-                this.palette, this.capabilities(), this.category, this.scroll, this.maxScroll, chinese);
+                this.palette, this.capabilities(), this.scroll, this.maxScroll, chinese);
             pose.popMatrix();
             return;
         }
         if (this.isShaderPage()) {
             this.renderer.drawShaderPage(graphics, this.font, this.layout, this.palette,
-                this.category, mouseX, mouseY, chinese);
+                mouseX, mouseY, chinese);
             pose.popMatrix();
             return;
         }
@@ -167,64 +142,70 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         String ngx = this.ctrl.showsNgxStatusLine(this.search, this.category) ? this.ctrl.ngxStatusLine() : null;
         String xess = this.ctrl.showsXessStatusLine(this.search, this.category) ? this.ctrl.xessStatusLine() : null;
         String reflex = this.ctrl.showsReflexStatusLine(this.search, this.category) ? this.ctrl.reflexStatusLine() : null;
-        this.renderer.drawContentHeader(graphics, this.font, this.layout, this.palette,
-            this.category, this.search, chinese,
+        this.renderer.drawStatusBanners(graphics, this.font, this.layout, this.palette,
             this.options.isRestartRequiredToApplyVideoSettings(), ngx, xess, reflex);
 
         int rowTop = this.ctrl.rowsTop(this.layout, this.options, this.search, this.category);
-        this.renderer.drawRows(graphics, this.font, this.layout, this.palette,
-            this.shownRows(), rowTop, this.scroll, mouseX, mouseY);
+        this.renderer.drawItems(graphics, this.font, this.layout, this.palette,
+            items, rowTop, this.scroll, mouseX, mouseY, this.draggingRow);
         pose.popMatrix();
 
         this.layout.drawScrollBar(graphics, rowTop, this.scroll, this.maxScroll);
     }
 
-    // ------------------------------------------------------------------
-    // 鼠标 / 键盘
-    // ------------------------------------------------------------------
-
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double mx = event.x();
         double my = event.y();
-        if (!VideoSettingsController.isPrimaryClick(event)) {
+        int button = event.button();
+        if (button != 0 && button != 1) {
             return super.mouseClicked(event, doubleClick);
         }
         VideoSettingsLayout lay = this.layout;
-        if (VideoSettingsLayout.isInside(mx, my, lay.searchX, lay.searchY, lay.searchW, lay.searchH)) {
-            this.searchFocused = true;
-            return true;
-        }
-        this.searchFocused = false;
+        if (button == 0) {
+            if (!this.search.isEmpty() && VideoSettingsLayout.isInside(mx, my,
+                lay.searchClearX, lay.searchClearY, lay.searchClearSize, lay.searchClearSize)) {
+                this.search = "";
+                this.scroll = 0;
+                VideoSettingsController.playClick(this.minecraft);
+                return true;
+            }
+            if (VideoSettingsLayout.isInside(mx, my, lay.searchX, lay.searchY, lay.searchW, lay.searchH)) {
+                this.searchFocused = true;
+                return true;
+            }
+            this.searchFocused = false;
 
-        int s = VideoSettingsLayout.CLOSE_SIZE;
-        if (VideoSettingsLayout.isInside(mx, my, lay.themeX, lay.closeY, s, s)) {
-            Dx12GlassUi.toggleTheme();
-            VideoSettingsController.playClick(this.minecraft);
-            return true;
-        }
-        if (VideoSettingsLayout.isInside(mx, my, lay.accentX, lay.closeY, s, s)) {
-            Dx12GlassUi.cycleAccent();
-            VideoSettingsController.playClick(this.minecraft);
-            return true;
-        }
-        if (VideoSettingsLayout.isInside(mx, my, lay.closeX, lay.closeY, s, s)
-            || VideoSettingsLayout.isInside(mx, my, lay.doneX, lay.doneY, lay.doneW, lay.doneH)) {
-            this.onClose();
-            return true;
-        }
-        if (VideoSettingsLayout.isInside(mx, my, lay.applyX, lay.applyY, lay.applyW, lay.applyH)) {
-            this.options.save();
-            return true;
-        }
+            int s = VideoSettingsLayout.ICON_BTN_SIZE;
+            if (VideoSettingsLayout.isInside(mx, my, lay.themeX, lay.iconBtnY, s, s)) {
+                Dx12GlassUi.toggleTheme();
+                VideoSettingsController.playClick(this.minecraft);
+                return true;
+            }
+            if (VideoSettingsLayout.isInside(mx, my, lay.accentX, lay.iconBtnY, s, s)) {
+                Dx12GlassUi.cycleAccent();
+                VideoSettingsController.playClick(this.minecraft);
+                return true;
+            }
+            if (VideoSettingsLayout.isInside(mx, my, lay.closeX, lay.iconBtnY, s, s)
+                || VideoSettingsLayout.isInside(mx, my, lay.doneX, lay.doneY, lay.doneW, lay.doneH)) {
+                this.onClose();
+                return true;
+            }
+            if (VideoSettingsLayout.isInside(mx, my, lay.applyX, lay.applyY, lay.applyW, lay.applyH)) {
+                this.options.save();
+                this.savedUntilMs = System.currentTimeMillis() + 1800L;
+                VideoSettingsController.playClick(this.minecraft);
+                return true;
+            }
 
-        if (this.search.isEmpty()) {
             Category hit = VideoSettingsController.navCategoryAt(lay, mx, my);
             if (hit != null) {
-                if (hit != this.category) {
+                if (hit != this.category || !this.search.isEmpty()) {
                     this.renderer.tabAnim.snap(0f);
                     this.renderer.tabAnim.target(1f, Dx12GlassUi.ANIM_NORMAL);
                 }
+                this.search = "";
                 this.category = hit;
                 this.scroll = 0;
                 VideoSettingsController.playClick(this.minecraft);
@@ -233,18 +214,23 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 }
                 return true;
             }
+
+            if (this.isShaderPage() && VideoSettingsLayout.isInside(mx, my,
+                lay.shaderButtonX, lay.shaderButtonY, lay.shaderButtonW, lay.shaderButtonH)) {
+                this.minecraft.setScreenAndShow(new Dx12ShaderPackScreen(this));
+                return true;
+            }
         }
 
-        if (this.isShaderPage() && VideoSettingsLayout.isInside(mx, my,
-            lay.shaderButtonX, lay.shaderButtonY, lay.shaderButtonW, lay.shaderButtonH)) {
-            this.minecraft.setScreenAndShow(new Dx12ShaderPackScreen(this));
-            return true;
+        if (!this.isSupportPage() && !this.isShaderPage()) {
+            List<ListItem> items = VideoSettingsController.buildListItems(
+                this.shownRows(), this.search.isEmpty());
+            int rowTop = this.ctrl.rowsTop(lay, this.options, this.search, this.category);
+            Row row = VideoSettingsController.rowAt(items, lay, rowTop, this.scroll, mx, my);
+            return VideoSettingsController.handleRowClick(row, mx, button, lay, this.font,
+                this.minecraft, r -> this.draggingRow = r);
         }
-
-        int rowTop = this.ctrl.rowsTop(lay, this.options, this.search, this.category);
-        Row row = VideoSettingsController.rowAt(this.shownRows(), lay, rowTop, this.scroll, mx, my);
-        return VideoSettingsController.handleRowClick(row, mx, lay, this.font,
-            this.minecraft, r -> this.draggingRow = r);
+        return true;
     }
 
     @Override
@@ -278,6 +264,10 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
+        if (event.hasControlDown() && event.key() == 70) {
+            this.searchFocused = true;
+            return true;
+        }
         if (this.searchFocused) {
             if (event.isEscape()) {
                 this.search = "";
@@ -294,6 +284,9 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 this.searchFocused = false;
                 return true;
             }
+        } else if (event.key() == 47) {
+            this.searchFocused = true;
+            return true;
         }
         return super.keyPressed(event);
     }

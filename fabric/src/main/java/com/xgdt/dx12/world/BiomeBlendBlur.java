@@ -30,7 +30,7 @@ final class BiomeBlendBlur {
                 int wz = baseZ + lz;
                 int row = lz << 4;
                 for (int lx = 0; lx < 16; lx++) {
-                    outLayer[row | lx] = sampler.sample(baseX + lx, y, wz) & 0x00FFFFFF;
+                    outLayer[row | lx] = 0xFF000000 | (sampler.sample(baseX + lx, y, wz) & 0x00FFFFFF);
                 }
             }
             return;
@@ -61,7 +61,7 @@ final class BiomeBlendBlur {
 
         // Uniform fast path: ~80% of chunks in oceans/plains/deserts skip all blur math.
         if (allSame) {
-            Arrays.fill(outLayer, firstColor);
+            Arrays.fill(outLayer, 0xFF000000 | firstColor);
             return;
         }
 
@@ -188,14 +188,14 @@ final class BiomeBlendBlur {
                 sumG += hG[i];
                 sumB += hB[i];
             }
-            outLayer[lx] = ((sumR / area) << 16) | ((sumG / area) << 8) | (sumB / area);
+            outLayer[lx] = 0xFF000000 | ((sumR / area) << 16) | ((sumG / area) << 8) | (sumB / area);
             for (int lz = 1; lz < 16; lz++) {
                 int outIdx = ((lz - 1) << 4) | lx;
                 int inIdx = ((lz + window - 1) << 4) | lx;
                 sumR += hR[inIdx] - hR[outIdx];
                 sumG += hG[inIdx] - hG[outIdx];
                 sumB += hB[inIdx] - hB[outIdx];
-                outLayer[(lz << 4) | lx] = ((sumR / area) << 16) | ((sumG / area) << 8) | (sumB / area);
+                outLayer[(lz << 4) | lx] = 0xFF000000 | ((sumR / area) << 16) | ((sumG / area) << 8) | (sumB / area);
             }
         }
     }

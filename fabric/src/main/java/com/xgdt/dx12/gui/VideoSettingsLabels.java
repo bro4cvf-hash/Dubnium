@@ -129,10 +129,11 @@ final class VideoSettingsLabels {
     }
 
     static String upscaleModeLabel(int mode, boolean chinese) {
-        if (mode == 1) {
-            return chinese ? "CAS 锐化" : "CAS Sharpening";
-        }
-        return chinese ? "双线性" : "Bilinear";
+        return switch (mode) {
+            case 1 -> chinese ? "CAS 锐化" : "CAS Sharpening";
+            case 2 -> chinese ? "FSR 1.0 超分" : "FSR 1.0";
+            default -> chinese ? "双线性" : "Bilinear";
+        };
     }
 
     /** 帧生成开关文案：0 = 关闭，1 = 开启（自研帧间插值，非 DLSS-G）。 */

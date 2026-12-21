@@ -93,7 +93,8 @@ public final class BiomeBlendOklab {
     }
 
     /**
-     * Converts OKLab components back to packed {@code 0x00RRGGBB} sRGB via precomputed LUT.
+     * Converts OKLab components back to packed {@code 0xFFRRGGBB} sRGB via precomputed LUT
+     * (matches vanilla {@code ClientLevel.calculateBlockTint} opaque alpha contract).
      */
     public static int decode(float okL, float okA, float okB) {
         float l_ = okL + 0.3963377774f * okA + 0.2158037573f * okB;
@@ -108,7 +109,7 @@ public final class BiomeBlendOklab {
         float g = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
         float b = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
 
-        return (linearToSrgb(r) << 16) | (linearToSrgb(g) << 8) | linearToSrgb(b);
+        return 0xFF000000 | (linearToSrgb(r) << 16) | (linearToSrgb(g) << 8) | linearToSrgb(b);
     }
 
     private static int linearToSrgb(float v) {

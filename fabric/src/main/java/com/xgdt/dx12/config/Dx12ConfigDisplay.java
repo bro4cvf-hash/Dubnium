@@ -26,7 +26,7 @@ final class Dx12ConfigDisplay {
     private int aaMode = 1; // default: FXAA
     /** 内部渲染分辨率百分比（50..100）。100 = 原生分辨率。 */
     private int renderScale = 100;
-    /** 上采样滤镜：0 = 双线性，1 = CAS 锐化。 */
+    /** 上采样滤镜：0 = 双线性，1 = CAS 锐化，2 = FSR 1.0 (EASU+RCAS)。 */
     private int upscaleMode = 0;
     /** CAS 锐化强度（0..100）。 */
     private int upscaleSharpness = 60;
@@ -70,7 +70,7 @@ final class Dx12ConfigDisplay {
 
     int getUpscaleMode() { return upscaleMode; }
     void setUpscaleMode(int mode) {
-        this.upscaleMode = mode == 1 ? 1 : 0;
+        this.upscaleMode = mode == 2 ? 2 : (mode == 1 ? 1 : 0);
         store.setInt(KEY_UPSCALE_MODE, this.upscaleMode);
     }
 
