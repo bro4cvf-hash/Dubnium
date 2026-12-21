@@ -65,6 +65,14 @@ struct State {
     // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
     uint64_t cachedAtlasCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    ID3D12Resource* cachedDrawInstRes[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedDrawInstOff[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedDrawInstCnt[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedCullInOff[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedCullInCnt[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedCullOutOff[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedCullOutCnt[kFrameSlots][kMaxBatchesPerFrame] = {};
+    UINT64 cachedArgsElemOff[kFrameSlots][kMaxBatchesPerFrame] = {};
     PendingRanges pendingIndirectRanges[kFrameSlots];
     ComPtr<ID3D12RootSignature> cullRootSig;
     ComPtr<ID3D12PipelineState> cullPso;
@@ -81,6 +89,7 @@ struct State {
 
     ComPtr<ID3D12Resource> frameUniformBuf[kFrameSlots];
     uint8_t* frameUniformPtr[kFrameSlots] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS frameUniformGpuVa[kFrameSlots] = {};
 
     // 1x1 white fallback Texture2D (AddRef alias of dx12_scene shared whiteTex)
     ComPtr<ID3D12Resource> whiteTex;

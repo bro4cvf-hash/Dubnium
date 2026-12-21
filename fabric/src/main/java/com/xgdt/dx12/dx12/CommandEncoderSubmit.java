@@ -27,7 +27,12 @@ final class CommandEncoderSubmit {
         Dx12StickyPass.flushIfOpen(enc);
         stateCache.flushPendingClears();
         long fenceBefore = Dx12Native.LOG_VERBOSE ? Dx12Native.dx12GetFenceValue(enc.ctx) : 0L;
-        if (!Dx12Native.dx12AsyncRenderBeginFrame(enc.ctx)) {
+        final boolean prof = Dx12Native.PROF;
+        final long profStart = prof ? System.nanoTime() : 0L;
+        final boolean trace = prof || Dx12RenderProf.SPIKE_TRACE;
+        long profT0 = trace ? System.nanoTime() : 0L;
+        long preSubmitFence = Dx12Native.dx12AsyncRenderBeginFrameAndFence(enc.ctx);
+        if (preSubmitFence == -1L) {
             if (Dx12Native.LOG_VERBOSE) {
                 System.err.println("[dx12-java] submit: SYNC fallback (no active surface or previous frame pending) fence=" + fenceBefore);
                 System.err.flush();
@@ -36,32 +41,26 @@ final class CommandEncoderSubmit {
             return;
         }
         enc.inAsyncSubmit = true;
-        if (Dx12Native.LOG_VERBOSE) {
-            System.err.println("[dx12-java] submit: ASYNC path fence=" + fenceBefore);
-            System.err.flush();
-        }
-        final boolean prof = Dx12Native.PROF;
-        final long profStart = prof ? System.nanoTime() : 0L;
         if (prof) CommandEncoderDiagnostics.recordSubmitStart(profStart);
-        final boolean trace = prof || Dx12RenderProf.SPIKE_TRACE;
-        long profT0 = trace ? System.nanoTime() : 0L;
-        boolean recordingReady = Dx12Native.dx12AsyncRenderWaitRecordingReady(enc.ctx, 5_000L);
         if (trace) {
             long dt = System.nanoTime() - profT0;
             if (prof) CommandEncoderDiagnostics.recordRecordingReadyNs(dt);
             if (Dx12RenderProf.SPIKE_TRACE) Dx12RenderProf.lastRecordingReadyNs += dt;
         }
-        if (!recordingReady) {
+        if (preSubmitFence == -2L) {
             System.err.println("[dx12] [P41] asyncRenderWaitRecordingReady timeout after 5000ms — falling back to SYNC, ctx=0x"
                 + Long.toHexString(enc.ctx));
             System.err.flush();
-            Dx12Native.dx12ClearAsyncRenderCtx();
             enc.needsNativeListCheck = true;
             submitSyncFallback(enc, callbacks, transientMemory);
             enc.needsNativeListCheck = true;
             return;
         }
-        enc.preSubmitQueueFence = Dx12Native.dx12GetFenceValue(enc.ctx);
+        if (Dx12Native.LOG_VERBOSE) {
+            System.err.println("[dx12-java] submit: ASYNC path fence=" + fenceBefore);
+            System.err.flush();
+        }
+        enc.preSubmitQueueFence = preSubmitFence;
         Dx12Native.dx12AsyncSendCommandsReady(enc.ctx);
         callbacks.markSubmitted(0L);
         enc.invalidatePipelineCache();

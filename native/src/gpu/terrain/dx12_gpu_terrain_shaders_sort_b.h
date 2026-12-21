@@ -110,7 +110,6 @@ void main(uint3 gid : SV_GroupID, uint3 gtid : SV_GroupThreadID) {
 // Pass 4 (Scatter): gather sorted draw commands into gSortedArgs.
 static const char* kTranslucentSortScatterCs = R"(
 struct GpuTerrainDrawCmd {
-    uint sectionIdx;
     uint indexCountPerInstance;
     uint instanceCount;
     uint startIndexLocation;

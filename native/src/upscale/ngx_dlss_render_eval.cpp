@@ -244,6 +244,7 @@ bool dlssAfterBlitImpl(CommandContext* ctx, Dx12Surface* s,
     {
         std::lock_guard<std::mutex> lk(gDlssPendingMtx);
         gDlssPending.push_back(pending);
+        gDlssPendingNonEmpty.store(true, std::memory_order_release);
     }
 
     static bool logged = false;

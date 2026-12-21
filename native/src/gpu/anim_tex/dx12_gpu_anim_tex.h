@@ -82,6 +82,16 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
 // state caches if a multi-mip batch kept atlasTex in UNORDERED_ACCESS (e.g. early abort).
 void finalizeAtlas(CommandContext* ctx, Dx12Object* atlasTex);
 
+// Dispatches consecutive mip levels in a single mutex lock acquisition, collapsing
+// source/atlas barriers to one enter + one finalize transition across all mips.
+bool dispatchAtlasMips(CommandContext* ctx,
+                       Dx12Object* atlasTex,
+                       const uint32_t* mipLevels,
+                       const uint32_t* counts,
+                       uint32_t mipCount,
+                       const AnimSpriteUpdate* updates,
+                       uint32_t totalUpdates);
+
 }  // namespace dx12mc::gpu_anim_tex
 
 namespace dx12mc {

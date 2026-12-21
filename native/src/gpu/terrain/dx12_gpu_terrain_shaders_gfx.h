@@ -55,10 +55,6 @@ cbuffer FrameCB : register(b0) {
     float flagsRaw;
 };
 
-cbuffer DrawConst : register(b1) {
-    uint sectionIdx;
-};
-
 StructuredBuffer<GpuSectionDesc> gSections : register(t0);
 
 struct VSOut {
@@ -81,7 +77,7 @@ float4 unpackColor(uint c) {
 )";
 
 static const char* kTerrainVs16 = R"(
-VSOut main(uint4 raw : POSITION) {
+VSOut main(uint4 raw : POSITION, uint sectionIdx : SECTION_IDX) {
     VSOut o;
     GpuSectionDesc sec = gSections[sectionIdx];
     uint px = raw.x & 0xFFFFu;
@@ -113,7 +109,7 @@ VSOut main(uint4 raw : POSITION) {
 )";
 
 static const char* kTerrainVs20 = R"(
-VSOut main(uint3 raw0 : TEXCOORD0, float2 uv : TEXCOORD1) {
+VSOut main(uint3 raw0 : TEXCOORD0, float2 uv : TEXCOORD1, uint sectionIdx : SECTION_IDX) {
     VSOut o;
     GpuSectionDesc sec = gSections[sectionIdx];
     uint px = raw0.x & 0xFFFFu;

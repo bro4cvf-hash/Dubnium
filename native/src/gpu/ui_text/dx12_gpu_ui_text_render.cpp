@@ -79,16 +79,21 @@ bool renderGlyphs(CommandContext* ctx,
 
         UINT base = glyphBatchDescBase(slot, batchIdx);
 
-        // t0: StructuredBuffer<GpuGlyphInstance>
-        D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
-        instSrv.Format = DXGI_FORMAT_UNKNOWN;
-        instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        instSrv.Buffer.FirstElement = instOffset;
-        instSrv.Buffer.NumElements = drawCount;
-        instSrv.Buffer.StructureByteStride = sizeof(GpuGlyphInstance);
-        dev->CreateShaderResourceView(gState.glyphBuf[slot].Get(), &instSrv,
-            descCpu(base + kDescGlyphs));
+        // t0: StructuredBuffer<GpuGlyphInstance> (cached per slot/batch)
+        if (gState.cachedGlyphOff[slot][batchIdx] != instOffset ||
+            gState.cachedGlyphCnt[slot][batchIdx] != drawCount) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
+            instSrv.Format = DXGI_FORMAT_UNKNOWN;
+            instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            instSrv.Buffer.FirstElement = instOffset;
+            instSrv.Buffer.NumElements = drawCount;
+            instSrv.Buffer.StructureByteStride = sizeof(GpuGlyphInstance);
+            dev->CreateShaderResourceView(gState.glyphBuf[slot].Get(), &instSrv,
+                descCpu(base + kDescGlyphs));
+            gState.cachedGlyphOff[slot][batchIdx] = instOffset;
+            gState.cachedGlyphCnt[slot][batchIdx] = drawCount;
+        }
 
         // t1: font Texture2D, cached per slot/batch
         const uint64_t fontKey = (fontTex && fontTex->cpuHandle.ptr != 0)
@@ -127,41 +132,23 @@ bool renderGlyphs(CommandContext* ctx,
         rootSig = gState.glyphRootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.glyphPsos[stIdx][hdIdx][rzIdx].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuUiTextFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    {
-        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
-        list->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
-    }
+    bindSingleDescHeap(ctx, bindlessHeap, false);
     // Targeted invalidation: IA VB/IB and OM targets stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
-    ctx->topologyCacheValid = false;
-    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
-    if (width > 0 && height > 0) {
-        ctx->viewportCacheValid = false;
-        ctx->scissorCacheValid = false;
-    }
 
-    list->SetGraphicsRootSignature(rootSig);
+    bindGraphicsRootSig(ctx, rootSig);
     list->SetPipelineState(pso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, width, height);
 
     list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
     list->SetGraphicsRootDescriptorTable(2, batchDescGpu);
@@ -223,7 +210,7 @@ bool renderUiQuads(CommandContext* ctx,
         rootSig = gState.uiRootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.uiPsos[hasDepth ? 1 : 0].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuUiTextFrameUniforms);
         batchDescGpu = descGpu(uiBatchDescBase(slot, 0));
         bindlessGpu = descGpu(kUiBindlessBase);
@@ -232,36 +219,18 @@ bool renderUiQuads(CommandContext* ctx,
             dc.queueFenceValue.load(std::memory_order_acquire) + 1);
     }
 
-    {
-        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
-        list->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
-    }
+    bindSingleDescHeap(ctx, bindlessHeap, false);
     // Targeted invalidation: IA VB/IB and OM targets stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
-    ctx->topologyCacheValid = false;
-    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
-    if (width > 0 && height > 0) {
-        ctx->viewportCacheValid = false;
-        ctx->scissorCacheValid = false;
-    }
 
-    list->SetGraphicsRootSignature(rootSig);
+    bindGraphicsRootSig(ctx, rootSig);
     list->SetPipelineState(pso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, width, height);
 
     list->SetGraphicsRoot32BitConstant(0, instOffset, 0);
     list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);

@@ -1,15 +1,15 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.systems.RenderPassDescriptor;
+import com.xgdt.dx12.dx12.RenderPassDescriptorListPool;
 import java.util.ArrayList;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 /**
- * Phase 6B: Pre-sizes {@link RenderPassDescriptor#colorAttachments} to capacity 2 instead of
- * default empty {@code ArrayList} (avoids the {@code 0 -> 10} backing array allocation and copy
- * on every render pass descriptor).
+ * Phase 2: Reuses thread-local ring-pooled {@link ArrayList} instances for
+ * {@link RenderPassDescriptor#colorAttachments} instead of allocating a new list per pass.
  */
 @Mixin(RenderPassDescriptor.class)
 public class RenderPassDescriptorAllocMixin {
@@ -18,6 +18,6 @@ public class RenderPassDescriptorAllocMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;")
     )
     private ArrayList<?> dx12_sizedColorAttachments() {
-        return new ArrayList<>(2);
+        return RenderPassDescriptorListPool.acquire();
     }
 }

@@ -185,15 +185,15 @@ bool renderPass(CommandContext* ctx, int pass,
         rootSig = gState.rootSig.Get();
         pullPso = gState.psos[pass][hdIdx][rzIdx][0].Get();
         megaPso = gState.psos[pass][hdIdx][rzIdx][1].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuItemFrameUniforms);
         batchDescGpu = descGpu(base);
 
-        vbView.BufferLocation = gState.vertexArena->GetGPUVirtualAddress();
+        vbView.BufferLocation = gState.vertexArenaGpuVa;
         vbView.SizeInBytes = static_cast<UINT>(static_cast<UINT64>(gState.maxVerts) * sizeof(GpuItemVertex));
         vbView.StrideInBytes = sizeof(GpuItemVertex);
 
-        ibView.BufferLocation = gState.indexArena->GetGPUVirtualAddress();
+        ibView.BufferLocation = gState.indexArenaGpuVa;
         ibView.SizeInBytes = static_cast<UINT>(static_cast<UINT64>(gState.maxIndices) * sizeof(uint32_t));
         ibView.Format = DXGI_FORMAT_R32_UINT;
     }
@@ -201,15 +201,9 @@ bool renderPass(CommandContext* ctx, int pass,
     // Lock-free command recording
     if (!ensureItemsHeapBound(ctx)) return false;
 
-    list->SetGraphicsRootSignature(rootSig);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindGraphicsRootSig(ctx, rootSig);
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, static_cast<UINT>(width), static_cast<UINT>(height));
 
     const UINT constRootIdx = 0u;
     list->SetGraphicsRootConstantBufferView(1u, frameCbvAddr);
@@ -249,9 +243,7 @@ bool renderPass(CommandContext* ctx, int pass,
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
     ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
     if (width > 0 && height > 0) {

@@ -50,19 +50,10 @@ float4 unpackArgb8(uint c) {
 }
 
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    // 2 triangles forming a vertical quad ribbon:
-    //   x in [-0.5, +0.5] across column width, y in [0, 1] bottom->top
-    static const float2 kCorners[6] = {
-        float2(-0.5, 0.0),
-        float2( 0.5, 0.0),
-        float2( 0.5, 1.0),
-        float2(-0.5, 0.0),
-        float2( 0.5, 1.0),
-        float2(-0.5, 1.0)
-    };
+    // Derive strip quad corner from vertex ID without static array indexing.
+    float2 corner = float2((vid & 1u) ? 0.5 : -0.5, (vid >= 2u) ? 1.0 : 0.0);
 
     GpuWeatherColumn col = gColumns[iid];
-    float2 corner = kCorners[vid];
 
     // Camera-facing horizontal billboard axis perpendicular to (col.x, col.z)
     float2 toCol = float2(col.x, col.z);

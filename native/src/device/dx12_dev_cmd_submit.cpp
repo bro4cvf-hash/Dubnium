@@ -32,7 +32,7 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
     if (!ctx) { err = "endCommandList: null ctx"; return false; }
     if (!ctx->listOpen) return true;  // 幂等
     if (!flushPendingEndRenderPass(ctx, err)) return false;
-    const size_t resStateCount = ctx->resourceState.size();
+    const size_t resStateCount = ctx->resourceStateActive.size();
     struct EndBarrierLog {
         ID3D12Resource* res;
         D3D12_RESOURCE_STATES before;
@@ -41,7 +41,7 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
     static constexpr UINT kEndBarrierLogCap = 64;
     EndBarrierLog endBarrierLog[kEndBarrierLogCap];
     UINT endBarrierTotal = 0;
-    if (!ctx->resourceState.empty()) {
+    if (!ctx->resourceStateActive.empty()) {
         // Wave 2B: single pass over resourceState, batching all end-of-list transitions
         // into ResourceBarrier calls (max 64 per flush).
         // UPLOAD/READBACK heap buffers are never inserted into resourceState, so all
@@ -57,13 +57,13 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT |
             D3D12_RESOURCE_STATE_COPY_SOURCE;
-        for (const auto& kv : ctx->resourceState) {
-            ID3D12Resource* res = kv.first;
-            D3D12_RESOURCE_STATES cur = kv.second;
+        for (uint32_t activeIdx : ctx->resourceStateActive) {
+            const auto& entry = ctx->resourceStateTable[activeIdx];
+            ID3D12Resource* res = entry.res;
+            D3D12_RESOURCE_STATES cur = entry.state;
             constexpr D3D12_RESOURCE_STATES target = D3D12_RESOURCE_STATE_COMMON;
             if (!res || cur == target) continue;
-            if ((cur & ~kImplicitBufferDecayMask) == 0 &&
-                res->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_BUFFER) {
+            if ((cur & ~kImplicitBufferDecayMask) == 0 && entry.isBuffer) {
                 continue;
             }
             if (barrierCount == 64) {
@@ -83,11 +83,11 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
         if (barrierCount > 0) {
             ctx->commandList->ResourceBarrier(barrierCount, barriers);
         }
-        ctx->resourceState.clear();
+        clearTrackedResStates(ctx);
     }
     // Temporary atlas probe: log exact resource stats of any 1024x512 / 1024x1024 texture
     // in pushDescriptors/submit isn't safe while list is open; capture pointer here.
-    std::memset(ctx->stateCache, 0, sizeof(ctx->stateCache));
+    resetStateCache(ctx);
     HRESULT hr = ctx->commandList->Close();
     if (FAILED(hr)) {
         const UINT total = ctx->cmdTraceCursor;

@@ -48,6 +48,8 @@ struct State {
     // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
     uint64_t cachedWeatherCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedColOffset[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedColCount[kFrameSlots][kMaxBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> rootSig;
     // [hasDepth: 0,1][revZ: 0,1]
@@ -58,6 +60,7 @@ struct State {
 
     ComPtr<ID3D12Resource> frameUniformBuf[kFrameSlots];
     uint8_t* frameUniformPtr[kFrameSlots] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS frameUniformGpuVa[kFrameSlots] = {};
 
     // 1x1 white fallback Texture2D (AddRef alias of dx12_scene shared whiteTex)
     ComPtr<ID3D12Resource> whiteTex;

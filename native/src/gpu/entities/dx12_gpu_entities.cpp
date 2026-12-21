@@ -38,10 +38,11 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         }
     }
 
-    gState.maxArenaVertices = (maxArenaVertices > 0) ? maxArenaVertices : kDefaultMaxArenaVertices;
-    gState.maxArenaIndices  = (maxArenaIndices  > 0) ? maxArenaIndices  : kDefaultMaxArenaIndices;
-    gState.maxInstances     = (maxInstances     > 0) ? maxInstances     : kDefaultMaxInstances;
-    gState.maxShadows       = (maxShadows       > 0) ? maxShadows       : kDefaultMaxShadows;
+    const int vramDiv = (dc.dedicatedVramBytes > 0 && dc.dedicatedVramBytes <= (2560ull * 1024 * 1024)) ? 2 : 1;
+    gState.maxArenaVertices = (maxArenaVertices > 0) ? maxArenaVertices : kDefaultMaxArenaVertices / vramDiv;
+    gState.maxArenaIndices  = (maxArenaIndices  > 0) ? maxArenaIndices  : kDefaultMaxArenaIndices / vramDiv;
+    gState.maxInstances     = (maxInstances     > 0) ? maxInstances     : kDefaultMaxInstances / vramDiv;
+    gState.maxShadows       = (maxShadows       > 0) ? maxShadows       : kDefaultMaxShadows / vramDiv;
     gState.lastError.clear();
 
     // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex).
@@ -67,6 +68,7 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
     gState.indexArena = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, ibBytes,
         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_index_arena");
     if (!gState.vertexArena || !gState.indexArena) return false;
+    gState.vertexArenaGpuVa = gState.vertexArena->GetGPUVirtualAddress(); gState.indexArenaGpuVa = gState.indexArena->GetGPUVirtualAddress();
 
     // 2. 1x1 white fallback TEXTURE2D + staging upload buffer (shared from dx12_scene when ready)
     if (gState.useSharedWhiteTex) {
@@ -158,7 +160,7 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
             setErr("Map UPLOAD ring failed");
             return false;
         }
-        gState.stagingCursor[s] = 0;
+        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress(); gState.stagingCursor[s] = 0;
         gState.slotPendingFence[s] = 0;
         gState.partInstanceCursor[s] = 0;
         gState.shadowInstanceCursor[s] = 0;

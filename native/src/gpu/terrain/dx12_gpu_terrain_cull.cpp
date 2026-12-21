@@ -34,11 +34,9 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
     }
 
     const uint64_t transRevSnapshot = gState.translucentRevision.load(std::memory_order_acquire);
-    if (useMesh && hasTranslucent
-        && gState.translucentSortValid
+    const bool cameraAndHizMatch = gState.hasLastFrameCamera
         && gState.lastSortTransRev == transRevSnapshot
         && gState.lastSortSectionCount == clampedCount
-        && gState.hasLastFrameCamera
         && gState.lastSortFlags == gState.lastFrameFlags
         && gState.lastSortCamSecX == gState.lastFrameCamSecX
         && gState.lastSortCamSecY == gState.lastFrameCamSecY
@@ -50,7 +48,8 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         && gState.lastSortCountRes == gState.countBuffer.Get()
         && gState.lastSortHizRes == gState.hizTex.Get()
         && gState.lastSortHizRev == gState.hizBuiltGeometryRevision
-        && std::memcmp(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj)) == 0) {
+        && std::memcmp(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj)) == 0;
+    if (useMesh && hasTranslucent && gState.translucentSortValid && cameraAndHizMatch) {
         syncCommandListGeneration(ctx);
         transitionBuf(ctx->commandList, gState.translucentSortedArgBuffer.Get(),
             gState.translucentSortedArgState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
@@ -58,8 +57,28 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
             gState.countState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         return;
     }
+    if (!useMesh && gState.indirectCullValid && cameraAndHizMatch
+        && gState.lastCullGeomRev == gState.geometryRevision
+        && gState.lastCullHasTranslucent == hasTranslucent
+        && gState.lastCullSolidRes == gState.solidArgBuffer.Get()
+        && gState.lastCullCutoutRes == gState.cutoutArgBuffer.Get()) {
+        syncCommandListGeneration(ctx);
+        transitionBuf(ctx->commandList, gState.solidArgBuffer.Get(),
+            gState.solidArgState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        transitionBuf(ctx->commandList, gState.cutoutArgBuffer.Get(),
+            gState.cutoutArgState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        if (hasTranslucent) {
+            transitionBuf(ctx->commandList, gState.translucentSortedArgBuffer.Get(),
+                gState.translucentSortedArgState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        }
+        transitionBuf(ctx->commandList, gState.countBuffer.Get(),
+            gState.countState, D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
+        return;
+    }
     if (!useMesh) {
         gState.translucentSortValid = false;
+    } else {
+        gState.indirectCullValid = false;
     }
 
     DeviceContext& dc = deviceContextForJni();
@@ -131,7 +150,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
 
     // When SM 6.5 AS+MS is active for solid/cutout, still run the lightweight
     // translucent-only cull + GPU bitonic sort so translucent stays sorted.
-    list->SetComputeRootSignature(gState.univRootSig.Get());
+    bindComputeRootSig(ctx, gState.univRootSig.Get());
     list->SetPipelineState(useMesh ? gState.cullTranslucentOnlyPso.Get() : gState.cullPso.Get());
     list->SetComputeRootConstantBufferView(1,
         gState.frameUniformBuf[slot]->GetGPUVirtualAddress() + gState.frameUniformActiveOffset[slot]);
@@ -184,8 +203,13 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
     flushBarriers();
 
-    if (useMesh && hasTranslucent && groups > 0 && gState.hasLastFrameCamera) {
-        gState.translucentSortValid = true;
+    const bool cacheCull = (groups > 0 && gState.hasLastFrameCamera)
+        && ((useMesh && hasTranslucent) || !useMesh);
+    if (cacheCull) {
+        gState.translucentSortValid = (useMesh && hasTranslucent);
+        gState.indirectCullValid = !useMesh;
+        gState.lastCullGeomRev = gState.geometryRevision;
+        gState.lastCullHasTranslucent = hasTranslucent;
         gState.lastSortTransRev = transRevSnapshot;
         gState.lastSortSectionCount = clampedCount;
         gState.lastSortFlags = gState.lastFrameFlags;
@@ -196,12 +220,15 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.lastSortCamFracX = gState.lastFrameCamFracX;
         gState.lastSortCamFracY = gState.lastFrameCamFracY;
         gState.lastSortCamFracZ = gState.lastFrameCamFracZ;
+        gState.lastCullSolidRes = gState.solidArgBuffer.Get();
+        gState.lastCullCutoutRes = gState.cutoutArgBuffer.Get();
         gState.lastSortTransSortedRes = gState.translucentSortedArgBuffer.Get();
         gState.lastSortCountRes = gState.countBuffer.Get();
         gState.lastSortHizRes = gState.hizTex.Get();
         gState.lastSortHizRev = gState.hizBuiltGeometryRevision;
-    } else if (useMesh && hasTranslucent) {
+    } else if ((useMesh && hasTranslucent) || !useMesh) {
         gState.translucentSortValid = false;
+        gState.indirectCullValid = false;
     }
 
     ctx->currentPipeline = nullptr;

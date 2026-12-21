@@ -84,6 +84,7 @@ struct DeviceContext {
     int resourceBindingTier = 0;    // D3D12_RESOURCE_BINDING_TIER (1/2/3)
     D3D12_RESOURCE_HEAP_TIER resourceHeapTier = D3D12_RESOURCE_HEAP_TIER_1;
     bool isUma = false;             // 统一内存架构（如核显）
+    bool isHybridAdapter = false;   // MUXless 混合双显卡 dGPU（无直连 DXGI Output）
     // P66：DX12 Ultimate（FL 12_2）能力探测结果。仅用于诊断与后续光线追踪实验，
     // 现有渲染路径不依赖这些字段。
     ComPtr<ID3D12Device5> device5;  // DXR 入口（RaytracingTier >= 1.0 时非空）
@@ -154,6 +155,12 @@ struct Dx12Object {
     // W7-A: cached buffer resource capacity & UAV flag (avoids GetDesc() COM calls on recycle).
     UINT64 bufferCapacity = 0;
     bool isUav = false;
+    // Phase 1: cached texture desc fields (avoids per-frame GetDesc() on blit CopyResource fast path).
+    UINT texWidth = 0;
+    UINT texHeight = 0;
+    UINT16 texMipLevels = 0;
+    UINT16 texArraySize = 0;
+    UINT16 texSampleCount = 0;
 };
 
 // ---------------------------------------------------------------------------

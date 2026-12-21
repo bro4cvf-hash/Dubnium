@@ -107,6 +107,7 @@ final class RenderProfReport {
             + " b=" + ms(localAcc[Dx12RenderProf.DRN_BE] * inv)
             + " a=" + ms(localAcc[Dx12RenderProf.DRN_ANIM] * inv)
             + " p=" + ms(localAcc[Dx12RenderProf.DRN_PT] * inv) + "]ms");
+        Dx12WorldProf.printAndReset(n);
         if (Dx12RenderProf.STACK_SAMPLE_ENABLED) {
             System.err.println(Dx12StackSampler.report(10));
         }

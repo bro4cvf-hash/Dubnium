@@ -87,6 +87,7 @@ extern std::condition_variable gPresentCv;
 extern UINT64 gSubmittedFrames;
 extern UINT64 gPresentedFrames;
 extern std::atomic<UINT64> gSubmittedFramesAtomic;
+extern std::atomic<uint32_t> gPresentWaiters;
 
 void renderThreadFinishFrame(
     CommandContext* ctx, Dx12Surface* s, int bbIdx, int submitSlot, UINT64 value,

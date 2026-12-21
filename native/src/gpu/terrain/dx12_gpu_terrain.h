@@ -123,12 +123,11 @@ struct GpuFrameUniforms {
 };
 static_assert(sizeof(GpuFrameUniforms) == 256, "GpuFrameUniforms must be 256 bytes");
 
-// Indirect command stride (root constant sectionIdx + DrawIndexedArguments).
+// Indirect command stride (pure DrawIndexed; sectionIdx passed via StartInstanceLocation -> VB slot 1).
 struct GpuTerrainDrawCmd {
-    uint32_t sectionIdx;
     D3D12_DRAW_INDEXED_ARGUMENTS draw;
 };
-static_assert(sizeof(GpuTerrainDrawCmd) == 24, "GpuTerrainDrawCmd must be 24 bytes");
+static_assert(sizeof(GpuTerrainDrawCmd) == 20, "GpuTerrainDrawCmd must be 20 bytes");
 
 // Render pass indices
 static constexpr int kPassSolid       = 0;

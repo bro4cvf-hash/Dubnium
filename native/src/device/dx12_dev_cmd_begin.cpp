@@ -244,7 +244,6 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     dbgLogDebug("beginCommandListWithWait: post-increment openList=%d ctx=%p",
         openLists, (void*)ctx);
     ctx->cmdTraceCursor = 0;
-    std::memset(ctx->cmdTrace, 0, sizeof(ctx->cmdTrace));
     ctx->copyB2TTraceCursor = 0;
     traceCmd(ctx, "beginList", ctx->fenceValue, ctx->currentListSlot, openLists);
     // resourceState and stateCache are guaranteed empty/zeroed on createCommandEncoder
@@ -274,9 +273,10 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     ctx->rtvCache.clear();
     ctx->dsvCache.clear();
     invalidateCommandStateCaches(ctx);
-    ID3D12DescriptorHeap* drawHeaps[] = { gCtx.drawHeap.Get() };
-    ctx->commandList->SetDescriptorHeaps(1, drawHeaps);
-    ctx->drawHeapBound = true;
+    ctx->boundDescHeap = nullptr;
+    ctx->boundGraphicsRootSig = nullptr;
+    ctx->boundComputeRootSig = nullptr;
+    bindSingleDescHeap(ctx, gCtx.drawHeap.Get(), true);
     return true;
 }
 

@@ -74,6 +74,11 @@ Dx12Object* createTexture(int usage, int format, int width, int height,
     obj->usage = usage;
     obj->size = (long long)desc.Width * desc.Height * (isVolume ? desc.DepthOrArraySize : 1);
     obj->dxgiFormat = dxgi;
+    obj->texWidth = static_cast<UINT>(desc.Width);
+    obj->texHeight = desc.Height;
+    obj->texMipLevels = desc.MipLevels;
+    obj->texArraySize = desc.DepthOrArraySize;
+    obj->texSampleCount = static_cast<UINT16>(desc.SampleDesc.Count);
     HRESULT hr = gCtx.device->CreateCommittedResource(
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
         nullptr, IID_PPV_ARGS(&obj->resource));

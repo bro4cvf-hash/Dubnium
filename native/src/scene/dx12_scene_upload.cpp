@@ -66,6 +66,7 @@ uint64_t submitStaticTerrainCopies(int slabSlot,
                 p.sizeBytes = op.sizeBytes;
                 gScene.pendingInlineCopies.push_back(p);
             }
+            gScene.hasPendingFrameWork.store(true, std::memory_order_release);
             gScene.lastCopyFence.store(copyFence, std::memory_order_release);
         }
     }

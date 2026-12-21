@@ -39,6 +39,10 @@ public final class AtlasAnimDispatcher {
     private static int[] dstPad = new int[64];
     private static int[] flags = new int[64];
     private static float[] blends = new float[64];
+    private static int[] interpOrder = new int[64];
+    private static int[] stepOrder = new int[64];
+    private static int[] mipLevelsScratch = new int[16];
+    private static int[] mipCountsScratch = new int[16];
 
     private AtlasAnimDispatcher() {
     }
@@ -77,35 +81,20 @@ public final class AtlasAnimDispatcher {
         if (!ensureNativeReady()) {
             return false;
         }
-        cache.syncCacheGeneration(Dx12GpuAnimTexNative.getCacheGeneration());
-
-        int stateCount = states.size();
-        int dirtyCount = 0;
-        for (int i = 0; i < stateCount; i++) {
-            SpriteContents.AnimationState state = states.get(i);
-            if (state != null && state.needsToDraw()) {
-                dirtyCount++;
-            }
-        }
-        if (dirtyCount == 0) {
-            return true;
-        }
-        if (dirtyCount < MIN_DIRTY_FOR_GPU) {
-            return false;
-        }
         if (mips <= 0) {
             return true;
         }
 
         try {
-            cache.ensureSpriteCache(sprites, states);
-            ensureScratchCapacity(dirtyCount);
-            int outIdx = collectDirtyUpdates(cache, states, stateCount, animFilter);
+            int outIdx = collectDirtyUpdates(cache, states, sprites, animFilter);
             if (outIdx < 0) {
                 return false;
             }
             if (outIdx == 0) {
                 return true;
+            }
+            if (outIdx < MIN_DIRTY_FOR_GPU) {
+                return false;
             }
             return dispatchMips(encoder, atlasTex.handle(), mips, outIdx);
         } catch (Throwable t) {
@@ -120,100 +109,107 @@ public final class AtlasAnimDispatcher {
     private static int collectDirtyUpdates(
             AtlasAnimCache cache,
             List<SpriteContents.AnimationState> states,
-            int stateCount,
+            List<TextureAtlasSprite> sprites,
             Predicate<Identifier> animFilter) {
-        int[] srcA = srcASlots;
-        int[] srcB = srcBSlots;
-        int[] dX = dstX;
-        int[] dY = dstY;
-        int[] dW = dstW;
-        int[] dH = dstH;
-        int[] dPad = dstPad;
-        int[] flg = flags;
-        float[] bl = blends;
-
-        int[] cachedX = cache.spriteX;
-        int[] cachedY = cache.spriteY;
-        int[] cachedW = cache.spriteW;
-        int[] cachedH = cache.spriteH;
-        int[] cachedPad = cache.spritePad;
-        boolean[] cachedValid = cache.spriteValid;
-        boolean[] cachedInterp = cache.spriteInterp;
-        Identifier[] cachedIds = cache.spriteIds;
-
-        // Wave 5C AnimatedSpriteOrder: partition interpolated sprites before step sprites
-        // so native dispatchAtlasUpdatesEx can split CSMain vs CSMainStep with zero reordering.
+        int stateCount = states.size();
+        boolean initialized = false;
         int outIdx = 0;
-        for (int pass = 0; pass < 2; pass++) {
-            boolean wantInterp = (pass == 0);
-            for (int i = 0; i < stateCount; i++) {
-                SpriteContents.AnimationState state = states.get(i);
-                if (state == null || !state.needsToDraw()) {
-                    continue;
-                }
-                if (!cachedValid[i]) {
-                    return -1;
-                }
-                if (cachedInterp[i] != wantInterp) {
-                    continue;
-                }
-                if (animFilter != null && cachedIds[i] != null && !animFilter.test(cachedIds[i])) {
-                    continue;
-                }
-                Object animInfo = AnimTexHandles.VH_STATE_ANIM_INFO.get(state);
-                @SuppressWarnings("unchecked")
-                List<Object> frames = (List<Object>) AnimTexHandles.VH_ANIM_FRAMES.get(animInfo);
-                if (frames == null || frames.isEmpty()) {
-                    continue;
-                }
-                int frameIdx = (int) AnimTexHandles.VH_STATE_FRAME.get(state);
-                int subFrame = (int) AnimTexHandles.VH_STATE_SUB_FRAME.get(state);
-                if (frameIdx < 0 || frameIdx >= frames.size()) {
-                    return -1;
-                }
-                @SuppressWarnings("unchecked")
-                Int2ObjectMap<GpuTextureView> texMap =
-                    (Int2ObjectMap<GpuTextureView>) AnimTexHandles.VH_STATE_FRAME_TEXTURES.get(state);
-                if (texMap == null) {
-                    return -1;
-                }
+        int interpCount = 0;
+        int stepCount = 0;
 
-                Object curFrame = frames.get(frameIdx);
-                int curIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(curFrame);
-                int curTime = (int) AnimTexHandles.VH_FRAME_TIME.get(curFrame);
-                int slotA = resolveViewSlot(cache, texMap.get(curIndex));
-                if (slotA < 0) {
-                    return -1;
-                }
+        int[] cachedX = null, cachedY = null, cachedW = null, cachedH = null, cachedPad = null;
+        boolean[] cachedValid = null, cachedInterp = null;
+        Identifier[] cachedIds = null;
 
-                int slotB = slotA;
-                int flag = 0;
-                float blend = 0.0f;
-                if (wantInterp) {
-                    Object nextFrame = frames.get((frameIdx + 1) % frames.size());
-                    int nextIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(nextFrame);
-                    slotB = resolveViewSlot(cache, texMap.get(nextIndex));
-                    if (slotB < 0) {
-                        return -1;
-                    }
-                    flag = 1;
-                    blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
-                }
-
-                srcA[outIdx] = slotA;
-                srcB[outIdx] = slotB;
-                dX[outIdx] = cachedX[i];
-                dY[outIdx] = cachedY[i];
-                dW[outIdx] = cachedW[i];
-                dH[outIdx] = cachedH[i];
-                dPad[outIdx] = cachedPad[i];
-                flg[outIdx] = flag;
-                bl[outIdx] = blend;
-                outIdx++;
+        // Single pass over states: lazily sync cache generation on first dirty sprite and
+        // partition interpolated vs step indices into reusable scratch arrays.
+        for (int i = 0; i < stateCount; i++) {
+            SpriteContents.AnimationState state = states.get(i);
+            if (state == null || !state.needsToDraw()) {
+                continue;
             }
+            if (!initialized) {
+                initialized = true;
+                cache.syncCacheGeneration(Dx12GpuAnimTexNative.getCacheGeneration());
+                cache.ensureSpriteCache(sprites, states);
+                ensureScratchCapacity(stateCount);
+                cachedX = cache.spriteX;
+                cachedY = cache.spriteY;
+                cachedW = cache.spriteW;
+                cachedH = cache.spriteH;
+                cachedPad = cache.spritePad;
+                cachedValid = cache.spriteValid;
+                cachedInterp = cache.spriteInterp;
+                cachedIds = cache.spriteIds;
+            }
+            if (!cachedValid[i]) {
+                return -1;
+            }
+            if (animFilter != null && cachedIds[i] != null && !animFilter.test(cachedIds[i])) {
+                continue;
+            }
+            Object animInfo = AnimTexHandles.VH_STATE_ANIM_INFO.get(state);
+            @SuppressWarnings("unchecked")
+            List<Object> frames = (List<Object>) AnimTexHandles.VH_ANIM_FRAMES.get(animInfo);
+            if (frames == null || frames.isEmpty()) {
+                continue;
+            }
+            int frameIdx = (int) AnimTexHandles.VH_STATE_FRAME.get(state);
+            int subFrame = (int) AnimTexHandles.VH_STATE_SUB_FRAME.get(state);
+            if (frameIdx < 0 || frameIdx >= frames.size()) {
+                return -1;
+            }
+            @SuppressWarnings("unchecked")
+            Int2ObjectMap<GpuTextureView> texMap =
+                (Int2ObjectMap<GpuTextureView>) AnimTexHandles.VH_STATE_FRAME_TEXTURES.get(state);
+            if (texMap == null) {
+                return -1;
+            }
+
+            Object curFrame = frames.get(frameIdx);
+            int curIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(curFrame);
+            int curTime = (int) AnimTexHandles.VH_FRAME_TIME.get(curFrame);
+            int slotA = resolveViewSlot(cache, texMap.get(curIndex));
+            if (slotA < 0) {
+                return -1;
+            }
+
+            boolean isInterp = cachedInterp[i];
+            int slotB = slotA;
+            int flag = 0;
+            float blend = 0.0f;
+            if (isInterp) {
+                Object nextFrame = frames.get((frameIdx + 1) % frames.size());
+                int nextIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(nextFrame);
+                slotB = resolveViewSlot(cache, texMap.get(nextIndex));
+                if (slotB < 0) {
+                    return -1;
+                }
+                flag = 1;
+                blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
+                interpOrder[interpCount++] = outIdx;
+            } else {
+                stepOrder[stepCount++] = outIdx;
+            }
+
+            srcASlots[outIdx] = slotA;
+            srcBSlots[outIdx] = slotB;
+            dstX[outIdx] = cachedX[i];
+            dstY[outIdx] = cachedY[i];
+            dstW[outIdx] = cachedW[i];
+            dstH[outIdx] = cachedH[i];
+            dstPad[outIdx] = cachedPad[i];
+            flags[outIdx] = flag;
+            blends[outIdx] = blend;
+            outIdx++;
         }
+        lastInterpCount = interpCount;
+        lastStepCount = stepCount;
         return outIdx;
     }
+
+    private static int lastInterpCount;
+    private static int lastStepCount;
 
     private static int resolveViewSlot(AtlasAnimCache cache, GpuTextureView view) {
         if (!(view instanceof Dx12GpuTextureView dxView) || dxView.isClosed() || dxView.handle() == 0L) {
@@ -229,42 +225,57 @@ public final class AtlasAnimDispatcher {
         if (cmdCtx == 0L) {
             return false;
         }
-
+        int totalUpdates = mips * outIdx;
+        ensureMipScratch(mips, totalUpdates);
         ByteBuffer buf = updateBuf;
-        int totalDispatched = 0;
+        buf.clear();
         for (int mip = 0; mip < mips; mip++) {
-            buf.clear();
-            for (int i = 0; i < outIdx; i++) {
-                buf.putInt(srcASlots[i]);
-                buf.putInt(srcBSlots[i]);
-                buf.putInt(dstX[i] >> mip);
-                buf.putInt(dstY[i] >> mip);
-                buf.putInt(Math.max(1, dstW[i] >> mip));
-                buf.putInt(Math.max(1, dstH[i] >> mip));
-                buf.putInt(mip);
-                buf.putInt(flags[i]);
-                buf.putFloat(blends[i]);
-                buf.putInt(dstPad[i] >> mip);
-                buf.putInt(0);
-                buf.putInt(0);
+            mipLevelsScratch[mip] = mip;
+            mipCountsScratch[mip] = outIdx;
+            for (int k = 0; k < lastInterpCount; k++) {
+                putUpdate(buf, interpOrder[k], mip);
             }
-            buf.flip();
-            boolean keepInUav = (mip < mips - 1);
-            if (!Dx12GpuAnimTexNative.dispatchAtlasUpdatesEx(cmdCtx, atlasHandle, mip, buf, 0, outIdx, keepInUav)) {
-                if (totalDispatched > 0) {
-                    Dx12GpuAnimTexNative.finalizeAtlas(cmdCtx, atlasHandle);
-                    encoder.dx12InvalidatePipelineCache();
-                }
-                return false;
+            for (int k = 0; k < lastStepCount; k++) {
+                putUpdate(buf, stepOrder[k], mip);
             }
-            totalDispatched += outIdx;
         }
-
-        if (totalDispatched > 0) {
-            encoder.dx12InvalidatePipelineCache();
+        buf.flip();
+        boolean ok = Dx12GpuAnimTexNative.dispatchAtlasMips(
+            cmdCtx, atlasHandle, mipLevelsScratch, mipCountsScratch, mips, buf, 0, totalUpdates);
+        encoder.dx12InvalidatePsoAndDescriptorCache();
+        if (!ok) {
+            return false;
         }
-        Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ANIM_TEX, totalDispatched, 0, 0L);
+        Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ANIM_TEX, totalUpdates, 0, 0L);
         return true;
+    }
+
+    private static void ensureMipScratch(int mips, int totalUpdates) {
+        if (mipLevelsScratch.length < mips) {
+            int cap = Math.max(mips, mipLevelsScratch.length * 2);
+            mipLevelsScratch = new int[cap];
+            mipCountsScratch = new int[cap];
+        }
+        int neededBytes = totalUpdates * UPDATE_STRUCT_BYTES;
+        if (updateBuf == null || updateBuf.capacity() < neededBytes) {
+            int newCapBytes = Math.max(neededBytes, AtlasAnimCache.INITIAL_CAPACITY * UPDATE_STRUCT_BYTES);
+            updateBuf = ByteBuffer.allocateDirect(newCapBytes).order(ByteOrder.nativeOrder());
+        }
+    }
+
+    private static void putUpdate(ByteBuffer buf, int i, int mip) {
+        buf.putInt(srcASlots[i]);
+        buf.putInt(srcBSlots[i]);
+        buf.putInt(dstX[i] >> mip);
+        buf.putInt(dstY[i] >> mip);
+        buf.putInt(Math.max(1, dstW[i] >> mip));
+        buf.putInt(Math.max(1, dstH[i] >> mip));
+        buf.putInt(mip);
+        buf.putInt(flags[i]);
+        buf.putFloat(blends[i]);
+        buf.putInt(dstPad[i] >> mip);
+        buf.putInt(0);
+        buf.putInt(0);
     }
 
     private static boolean ensureNativeReady() {
@@ -305,6 +316,8 @@ public final class AtlasAnimDispatcher {
             dstPad = new int[newCap];
             flags = new int[newCap];
             blends = new float[newCap];
+            interpOrder = new int[newCap];
+            stepOrder = new int[newCap];
         }
         int neededBytes = count * UPDATE_STRUCT_BYTES;
         if (updateBuf == null || updateBuf.capacity() < neededBytes) {

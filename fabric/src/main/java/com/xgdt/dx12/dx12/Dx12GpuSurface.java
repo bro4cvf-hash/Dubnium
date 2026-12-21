@@ -38,6 +38,8 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     private boolean acquireDeferred = false;
     /** 推迟的 acquire 已失败：下一帧 acquireNextTexture 抛 SurfaceException 触发 MC 重建 surface。 */
     private boolean acquireDeferredFailed = false;
+    private boolean suboptimal = false;
+    private boolean suboptimalDirty = true;
 
     public Dx12GpuSurface(long hwnd) {
         this.handle = Dx12Native.dx12CreateSurface(hwnd);
@@ -58,6 +60,8 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
         // P48：reconfigure 会 ResizeBuffers，作废任何未完成的推迟 acquire。
         this.acquireDeferred = false;
         this.acquireDeferredFailed = false;
+        this.suboptimal = false;
+        this.suboptimalDirty = false;
         // resize 前必须让上一帧的异步提交与生成帧 Present 全部结束。
         Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
         if (encoder != null) {
@@ -81,7 +85,11 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
 
     @Override
     public boolean isSuboptimal() {
-        return Dx12Native.dx12IsSurfaceSuboptimal(this.handle);
+        if (this.suboptimalDirty) {
+            this.suboptimal = Dx12Native.dx12IsSurfaceSuboptimal(this.handle);
+            this.suboptimalDirty = false;
+        }
+        return this.suboptimal;
     }
 
     @Override
@@ -112,6 +120,7 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
         System.err.println("[dx12-java] [P48] deferred acquire failed — skipping blit this frame");
         System.err.flush();
         this.acquireDeferredFailed = true;
+        this.suboptimalDirty = true;
         return false;
     }
 
@@ -200,6 +209,7 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
     public void present() {
         Dx12RenderProf.begin(Dx12RenderProf.PRESENT);
         Dx12Native.dx12PresentSurface(handle);
+        this.suboptimalDirty = true;
         Dx12RenderProf.end(Dx12RenderProf.PRESENT);
     }
 

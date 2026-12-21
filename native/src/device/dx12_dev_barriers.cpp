@@ -204,40 +204,43 @@ using namespace dev;
 // 隐式 decay 回 COMMON；此处按初始态开始录制是正确且保守的）。
 // 定义在匿名 namespace 之外：transitionTextureTo 供 dx12_surface.cpp 使用。
 static inline bool transitionToImpl(CommandContext* ctx, ID3D12Resource* res,
-    D3D12_RESOURCE_STATES fromInitial, D3D12_RESOURCE_STATES to) {
+    D3D12_RESOURCE_STATES fromInitial, D3D12_RESOURCE_STATES to, bool isBuffer = false) {
     if (!ctx || !res) return false;
     const uintptr_t rp = reinterpret_cast<uintptr_t>(res);
     const UINT scIdx = static_cast<UINT>(
         ((rp >> 6) ^ (rp >> 12)) & (CommandContext::kStateCacheSize - 1));
-    if (ctx->stateCache[scIdx].res == res && ctx->stateCache[scIdx].state == to) {
+    const uint32_t scGen = ctx->stateCacheGen;
+    if (ctx->stateCache[scIdx].gen == scGen &&
+        ctx->stateCache[scIdx].res == res &&
+        ctx->stateCache[scIdx].state == to) {
         return false;
     }
-    auto& m = ctx->resourceState;
-    auto it = m.find(res);
+    CommandContext::TrackedResourceEntry* entry = findTrackedResState(ctx, res);
     D3D12_RESOURCE_STATES from;
-    if (it != m.end()) {
-        from = it->second;
+    if (entry) {
+        from = entry->state;
         if (from == to) {
-            ctx->stateCache[scIdx] = { res, to };
+            ctx->stateCache[scIdx] = { res, to, scGen };
             return false;
         }
-        it->second = to;
+        entry->state = to;
+        entry->isBuffer = entry->isBuffer || isBuffer;
     } else {
         from = fromInitial;
         if (!needTransition(from, to)) {
-            ctx->stateCache[scIdx] = { res, to };
+            ctx->stateCache[scIdx] = { res, to, scGen };
             return false;
         }
-        m.emplace(res, to);
+        insertTrackedResState(ctx, res, to, isBuffer);
     }
-    ctx->stateCache[scIdx] = { res, to };
+    ctx->stateCache[scIdx] = { res, to, scGen };
     resourceBarrier(ctx->commandList, res, from, to);
     return true;
 }
 
 void transitionTo(CommandContext* ctx, ID3D12Resource* res,
     D3D12_RESOURCE_STATES fromInitial, D3D12_RESOURCE_STATES to) {
-    transitionToImpl(ctx, res, fromInitial, to);
+    transitionToImpl(ctx, res, fromInitial, to, false);
 }
 
 // buffer 按跟踪状态过渡（不回落初始状态）。
@@ -251,7 +254,7 @@ void transitionBufferTo(CommandContext* ctx, Dx12Object* buf,
         return;
     }
     ID3D12Resource* res = buf->resource.Get();
-    transitionToImpl(ctx, res, initialStateFor(buf->heapType), to);
+    transitionToImpl(ctx, res, initialStateFor(buf->heapType), to, true);
 }
 
 // texture 按跟踪状态过渡（初始锚点 COMMON；不回落 COMMON）。

@@ -49,6 +49,8 @@ bool dlssPresentGeneratedFramesImpl(Dx12Surface* s, CommandContext* mainCtx,
     presentedIndices.clear();
     if (!s || !mainCtx) return false;
 
+    if (!gDlssPendingNonEmpty.load(std::memory_order_relaxed)) return false;
+
     DlssPendingFrame pending;
     bool found = false;
     {
@@ -67,6 +69,7 @@ bool dlssPresentGeneratedFramesImpl(Dx12Surface* s, CommandContext* mainCtx,
                 ++it;
             }
         }
+        gDlssPendingNonEmpty.store(!gDlssPending.empty(), std::memory_order_release);
     }
     if (!found) return false;
     if (pending.count <= 0 || pending.count > kMaxDlssFrames

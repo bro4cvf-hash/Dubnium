@@ -25,6 +25,7 @@ void writeSectionDescToStagingLocked(uint32_t slot, const uint8_t* desc176, bool
         gScene.extDirtySectionSlots.push_back(slot);
     } else {
         gScene.dirtySectionSlots.push_back(slot);
+        gScene.hasPendingFrameWork.store(true, std::memory_order_release);
     }
 }
 

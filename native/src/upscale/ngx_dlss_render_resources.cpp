@@ -60,6 +60,7 @@ DlssComputePipeline gDlssCompute;
 
 std::mutex gDlssPendingMtx;
 std::vector<DlssPendingFrame> gDlssPending;
+std::atomic<bool> gDlssPendingNonEmpty{false};
 CommandContext* gDlssPresentCtx = nullptr;
 
 // ---------------------------------------------------------------------------

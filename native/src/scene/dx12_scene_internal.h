@@ -103,6 +103,7 @@ struct SceneState {
     std::vector<gpu_terrain::ExternalSectionMeta> extMetaScratch;
 
     std::atomic<uint32_t> pendingSectionCount{0};
+    std::atomic<bool> hasPendingFrameWork{false};
     std::atomic<int32_t> validSectionCount{0};
     std::atomic<uint64_t> lastCopyFence{0};
     std::atomic<uint64_t> syntheticCopyFenceSeq{1};

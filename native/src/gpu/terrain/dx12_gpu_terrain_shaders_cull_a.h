@@ -29,7 +29,6 @@ struct GpuSectionDesc {
 };
 
 struct GpuTerrainDrawCmd {
-    uint sectionIdx;
     uint indexCountPerInstance;
     uint instanceCount;
     uint startIndexLocation;

@@ -98,10 +98,11 @@ DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
                 reflexRecordSubmitFence(reflexSubmittedFrameId(), value);
             }
             gAsyncOwnsPresent.store(true, std::memory_order_release);
-            {
+            const UINT64 submittedNow = gSubmittedFramesAtomic.fetch_add(1, std::memory_order_seq_cst) + 1;
+            if (gPresentWaiters.load(std::memory_order_acquire) > 0) {
                 std::lock_guard<std::mutex> lk(gPresentMtx);
-                ++gSubmittedFrames;
-                gSubmittedFramesAtomic.store(gSubmittedFrames, std::memory_order_release);
+                gSubmittedFrames = submittedNow;
+                gPresentCv.notify_all();
             }
             gSpscRing.submittedSeq.store(entry.seq, std::memory_order_release);
             gSpscRing.notifyProducer();
@@ -159,11 +160,20 @@ void waitForPendingPresentsBounded(UINT maxInFlight) {
             if ((iter & 255u) == 0u && qpcNow() >= deadline) break;
         }
     }
+    struct WaiterGuard {
+        WaiterGuard() { gPresentWaiters.fetch_add(1, std::memory_order_seq_cst); }
+        ~WaiterGuard() { gPresentWaiters.fetch_sub(1, std::memory_order_release); }
+    };
     std::unique_lock<std::mutex> lk(gPresentMtx);
-    if (gSubmittedFrames <= gPresentedFrames + allowed) return;
+    WaiterGuard waiterGuard;
+    auto donePred = [allowed] {
+        return gSubmittedFramesAtomic.load(std::memory_order_acquire) <=
+                   gPresentedFramesAtomic.load(std::memory_order_acquire) + allowed ||
+               !gRenderRunning.load(std::memory_order_acquire);
+    };
+    if (donePred()) return;
     const double tWaitStart = nowMs();
-    if (!gPresentCv.wait_for(lk, std::chrono::milliseconds(100),
-            [allowed] { return gSubmittedFrames <= gPresentedFrames + allowed || !gRenderRunning.load(std::memory_order_acquire); })) {
+    if (!gPresentCv.wait_for(lk, std::chrono::milliseconds(100), donePred)) {
         const double elapsedMs = nowMs() - tWaitStart;
         static std::atomic<ULONGLONG> sLastPresentTimeoutLogMs{0};
         const ULONGLONG now = GetTickCount64();
@@ -171,18 +181,20 @@ void waitForPendingPresentsBounded(UINT maxInFlight) {
         if (now - prev >= 2000 && sLastPresentTimeoutLogMs.compare_exchange_strong(prev, now)) {
             const UINT64 qf = gCtx.queueFenceValue.load(std::memory_order_relaxed);
             const UINT64 done = gCtx.queueFence ? gCtx.queueFence->GetCompletedValue() : 0ULL;
+            const UINT64 subSnap = gSubmittedFramesAtomic.load(std::memory_order_relaxed);
+            const UINT64 preSnap = gPresentedFramesAtomic.load(std::memory_order_relaxed);
             fprintf(stderr, "[dx12] [W11] waitForPendingPresents: TIMEOUT %.1fms submitted=%llu presented=%llu allowed=%u qf=%llu completed=%llu\n",
                 elapsedMs,
-                (unsigned long long)gSubmittedFrames,
-                (unsigned long long)gPresentedFrames,
+                (unsigned long long)subSnap,
+                (unsigned long long)preSnap,
                 allowed,
                 (unsigned long long)qf,
                 (unsigned long long)done);
             fflush(stderr);
             dbgLog("[W11] waitForPendingPresents: TIMEOUT %.1fms submitted=%llu presented=%llu allowed=%u qf=%llu completed=%llu",
                 elapsedMs,
-                (unsigned long long)gSubmittedFrames,
-                (unsigned long long)gPresentedFrames,
+                (unsigned long long)subSnap,
+                (unsigned long long)preSnap,
                 allowed,
                 (unsigned long long)qf,
                 (unsigned long long)done);

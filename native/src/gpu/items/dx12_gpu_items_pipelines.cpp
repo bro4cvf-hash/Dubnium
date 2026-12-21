@@ -174,6 +174,8 @@ void shutdownLocked() {
         for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
             gState.cachedAtlasCpu[s][b] = 0;
             gState.cachedLightmapCpu[s][b] = 0;
+            gState.cachedInstOff[s][b] = UINT32_MAX;
+            gState.cachedInstCnt[s][b] = 0;
         }
     }
     for (auto& ob : gState.overflowPool) {
@@ -215,15 +217,20 @@ void shutdownLocked() {
 void writeBatchDescriptorsLocked(ID3D12Device* dev, UINT slot, UINT batchIdx, UINT base,
                                  ID3D12Resource* instBuf, uint32_t instOffset, uint32_t instCount,
                                  Dx12Object* atlasTex, Dx12Object* lightmapTex) {
-    // t0: StructuredBuffer<GpuItemInstance>
-    D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
-    instSrv.Format = DXGI_FORMAT_UNKNOWN;
-    instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-    instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    instSrv.Buffer.FirstElement = instOffset;
-    instSrv.Buffer.NumElements = instCount;
-    instSrv.Buffer.StructureByteStride = sizeof(GpuItemInstance);
-    dev->CreateShaderResourceView(instBuf, &instSrv, descCpu(base + kDescInstances));
+    // t0: StructuredBuffer<GpuItemInstance> (cached per slot/batch)
+    if (gState.cachedInstOff[slot][batchIdx] != instOffset ||
+        gState.cachedInstCnt[slot][batchIdx] != instCount) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
+        instSrv.Format = DXGI_FORMAT_UNKNOWN;
+        instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        instSrv.Buffer.FirstElement = instOffset;
+        instSrv.Buffer.NumElements = instCount;
+        instSrv.Buffer.StructureByteStride = sizeof(GpuItemInstance);
+        dev->CreateShaderResourceView(instBuf, &instSrv, descCpu(base + kDescInstances));
+        gState.cachedInstOff[slot][batchIdx] = instOffset;
+        gState.cachedInstCnt[slot][batchIdx] = instCount;
+    }
 
     // t1 (vertexArena) and t2 (indexArena) SRVs are cached statically in init().
 

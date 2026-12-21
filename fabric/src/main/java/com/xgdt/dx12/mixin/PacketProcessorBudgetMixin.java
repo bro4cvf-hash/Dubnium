@@ -26,6 +26,9 @@ public abstract class PacketProcessorBudgetMixin {
     @Unique
     private PacketBudget dx12_budget;
 
+    @Unique
+    private int dx12_pktCounter;
+
     @Inject(method = "processQueuedPackets()V", at = @At("HEAD"), remap = false)
     private void dx12_beginPacketBudget(CallbackInfo ci) {
         if (!PacketBudget.ENABLED || PacketBudget.DEFAULT_BUDGET_NS <= 0L) {
@@ -39,6 +42,7 @@ public abstract class PacketProcessorBudgetMixin {
             budget = new PacketBudget();
             this.dx12_budget = budget;
         }
+        this.dx12_pktCounter = 0;
         budget.beginDrain(System.nanoTime());
     }
 
@@ -55,6 +59,10 @@ public abstract class PacketProcessorBudgetMixin {
         if (empty) {
             budget.onQueueEmpty();
             return true;
+        }
+        int count = this.dx12_pktCounter++;
+        if (count != 0 && (count & 7) != 0) {
+            return false;
         }
         return budget.shouldStop(false, System.nanoTime());
     }

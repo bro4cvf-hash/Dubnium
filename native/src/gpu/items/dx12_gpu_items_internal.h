@@ -95,6 +95,8 @@ struct State {
     // Persistent geometry arena (DEFAULT heap)
     ComPtr<ID3D12Resource> vertexArena;
     ComPtr<ID3D12Resource> indexArena;
+    D3D12_GPU_VIRTUAL_ADDRESS vertexArenaGpuVa = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS indexArenaGpuVa = 0;
     D3D12_RESOURCE_STATES vertexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES indexState = D3D12_RESOURCE_STATE_COMMON;
     std::vector<FreeBlock> vertFreeList;
@@ -120,6 +122,7 @@ struct State {
 
     ComPtr<ID3D12Resource> frameUniformBuf[kFrameSlots];
     uint8_t* frameUniformPtr[kFrameSlots] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS frameUniformGpuVa[kFrameSlots] = {};
     UINT frameCbvCursor[kFrameSlots] = {};
     UINT activeFrameCbvSlot[kFrameSlots] = {};
     uint32_t lastFrameFlags = 0;
@@ -129,6 +132,8 @@ struct State {
     // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
     uint64_t cachedAtlasCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedInstOff[kFrameSlots][kMaxBatchesPerFrame] = {};
+    uint32_t cachedInstCnt[kFrameSlots][kMaxBatchesPerFrame] = {};
     PendingRanges pendingUploadRanges[kFrameSlots];
 
     // Reusable CPU scratch vectors for bucketing outside write-combined UPLOAD memory

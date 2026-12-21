@@ -92,9 +92,9 @@ bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
-    ComPtr<ID3DBlob> vs = compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs_v3");
+    ComPtr<ID3DBlob> vs = compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs_v5");
     if (!vs) return false;
-    ComPtr<ID3DBlob> ps = compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps_v3");
+    ComPtr<ID3DBlob> ps = compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps_v5");
     if (!ps) return false;
 
     for (int hd = 0; hd < 2; ++hd) {
@@ -140,7 +140,7 @@ bool createPsosLocked(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
             }
 
-            static const char kWeatherRsId[] = "gpu_weather_v3";
+            static const char kWeatherRsId[] = "gpu_weather_v5";
             const uint32_t weatherVariant = static_cast<uint32_t>((hd << 1) | rz);
             const psocache::Key128 weatherKey = psocache::computeGraphicsPsoKey(
                 gpsd, kWeatherRsId, sizeof(kWeatherRsId) - 1, weatherVariant);
@@ -177,6 +177,8 @@ void shutdownLocked() {
         for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
             gState.cachedWeatherCpu[s][b] = 0;
             gState.cachedLightmapCpu[s][b] = 0;
+            gState.cachedColOffset[s][b] = UINT32_MAX;
+            gState.cachedColCount[s][b] = 0;
         }
     }
 

@@ -27,9 +27,10 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
     }
     ID3D12Device* dev = dc.device.Get();
 
-    gState.maxVerts = (maxVerts > 0) ? maxVerts : kDefaultMaxVerts;
-    gState.maxIndices = (maxIndices > 0) ? maxIndices : kDefaultMaxIndices;
-    gState.maxInstances = (maxInstances > 0) ? maxInstances : kDefaultMaxInstances;
+    const bool lowVram = dc.dedicatedVramBytes > 0 && dc.dedicatedVramBytes <= (2560ull * 1024 * 1024);
+    gState.maxVerts = (maxVerts > 0) ? maxVerts : (lowVram ? kDefaultMaxVerts / 2 : kDefaultMaxVerts);
+    gState.maxIndices = (maxIndices > 0) ? maxIndices : (lowVram ? kDefaultMaxIndices / 2 : kDefaultMaxIndices);
+    gState.maxInstances = (maxInstances > 0) ? maxInstances : (lowVram ? kDefaultMaxInstances / 2 : kDefaultMaxInstances);
     gState.lastError.clear();
 
     // 0. Require dx12_scene shared core (root sig, bindlessHeap, whiteTex).
@@ -61,6 +62,8 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
         shutdownLocked();
         return false;
     }
+    gState.vertexArenaGpuVa = gState.vertexArena->GetGPUVirtualAddress();
+    gState.indexArenaGpuVa = gState.indexArena->GetGPUVirtualAddress();
     gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
     gState.indexState = D3D12_RESOURCE_STATE_COMMON;
     gState.vertFreeList = { { 0, gState.maxVerts } };
@@ -134,7 +137,12 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
             return false;
         }
         gState.frameUniformPtr[s] = static_cast<uint8_t*>(cbvMapped);
+        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress();
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
+        for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
+            gState.cachedInstOff[s][b] = UINT32_MAX;
+            gState.cachedInstCnt[s][b] = 0;
+        }
     }
 
     // 5. 1x1 white fallback Texture2D (shared from dx12_scene)

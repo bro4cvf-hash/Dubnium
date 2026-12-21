@@ -63,7 +63,7 @@ void buildHiZ(CommandContext* ctx, Dx12Object* depthTex, int depthWidth, int dep
     list->ResourceBarrier(1, &b);
 
     if (!ensureTerrainHeapBound(ctx)) return;
-    list->SetComputeRootSignature(gState.univRootSig.Get());
+    bindComputeRootSig(ctx, gState.univRootSig.Get());
 
     int curW = gState.hizWidth;
     int curH = gState.hizHeight;

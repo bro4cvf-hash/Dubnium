@@ -69,11 +69,19 @@ public class MinecraftClientTickProfMixin {
         if (this.pause) {
             return;
         }
+        boolean normalLevel = this.isLevelRunningNormally();
+        boolean entActive = ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1;
+        boolean beActive = BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1;
+        boolean animActive = normalLevel && AnimateTickSlicer.ENABLED && AnimateTickSlicer.DEFAULT_SLICES > 1;
+        boolean ptActive = normalLevel && ParticleTickSlicer.ENABLED && ParticleTickSlicer.DEFAULT_SLICES > 1
+                && this.particleEngine != null;
+        if (!entActive && !beActive && !animActive && !ptActive) {
+            return;
+        }
         long budgetNs = ClientTickSlicer.DEFAULT_BUDGET_NS;
         long startNs = budgetNs > 0L ? System.nanoTime() : 0L;
         long deadlineNs = budgetNs > 0L ? (startNs + budgetNs) : 0L;
         int startSlot = (this.dx12_slicerFrame++) & 3;
-        boolean normalLevel = this.isLevelRunningNormally();
         boolean drainedAny = false;
         Dx12RenderProf.begin(Dx12RenderProf.SLICER_DRAIN);
         try {
@@ -85,7 +93,7 @@ public class MinecraftClientTickProfMixin {
                 int d = 0;
                 switch (slot) {
                     case 0:
-                        if (ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1) {
+                        if (entActive) {
                             Dx12RenderProf.begin(Dx12RenderProf.DRN_ENT);
                             try {
                                 d = ClientTickSlicer.drainSharedSlice(this.level, deadlineNs);
@@ -95,7 +103,7 @@ public class MinecraftClientTickProfMixin {
                         }
                         break;
                     case 1:
-                        if (BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1) {
+                        if (beActive) {
                             Dx12RenderProf.begin(Dx12RenderProf.DRN_BE);
                             try {
                                 d = ((BlockEntityTickSlicer.SlicedLevel) this.level)
@@ -106,7 +114,7 @@ public class MinecraftClientTickProfMixin {
                         }
                         break;
                     case 2:
-                        if (normalLevel && AnimateTickSlicer.ENABLED && AnimateTickSlicer.DEFAULT_SLICES > 1) {
+                        if (animActive) {
                             Dx12RenderProf.begin(Dx12RenderProf.DRN_ANIM);
                             try {
                                 d = ((AnimateTickSlicer.SlicedLevel) this.level)
@@ -117,8 +125,7 @@ public class MinecraftClientTickProfMixin {
                         }
                         break;
                     case 3:
-                        if (normalLevel && ParticleTickSlicer.ENABLED && ParticleTickSlicer.DEFAULT_SLICES > 1
-                                && this.particleEngine != null) {
+                        if (ptActive) {
                             Dx12RenderProf.begin(Dx12RenderProf.DRN_PT);
                             try {
                                 d = ((ParticleTickSlicer.SlicedEngine) this.particleEngine)

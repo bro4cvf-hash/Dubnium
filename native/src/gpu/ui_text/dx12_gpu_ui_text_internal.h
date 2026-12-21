@@ -68,6 +68,8 @@ struct State {
     // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
     uint64_t cachedFontCpu[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
+    uint32_t cachedGlyphOff[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
+    uint32_t cachedGlyphCnt[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
 
     ComPtr<ID3D12RootSignature> glyphRootSig;
     // [seeThrough: 0,1][hasDepth: 0,1][revZ: 0,1]
@@ -85,6 +87,7 @@ struct State {
 
     ComPtr<ID3D12Resource> frameUniformBuf[kFrameSlots];
     uint8_t* frameUniformPtr[kFrameSlots] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS frameUniformGpuVa[kFrameSlots] = {};
 
     // Bindless UI texture cache (slots [0..511])
     std::unordered_map<ID3D12Resource*, uint32_t> uiTexToSlot;

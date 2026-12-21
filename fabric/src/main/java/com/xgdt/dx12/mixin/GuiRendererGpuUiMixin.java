@@ -9,6 +9,7 @@ import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.gui.GpuUiTextManager;
 import com.xgdt.dx12.gui.mixinhelp.GpuUiFrameHelper;
 import java.util.List;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.render.GuiRenderer;
@@ -26,6 +27,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
@@ -71,6 +73,14 @@ public abstract class GuiRendererGpuUiMixin {
         throw new AssertionError();
     }
 
+    @Shadow
+    private void addElementToMesh(GuiElementRenderState element) {
+        throw new AssertionError();
+    }
+
+    @Unique
+    private final Consumer<GuiElementRenderState> dx12_elementConsumer = this::dx12_acceptElement;
+
     @Unique
     private static final Supplier<String> DX12_BEFORE_BLUR_LABEL = () -> "GUI before blur";
 
@@ -90,18 +100,30 @@ public abstract class GuiRendererGpuUiMixin {
         this.dx12_frame.onRangeHead(range);
     }
 
-    @Inject(method = "addElementToMesh", at = @At("HEAD"), cancellable = true)
-    private void dx12_gpuUiAddElement(GuiElementRenderState element, CallbackInfo ci) {
-        int action = this.dx12_frame.onAddElementHead(element, this.draws.size());
-        if (action == 1) {
-            ci.cancel();
-        } else if (action == 2) {
-            this.previousDraw = null;
-        }
+    @Redirect(
+            method = "addElementsToMeshes",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/state/gui/GuiRenderState;forEachElement(Ljava/util/function/Consumer;Lnet/minecraft/client/renderer/state/gui/GuiRenderState$TraverseRange;)V"
+            )
+    )
+    private void dx12_gpuUiForEachElement(
+            GuiRenderState renderState,
+            Consumer<GuiElementRenderState> consumer,
+            GuiRenderState.TraverseRange range) {
+        renderState.forEachElement(this.dx12_elementConsumer, range);
     }
 
-    @Inject(method = "addElementToMesh", at = @At("RETURN"))
-    private void dx12_gpuUiAddElementReturn(GuiElementRenderState element, CallbackInfo ci) {
+    @Unique
+    private void dx12_acceptElement(GuiElementRenderState element) {
+        int action = this.dx12_frame.onAddElementHead(element, this.draws.size());
+        if (action == 1) {
+            return;
+        }
+        if (action == 2) {
+            this.previousDraw = null;
+        }
+        this.addElementToMesh(element);
         this.dx12_frame.onAddElementReturn(this.draws.size());
     }
 

@@ -102,17 +102,24 @@ bool renderBatch(CommandContext* ctx,
             && (hizInfo.reverseZ == frameRevZ);
 
         // t0: StructuredBuffer<GpuParticleInstance> slice (culled output if Hi-Z active, raw upload otherwise)
-        D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
-        instSrv.Format = DXGI_FORMAT_UNKNOWN;
-        instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        instSrv.Buffer.FirstElement = instOffset;
-        instSrv.Buffer.NumElements = drawCount;
-        instSrv.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
         ID3D12Resource* drawInstRes = doGpuCull
             ? gState.culledInstanceBuf[slot].Get()
             : gState.instanceBuf[slot].Get();
-        dev->CreateShaderResourceView(drawInstRes, &instSrv, descCpu(base + kDescInstances));
+        if (gState.cachedDrawInstRes[slot][batchIdx] != drawInstRes ||
+            gState.cachedDrawInstOff[slot][batchIdx] != instOffset ||
+            gState.cachedDrawInstCnt[slot][batchIdx] != drawCount) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC instSrv{};
+            instSrv.Format = DXGI_FORMAT_UNKNOWN;
+            instSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            instSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            instSrv.Buffer.FirstElement = instOffset;
+            instSrv.Buffer.NumElements = drawCount;
+            instSrv.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
+            dev->CreateShaderResourceView(drawInstRes, &instSrv, descCpu(base + kDescInstances));
+            gState.cachedDrawInstRes[slot][batchIdx] = drawInstRes;
+            gState.cachedDrawInstOff[slot][batchIdx] = instOffset;
+            gState.cachedDrawInstCnt[slot][batchIdx] = drawCount;
+        }
 
         // t1: atlas Texture2D (cached per slot/batch to skip redundant CopyDescriptorsSimple)
         const uint64_t atlasKey = (atlasTex && atlasTex->cpuHandle.ptr != 0)
@@ -147,40 +154,57 @@ bool renderBatch(CommandContext* ctx,
         if (doGpuCull) {
             {
                 // Dedicated cull descriptor block: +0=t0 inInst, +1=t1 gHiZ, +2=u0 outInst, +3=u1 drawArgs
-                D3D12_SHADER_RESOURCE_VIEW_DESC inSrv{};
-                inSrv.Format = DXGI_FORMAT_UNKNOWN;
-                inSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-                inSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                inSrv.Buffer.FirstElement = instOffset;
-                inSrv.Buffer.NumElements = drawCount;
-                inSrv.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
-                dev->CreateShaderResourceView(gState.instanceBuf[slot].Get(), &inSrv, cullDescCpu(base + 0));
+                if (gState.cachedCullInOff[slot][batchIdx] != instOffset ||
+                    gState.cachedCullInCnt[slot][batchIdx] != drawCount) {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC inSrv{};
+                    inSrv.Format = DXGI_FORMAT_UNKNOWN;
+                    inSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+                    inSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    inSrv.Buffer.FirstElement = instOffset;
+                    inSrv.Buffer.NumElements = drawCount;
+                    inSrv.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
+                    dev->CreateShaderResourceView(gState.instanceBuf[slot].Get(), &inSrv, cullDescCpu(base + 0));
+                    gState.cachedCullInOff[slot][batchIdx] = instOffset;
+                    gState.cachedCullInCnt[slot][batchIdx] = drawCount;
+                }
 
-                D3D12_SHADER_RESOURCE_VIEW_DESC hizSrv{};
-                hizSrv.Format = DXGI_FORMAT_R32_FLOAT;
-                hizSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-                hizSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-                hizSrv.Texture2D.MostDetailedMip = 0;
-                hizSrv.Texture2D.MipLevels = hizInfo.mipCount;
-                dev->CreateShaderResourceView(hizInfo.texture, &hizSrv, cullDescCpu(base + 1));
-                gState.cachedHiZTex[slot][batchIdx] = hizInfo.texture;
-                gState.cachedHiZMipCount[slot][batchIdx] = hizInfo.mipCount;
+                if (gState.cachedHiZTex[slot][batchIdx] != hizInfo.texture ||
+                    gState.cachedHiZMipCount[slot][batchIdx] != hizInfo.mipCount) {
+                    D3D12_SHADER_RESOURCE_VIEW_DESC hizSrv{};
+                    hizSrv.Format = DXGI_FORMAT_R32_FLOAT;
+                    hizSrv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                    hizSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                    hizSrv.Texture2D.MostDetailedMip = 0;
+                    hizSrv.Texture2D.MipLevels = hizInfo.mipCount;
+                    dev->CreateShaderResourceView(hizInfo.texture, &hizSrv, cullDescCpu(base + 1));
+                    gState.cachedHiZTex[slot][batchIdx] = hizInfo.texture;
+                    gState.cachedHiZMipCount[slot][batchIdx] = hizInfo.mipCount;
+                }
 
-                D3D12_UNORDERED_ACCESS_VIEW_DESC outUav{};
-                outUav.Format = DXGI_FORMAT_UNKNOWN;
-                outUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-                outUav.Buffer.FirstElement = instOffset;
-                outUav.Buffer.NumElements = drawCount;
-                outUav.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
-                dev->CreateUnorderedAccessView(gState.culledInstanceBuf[slot].Get(), nullptr, &outUav, cullDescCpu(base + 2));
+                if (gState.cachedCullOutOff[slot][batchIdx] != instOffset ||
+                    gState.cachedCullOutCnt[slot][batchIdx] != drawCount) {
+                    D3D12_UNORDERED_ACCESS_VIEW_DESC outUav{};
+                    outUav.Format = DXGI_FORMAT_UNKNOWN;
+                    outUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                    outUav.Buffer.FirstElement = instOffset;
+                    outUav.Buffer.NumElements = drawCount;
+                    outUav.Buffer.StructureByteStride = sizeof(GpuParticleInstance);
+                    dev->CreateUnorderedAccessView(gState.culledInstanceBuf[slot].Get(), nullptr, &outUav, cullDescCpu(base + 2));
+                    gState.cachedCullOutOff[slot][batchIdx] = instOffset;
+                    gState.cachedCullOutCnt[slot][batchIdx] = drawCount;
+                }
 
-                D3D12_UNORDERED_ACCESS_VIEW_DESC argsUav{};
-                argsUav.Format = DXGI_FORMAT_R32_TYPELESS;
-                argsUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-                argsUav.Buffer.FirstElement = (static_cast<UINT64>(batchIdx) * kIndirectArgsStride) / 4u;
-                argsUav.Buffer.NumElements = 4;
-                argsUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-                dev->CreateUnorderedAccessView(gState.indirectArgsBuf[slot].Get(), nullptr, &argsUav, cullDescCpu(base + 3));
+                const UINT64 argsElemOff = (static_cast<UINT64>(batchIdx) * kIndirectArgsStride) / 4u;
+                if (gState.cachedArgsElemOff[slot][batchIdx] != argsElemOff) {
+                    D3D12_UNORDERED_ACCESS_VIEW_DESC argsUav{};
+                    argsUav.Format = DXGI_FORMAT_R32_TYPELESS;
+                    argsUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
+                    argsUav.Buffer.FirstElement = argsElemOff;
+                    argsUav.Buffer.NumElements = 4;
+                    argsUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                    dev->CreateUnorderedAccessView(gState.indirectArgsBuf[slot].Get(), nullptr, &argsUav, cullDescCpu(base + 3));
+                    gState.cachedArgsElemOff[slot][batchIdx] = argsElemOff;
+                }
 
                 cullSrvGpu = cullDescGpu(base + 0);
                 cullUavGpu = cullDescGpu(base + 2);
@@ -224,30 +248,18 @@ bool renderBatch(CommandContext* ctx,
         rootSig = gState.rootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.psos[tIdx][hdIdx][rzIdx].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuParticleFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording: targeted invalidation.
-    {
-        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
-        list->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
-    }
+    // Lock-free command recording: cached heap/rootSig/viewport/scissor/topology.
+    bindSingleDescHeap(ctx, bindlessHeap, false);
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
-    ctx->topologyCacheValid = false;
-    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
-    if (width > 0 && height > 0) {
-        ctx->viewportCacheValid = false;
-        ctx->scissorCacheValid = false;
-    }
 
     if (doGpuCull) {
         // Prepare indirect args ({6, 0, 0, 0}) and compacted instance buffer UAV.
@@ -284,7 +296,7 @@ bool renderBatch(CommandContext* ctx,
         argsToUav.Transition.StateAfter = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         list->ResourceBarrier(1, &argsToUav);
 
-        list->SetComputeRootSignature(cullRootSig);
+        bindComputeRootSig(ctx, cullRootSig);
         list->SetPipelineState(cullPso);
         list->SetComputeRoot32BitConstants(0, 8, cullConsts, 0);
         list->SetComputeRootConstantBufferView(1, frameCbvAddr);
@@ -306,16 +318,10 @@ bool renderBatch(CommandContext* ctx,
         list->ResourceBarrier(2, postBarriers);
     }
 
-    list->SetGraphicsRootSignature(rootSig);
+    bindGraphicsRootSig(ctx, rootSig);
     list->SetPipelineState(pso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, width, height);
 
     list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
     list->SetGraphicsRootDescriptorTable(2, batchDescGpu);

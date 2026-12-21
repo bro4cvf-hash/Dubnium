@@ -100,12 +100,25 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
         if (dlssSrTex == nullptr && xessSrTex == nullptr &&
             !rtDemoEnabled && !customUpscaleActive &&
             !ngxDlssIsFgActive() && srcTex && srcTex->resource && dst) {
-            const D3D12_RESOURCE_DESC srcDesc = srcTex->resource->GetDesc();
-            const D3D12_RESOURCE_DESC dstDesc = dst->GetDesc();
-            if (srcDesc.Width == w && srcDesc.Height == h &&
-                srcDesc.Format == dstDesc.Format &&
-                srcDesc.SampleDesc.Count == 1 && dstDesc.SampleDesc.Count == 1 &&
-                srcDesc.DepthOrArraySize == 1) {
+            if (srcTex->texWidth == 0) {
+                const D3D12_RESOURCE_DESC sd = srcTex->resource->GetDesc();
+                srcTex->texWidth = static_cast<UINT>(sd.Width);
+                srcTex->texHeight = sd.Height;
+                srcTex->dxgiFormat = sd.Format;
+                srcTex->texMipLevels = sd.MipLevels;
+                srcTex->texArraySize = sd.DepthOrArraySize;
+                srcTex->texSampleCount = static_cast<UINT16>(sd.SampleDesc.Count);
+            }
+            if (s->bbFormat == DXGI_FORMAT_UNKNOWN) {
+                const D3D12_RESOURCE_DESC dd = dst->GetDesc();
+                s->bbFormat = dd.Format;
+                s->bbMipLevels = dd.MipLevels;
+                s->bbSampleCount = static_cast<UINT16>(dd.SampleDesc.Count);
+            }
+            if (srcTex->texWidth == w && srcTex->texHeight == h &&
+                srcTex->dxgiFormat == s->bbFormat &&
+                srcTex->texSampleCount == 1 && s->bbSampleCount == 1 &&
+                srcTex->texArraySize == 1) {
                 D3D12_RESOURCE_BARRIER preBarriers[2];
                 UINT preCount = 0;
                 appendTransition(ctx, dst, D3D12_RESOURCE_STATE_COMMON,
@@ -116,7 +129,7 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
                     cmd->ResourceBarrier(preCount, preBarriers);
                 }
 
-                if (srcDesc.MipLevels == 1 && dstDesc.MipLevels == 1) {
+                if (srcTex->texMipLevels == 1 && s->bbMipLevels == 1) {
                     cmd->CopyResource(dst, srcTex->resource.Get());
                 } else {
                     D3D12_TEXTURE_COPY_LOCATION dstLoc{};
@@ -142,7 +155,6 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
 
                 ngxDlssBindSoftwareFgMotion(ctx);
                 s->lastBlitIndex = s->currentImageIndex;
-                invalidateCommandStateCaches(ctx);
                 return true;
             }
         }
@@ -163,8 +175,10 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
             }
             // dxrDemoDispatch 切换到了自己的描述符堆，必须恢复本帧 drawHeap，
             // 否则随后的 blit 根表绑定会落到错误的堆上。
-            ID3D12DescriptorHeap* heaps[] = { deviceContextForJni().drawHeap.Get() };
-            cmd->SetDescriptorHeaps(1, heaps);
+            ctx->boundDescHeap = nullptr;
+            ctx->boundGraphicsRootSig = nullptr;
+            ctx->boundComputeRootSig = nullptr;
+            bindSingleDescHeap(ctx, deviceContextForJni().drawHeap.Get(), true);
         }
 
         // 1. PRESENT → RENDER_TARGET (batched with srcTex → PIXEL_SHADER_RESOURCE

@@ -147,6 +147,7 @@ extern DlssComputePipeline gDlssCompute;
 
 extern std::mutex gDlssPendingMtx;
 extern std::vector<DlssPendingFrame> gDlssPending;
+extern std::atomic<bool> gDlssPendingNonEmpty;
 extern CommandContext* gDlssPresentCtx;
 
 const char* dlssNgxResultText(NVSDK_NGX_Result r);

@@ -8,40 +8,63 @@ using namespace detail;
 
 namespace detail {
 
+bool initSectionIdBufferLocked(ID3D12Device* dev) {
+    uint64_t idBytes = static_cast<uint64_t>(gState.maxSections) * sizeof(uint32_t);
+    gState.sectionIdBuffer = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, idBytes,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_terrain_section_ids");
+    gState.sectionIdInitStaging = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, idBytes,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_section_id_staging");
+    if (!gState.sectionIdBuffer || !gState.sectionIdInitStaging) return false;
+    uint32_t* dst = nullptr;
+    D3D12_RANGE noRead{ 0, 0 };
+    if (FAILED(gState.sectionIdInitStaging->Map(0, &noRead, reinterpret_cast<void**>(&dst))) || !dst) {
+        setErr("Map sectionId staging failed");
+        return false;
+    }
+    for (int i = 0; i < gState.maxSections; ++i) dst[i] = static_cast<uint32_t>(i);
+    gState.sectionIdInitStaging->Unmap(0, nullptr);
+    gState.sectionIdBufReady = false;
+    return true;
+}
+
 void ensureIndexBufferReadyLocked(CommandContext* ctx) {
-    if (gState.indexBufReady || !gState.indexInitStaging || !ctx || !ctx->commandList) return;
+    if ((gState.indexBufReady && gState.sectionIdBufReady) || !ctx || !ctx->commandList) return;
     ID3D12GraphicsCommandList* list = ctx->commandList;
-    bool copiedViaCopyQueue = false;
-    if (isCopyQueueEnabled() && gState.indexState == D3D12_RESOURCE_STATE_COMMON) {
-        CopyBufferRegionOp op{};
-        op.src = gState.indexInitStaging.Get();
-        op.srcOffset = 0;
-        op.dst = gState.indexBuffer.Get();
-        op.dstOffset = 0;
-        op.size = static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t);
-        UINT64 copyFv = submitCopyQueueBatch(&op, 1);
-        if (copyFv > 0) {
-            directQueueWaitForCopy(copyFv);
+    auto uploadOne = [&](ComPtr<ID3D12Resource>& dst, ComPtr<ID3D12Resource>& staging,
+                         D3D12_RESOURCE_STATES& state, D3D12_RESOURCE_STATES finalState,
+                         uint64_t sizeBytes, bool& readyFlag) {
+        if (readyFlag || !staging || !dst) return;
+        bool copiedViaCopyQueue = false;
+        if (isCopyQueueEnabled() && state == D3D12_RESOURCE_STATE_COMMON) {
+            CopyBufferRegionOp op{ staging.Get(), 0, dst.Get(), 0, sizeBytes };
+            UINT64 copyFv = submitCopyQueueBatch(&op, 1);
+            if (copyFv > 0) {
+                directQueueWaitForCopy(copyFv);
+                UINT slot = ctx->currentListSlot % kFrameSlots;
+                std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+                gState.overflow[slot].push_back({ std::move(staging), 0, nullptr });
+                markSlotUsed(slot);
+                gState.slotCopyFence[slot] = std::max(gState.slotCopyFence[slot], copyFv);
+                copiedViaCopyQueue = true;
+            }
+        }
+        if (!copiedViaCopyQueue) {
+            transitionBuf(list, dst.Get(), state, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(dst.Get(), 0, staging.Get(), 0, sizeBytes);
+            transitionBuf(list, dst.Get(), state, finalState);
             UINT slot = ctx->currentListSlot % kFrameSlots;
             std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-            gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
+            gState.overflow[slot].push_back({ std::move(staging), 0, nullptr });
             markSlotUsed(slot);
-            gState.slotCopyFence[slot] = std::max(gState.slotCopyFence[slot], copyFv);
-            copiedViaCopyQueue = true;
         }
-    }
-    if (!copiedViaCopyQueue) {
-        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->CopyBufferRegion(gState.indexBuffer.Get(), 0, gState.indexInitStaging.Get(), 0,
-            static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t));
-        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
-        // Release staging once GPU completes via overflow list on current slot
-        UINT slot = ctx->currentListSlot % kFrameSlots;
-        std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-        gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
-        markSlotUsed(slot);
-    }
-    gState.indexBufReady = true;
+        readyFlag = true;
+    };
+    uploadOne(gState.indexBuffer, gState.indexInitStaging, gState.indexState,
+        D3D12_RESOURCE_STATE_INDEX_BUFFER,
+        static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t), gState.indexBufReady);
+    uploadOne(gState.sectionIdBuffer, gState.sectionIdInitStaging, gState.sectionIdState,
+        D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+        static_cast<uint64_t>(gState.maxSections) * sizeof(uint32_t), gState.sectionIdBufReady);
 }
 
 }  // namespace detail

@@ -144,9 +144,7 @@ bool ensureEntitiesHeapBound(CommandContext* ctx) {
     if (gState.useBindlessHeap) {
         ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
         if (!bh) return false;
-        ID3D12DescriptorHeap* heaps[] = { bh };
-        ctx->commandList->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
+        bindSingleDescHeap(ctx, bh, false);
         return true;
     }
     return ensureDrawHeapBound(ctx);

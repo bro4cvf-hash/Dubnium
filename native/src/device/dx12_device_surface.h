@@ -19,6 +19,9 @@ struct Dx12Surface {
     UINT width = 1;
     UINT height = 1;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    DXGI_FORMAT bbFormat = DXGI_FORMAT_UNKNOWN;
+    UINT16 bbMipLevels = 0;
+    UINT16 bbSampleCount = 0;
     int presentMode = 2;               // 默认 FIFO
     int currentImageIndex = -1;        // 最近 acquire 的 back buffer（主线程拥有）
     // asyncSendCommandsReady 在通知渲染线程前快照 currentImageIndex 到此处并清为 -1，
@@ -29,6 +32,12 @@ struct Dx12Surface {
     // Main thread consumes this in acquireSurfaceImpl when async render thread is active
     // so IDXGISwapChain3::GetCurrentBackBufferIndex() never races with Present().
     std::atomic<int> cachedNextBackBufferIndex{-1};
+    // Multi-present-in-flight (MPI > 1) prediction: main thread advances modulo
+    // kSurfaceBufferCount so acquire never collapses back to waitForPendingPresents(0).
+    // Render thread verifies actual GetCurrentBackBufferIndex() after every Present()
+    // and raises bbIndexMismatch to force a one-frame drain + resync if needed.
+    std::atomic<int> predictedBbIdx{-1};
+    std::atomic<bool> bbIndexMismatch{false};
     // P6 诊断：最近一次 blit 写入的 back buffer 下标。present 后 currentImageIndex
     // 被重置为 -1（防 ResizeBuffers 误判），而 readback 需要读"本帧已 blit 的
     // buffer"才能看到真实画面——用 GetCurrentBackBufferIndex() 兜底会读到下一帧

@@ -30,8 +30,9 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
     gState.tier1 = tier1;
     gState.uiTexCapacity = tier1 ? kTier1UiTexCount : kMaxUiTextures;
 
-    gState.maxGlyphs = (maxGlyphs > 0) ? maxGlyphs : kDefaultMaxGlyphs;
-    gState.maxUiQuads = (maxUiQuads > 0) ? maxUiQuads : kDefaultMaxUiQuads;
+    const bool lowVram = dc.dedicatedVramBytes > 0 && dc.dedicatedVramBytes <= (2560ull * 1024 * 1024);
+    gState.maxGlyphs = (maxGlyphs > 0) ? maxGlyphs : (lowVram ? kDefaultMaxGlyphs / 2 : kDefaultMaxGlyphs);
+    gState.maxUiQuads = (maxUiQuads > 0) ? maxUiQuads : (lowVram ? kDefaultMaxUiQuads / 2 : kDefaultMaxUiQuads);
     gState.lastError.clear();
 
     // 1. Require dx12_scene universal root signature, bindlessHeap, and shared whiteTex.
@@ -113,7 +114,12 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
             return false;
         }
         gState.frameUniformPtr[s] = static_cast<uint8_t*>(cbvMapped);
+        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress();
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
+        for (UINT b = 0; b < kMaxGlyphBatchesPerFrame; ++b) {
+            gState.cachedGlyphOff[s][b] = UINT32_MAX;
+            gState.cachedGlyphCnt[s][b] = 0;
+        }
     }
 
     // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex)

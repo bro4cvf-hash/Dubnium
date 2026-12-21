@@ -18,19 +18,13 @@ bool dispatchAtlasUpdates(CommandContext* ctx,
     return dispatchAtlasUpdatesEx(ctx, atlasTex, mipLevel, updates, count, false);
 }
 
-bool dispatchAtlasUpdatesEx(CommandContext* ctx,
-                            Dx12Object* atlasTex,
-                            uint32_t mipLevel,
-                            const AnimSpriteUpdate* updates,
-                            uint32_t count,
-                            bool keepAtlasInUav) {
-    if (!ctx || !ctx->commandList || !atlasTex || !atlasTex->resource || !updates || count == 0) {
-        return false;
-    }
-
+static bool dispatchAtlasUpdatesLocked(CommandContext* ctx,
+                                       Dx12Object* atlasTex,
+                                       uint32_t mipLevel,
+                                       const AnimSpriteUpdate* updates,
+                                       uint32_t count,
+                                       bool keepAtlasInUav) {
     ID3D12Resource* atlasRes = atlasTex->resource.Get();
-
-    std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) {
         return false;
     }
@@ -43,7 +37,7 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         gState.batchAtlasRes == atlasRes;
 
     D3D12_RESOURCE_DESC atlasDesc{};
-    if (isContinuation && gState.cachedAtlasRes == atlasRes) {
+    if (gState.cachedAtlasRes == atlasRes) {
         atlasDesc = gState.cachedAtlasDesc;
     } else {
         atlasDesc = atlasRes->GetDesc();
@@ -193,10 +187,8 @@ bool dispatchAtlasUpdatesEx(CommandContext* ctx,
         st.interpPrefixContiguous && gState.psoStep != nullptr);
     ID3D12PipelineState* initialPso = allStep ? gState.psoStep.Get() : gState.pso.Get();
     if (!isContinuation) {
-        ID3D12DescriptorHeap* heaps[] = { scene::getBindlessHeap() };
-        list->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
-        list->SetComputeRootSignature(gState.rootSig.Get());
+        bindSingleDescHeap(ctx, scene::getBindlessHeap(), false);
+        bindComputeRootSig(ctx, gState.rootSig.Get());
         list->SetPipelineState(initialPso);
         list->SetComputeRootDescriptorTable(4, descGpu(kBindlessBase));
     } else {
@@ -270,6 +262,65 @@ void finalizeAtlas(CommandContext* ctx, Dx12Object* atlasTex) {
     gState.batchAtlasRes = nullptr;
 
     emitAtlasFinalizeBarrierLocked(ctx, atlasTex->resource.Get());
+}
+
+bool dispatchAtlasUpdatesEx(CommandContext* ctx,
+                            Dx12Object* atlasTex,
+                            uint32_t mipLevel,
+                            const AnimSpriteUpdate* updates,
+                            uint32_t count,
+                            bool keepAtlasInUav) {
+    if (!ctx || !ctx->commandList || !atlasTex || !atlasTex->resource || !updates || count == 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    return dispatchAtlasUpdatesLocked(ctx, atlasTex, mipLevel, updates, count, keepAtlasInUav);
+}
+
+bool dispatchAtlasMips(CommandContext* ctx,
+                       Dx12Object* atlasTex,
+                       const uint32_t* mipLevels,
+                       const uint32_t* counts,
+                       uint32_t mipCount,
+                       const AnimSpriteUpdate* updates,
+                       uint32_t totalUpdates) {
+    if (!ctx || !ctx->commandList || !atlasTex || !atlasTex->resource ||
+        !mipLevels || !counts || mipCount == 0 || !updates || totalUpdates == 0) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    if (!gState.ready) return false;
+    uint32_t offset = 0;
+    bool dispatchedAny = false;
+    for (uint32_t m = 0; m < mipCount; ++m) {
+        const uint32_t cnt = counts[m];
+        if (cnt == 0 || offset + cnt > totalUpdates) {
+            if (dispatchedAny && gState.batchActive && gState.batchAtlasRes == atlasTex->resource.Get()) {
+                gState.batchActive = false;
+                gState.batchCmdCtx = nullptr;
+                gState.batchCmdFence = UINT64_MAX;
+                gState.batchCmdSlot = UINT_MAX;
+                gState.batchAtlasRes = nullptr;
+                emitAtlasFinalizeBarrierLocked(ctx, atlasTex->resource.Get());
+            }
+            return false;
+        }
+        const bool keepOpen = (m + 1u < mipCount);
+        if (!dispatchAtlasUpdatesLocked(ctx, atlasTex, mipLevels[m], updates + offset, cnt, keepOpen)) {
+            if (dispatchedAny && gState.batchActive && gState.batchAtlasRes == atlasTex->resource.Get()) {
+                gState.batchActive = false;
+                gState.batchCmdCtx = nullptr;
+                gState.batchCmdFence = UINT64_MAX;
+                gState.batchCmdSlot = UINT_MAX;
+                gState.batchAtlasRes = nullptr;
+                emitAtlasFinalizeBarrierLocked(ctx, atlasTex->resource.Get());
+            }
+            return false;
+        }
+        dispatchedAny = true;
+        offset += cnt;
+    }
+    return dispatchedAny;
 }
 
 }  // namespace dx12mc::gpu_anim_tex

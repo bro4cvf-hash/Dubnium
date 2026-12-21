@@ -183,6 +183,9 @@ public final class Dx12Native {
      */
     public static native boolean dx12AsyncRenderBeginFrame(long ctx);
 
+    /** Combined begin-frame + wait-recording-ready + current queue fence (<0 means fallback). */
+    public static native long dx12AsyncRenderBeginFrameAndFence(long ctx);
+
     /**
      * 非阻塞：查询渲染线程是否已到达 "recording ready" 阶段。
      * 返回 true 表示主线程可以立即开始 push 绘制命令。

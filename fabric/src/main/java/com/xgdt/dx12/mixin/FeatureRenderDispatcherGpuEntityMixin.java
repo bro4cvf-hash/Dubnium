@@ -9,6 +9,8 @@ import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import com.xgdt.dx12.entity.GpuEntityConfig;
 import com.xgdt.dx12.entity.GpuEntityManager;
+import java.util.Collection;
+import java.util.function.Predicate;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeStorage;
@@ -23,6 +25,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
@@ -79,6 +82,20 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
 
         @Unique
         private static boolean dx12_translucentErrorLogged;
+
+        @SuppressWarnings("unchecked")
+        @Redirect(
+                method = "clearGroups",
+                at = @At(
+                        value = "INVOKE",
+                        target = "Ljava/util/Collection;removeIf(Ljava/util/function/Predicate;)Z"),
+                remap = false)
+        private static boolean dx12_clearGroupsFast(Collection<?> groups, Predicate<?> filter) {
+            if (groups.isEmpty()) {
+                return false;
+            }
+            return groups.removeIf((Predicate<Object>) filter);
+        }
 
         @Inject(method = "executeSolid", at = @At("RETURN"), remap = false)
         private void dx12_gpuEntitiesFlushSolid(CallbackInfo ci) {

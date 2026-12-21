@@ -105,40 +105,27 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     @Nullable Dx12CompiledRenderPipeline pipeline() { return this.pipeline; }
     void invalidateEncoderDescriptors() { if (this.encoder != null) this.encoder.invalidateDescriptorCache(); }
 
-    void invalidateCachedState() {
-        if (this.encoder != null) this.encoder.invalidatePipelineCache();
-        this.lastPipelineHandle = 0L;
-        this.lastUseDepth = false;
+    private void clearLocalCache() {
+        this.lastPipelineHandle = 0L; this.lastUseDepth = false;
         java.util.Arrays.fill(this.lastVbHandles, 0L);
         java.util.Arrays.fill(this.lastVbOffsets, -1L);
         java.util.Arrays.fill(this.lastVbStrides, 0);
-        this.lastIbHandle = 0L;
-        this.lastIbType = -1;
+        this.lastIbHandle = 0L; this.lastIbType = -1;
+    }
+
+    void invalidateCachedState() {
+        if (this.encoder != null) this.encoder.invalidatePipelineCache();
+        else clearLocalCache();
         this.hasScissor = false;
         this.bindings.anyDescriptorDirty = true;
     }
 
     void reset(@Nullable RenderArea renderArea, int outputWidth, int outputHeight,
         boolean hasDepth, long colorTargetHandle, boolean flipY) {
-        this.renderArea = renderArea;
-        this.outputWidth = outputWidth;
-        this.outputHeight = outputHeight;
-        this.hasDepth = hasDepth;
-        this.colorTargetHandle = colorTargetHandle;
-        this.flipY = flipY;
-        this.pushedDebugGroups = 0;
-        this.pipeline = null;
-        this.bindings.reset();
-        this.hasScissor = false;
-        if (this.encoder == null) {
-            this.lastPipelineHandle = 0L;
-            this.lastUseDepth = false;
-            java.util.Arrays.fill(this.lastVbHandles, 0L);
-            java.util.Arrays.fill(this.lastVbOffsets, -1L);
-            java.util.Arrays.fill(this.lastVbStrides, 0);
-            this.lastIbHandle = 0L;
-            this.lastIbType = -1;
-        }
+        this.renderArea = renderArea; this.outputWidth = outputWidth; this.outputHeight = outputHeight;
+        this.hasDepth = hasDepth; this.colorTargetHandle = colorTargetHandle; this.flipY = flipY;
+        this.pushedDebugGroups = 0; this.pipeline = null; this.bindings.reset(); this.hasScissor = false;
+        if (this.encoder == null) clearLocalCache();
     }
 
     void clearPassRefs() {
@@ -258,7 +245,12 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         if (!Dx12Native.dx12SetVertexBuffer(this.ctx, slot, handle, vbOffset, stride)) {
             throw new IllegalStateException("dx12SetVertexBuffer failed");
         }
-        if (slot >= 0 && slot < vbH.length) { vbH[slot] = handle; vbO[slot] = vbOffset; vbS[slot] = stride; }
+        if (slot >= 0 && slot < vbH.length) {
+            vbH[slot] = handle; vbO[slot] = vbOffset; vbS[slot] = stride;
+            if (this.encoder != null && slot > this.encoder.maxBoundVbSlot) {
+                this.encoder.maxBoundVbSlot = slot;
+            }
+        }
     }
 
     @Override

@@ -208,9 +208,17 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         }
         ctx.device->CreateRenderTargetView(s->backBuffers[i].Get(), nullptr, rtv);
     }
+    if (s->backBuffers[0]) {
+        const D3D12_RESOURCE_DESC bbDesc = s->backBuffers[0]->GetDesc();
+        s->bbFormat = bbDesc.Format;
+        s->bbMipLevels = bbDesc.MipLevels;
+        s->bbSampleCount = static_cast<UINT16>(bbDesc.SampleDesc.Count);
+    }
     // Initialize single-owner backbuffer index cache while render thread & present are drained.
-    s->cachedNextBackBufferIndex.store(
-        static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
+    const int initBbIdx = static_cast<int>(s->swapChain->GetCurrentBackBufferIndex());
+    s->cachedNextBackBufferIndex.store(initBbIdx, std::memory_order_release);
+    s->predictedBbIdx.store(initBbIdx, std::memory_order_release);
+    s->bbIndexMismatch.store(false, std::memory_order_release);
     // P35：配置完成后才设为 active surface，确保渲染线程不会在 backBuffers 未就绪时 acquire。
     setActiveSurface(s);
     dbgLogInfo("configureSurface: registered active surface=%p bbCount=%u", (void*)s,

@@ -47,6 +47,8 @@ std::atomic<bool> gDestroyStop{false};
 std::atomic<bool> gMaintTickPending{false};
 std::atomic<bool> gPsoFlushPending{false};
 std::atomic<bool> gDestroyProfPending{false};
+P3ProfSnapshot gP3ProfStaging{};
+std::atomic<bool> gP3ProfPending{false};
 std::atomic<uint64_t> gMaintTickFrame{0};
 std::atomic<double> gLastBeginCmdWaitMs{0.0};
 std::mutex gDestroyLifecycleMutex;

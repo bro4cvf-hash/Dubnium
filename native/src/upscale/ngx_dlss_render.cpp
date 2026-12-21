@@ -50,6 +50,7 @@ void ngxDlssSetConfig(const NgxDlssConfig& cfg) {
             // 已经不该显示的生成帧。
             std::lock_guard<std::mutex> lk(gDlssPendingMtx);
             gDlssPending.clear();
+            gDlssPendingNonEmpty.store(false, std::memory_order_release);
         }
         dbgLog("DLSS config: sr=%d quality=%d preset=%d fg=%d frames=%d",
             (int)gDlssCfg.srEnabled, gDlssCfg.quality, gDlssCfg.preset,
@@ -207,6 +208,7 @@ void ngxRenderShutdown() {
     {
         std::lock_guard<std::mutex> lk(gDlssPendingMtx);
         gDlssPending.clear();
+        gDlssPendingNonEmpty.store(false, std::memory_order_release);
     }
     dlssReleaseFeatures();
     dlssReleaseSlotResources();

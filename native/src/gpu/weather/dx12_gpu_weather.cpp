@@ -83,7 +83,12 @@ bool init(uint32_t maxColumns) {
             return false;
         }
         gState.frameUniformPtr[s] = static_cast<uint8_t*>(cbvMapped);
+        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress();
         std::memset(gState.frameUniformPtr[s], 0, static_cast<size_t>(cbvBytes));
+        for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
+            gState.cachedColOffset[s][b] = UINT32_MAX;
+            gState.cachedColCount[s][b] = 0;
+        }
     }
 
     // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex)
@@ -215,16 +220,21 @@ bool renderColumns(CommandContext* ctx,
 
         UINT base = batchDescBase(slot, batchIdx);
 
-        // t0: StructuredBuffer<GpuWeatherColumn> slice for this batch
-        D3D12_SHADER_RESOURCE_VIEW_DESC colSrv{};
-        colSrv.Format = DXGI_FORMAT_UNKNOWN;
-        colSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        colSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        colSrv.Buffer.FirstElement = colOffset;
-        colSrv.Buffer.NumElements = drawCount;
-        colSrv.Buffer.StructureByteStride = sizeof(GpuWeatherColumn);
-        dev->CreateShaderResourceView(gState.columnBuf[slot].Get(), &colSrv,
-            descCpu(base + kDescColumns));
+        // t0: StructuredBuffer<GpuWeatherColumn> slice for this batch (cached per slot/batch)
+        if (gState.cachedColOffset[slot][batchIdx] != colOffset ||
+            gState.cachedColCount[slot][batchIdx] != drawCount) {
+            D3D12_SHADER_RESOURCE_VIEW_DESC colSrv{};
+            colSrv.Format = DXGI_FORMAT_UNKNOWN;
+            colSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+            colSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+            colSrv.Buffer.FirstElement = colOffset;
+            colSrv.Buffer.NumElements = drawCount;
+            colSrv.Buffer.StructureByteStride = sizeof(GpuWeatherColumn);
+            dev->CreateShaderResourceView(gState.columnBuf[slot].Get(), &colSrv,
+                descCpu(base + kDescColumns));
+            gState.cachedColOffset[slot][batchIdx] = colOffset;
+            gState.cachedColCount[slot][batchIdx] = drawCount;
+        }
 
         // t1: weather Texture2D (rain.png / snow.png), cached per slot/batch
         const uint64_t weatherKey = (weatherTex && weatherTex->cpuHandle.ptr != 0)
@@ -262,45 +272,27 @@ bool renderColumns(CommandContext* ctx,
         rootSig = gState.rootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.psos[hdIdx][rzIdx].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuWeatherFrameUniforms);
         batchDescGpu = descGpu(base);
     }
 
-    // Lock-free command recording: targeted invalidation.
-    {
-        ID3D12DescriptorHeap* heaps[] = { bindlessHeap };
-        list->SetDescriptorHeaps(1, heaps);
-        ctx->drawHeapBound = false;
-    }
+    // Lock-free command recording: cached heap/rootSig/viewport/scissor/topology.
+    bindSingleDescHeap(ctx, bindlessHeap, false);
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
-    ctx->topologyCacheValid = false;
-    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
-    if (width > 0 && height > 0) {
-        ctx->viewportCacheValid = false;
-        ctx->scissorCacheValid = false;
-    }
 
-    list->SetGraphicsRootSignature(rootSig);
+    bindGraphicsRootSig(ctx, rootSig);
     list->SetPipelineState(pso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, static_cast<LONG>(width), static_cast<LONG>(height) };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+    bindViewportAndScissor(ctx, width, height);
 
     list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
     list->SetGraphicsRootDescriptorTable(2, batchDescGpu);
-    list->DrawInstanced(6, drawCount, 0, 0);
+    list->DrawInstanced(4, drawCount, 0, 0);
 
     return true;
 }

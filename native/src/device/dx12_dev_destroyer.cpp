@@ -71,6 +71,7 @@ static void backgroundDestroyerFunc() {
         bool doMaint = false;
         bool doPsoFlush = false;
         bool doProf = false;
+        bool doP3Prof = false;
         uint64_t maintFrame = 0;
 
         {
@@ -81,6 +82,7 @@ static void backgroundDestroyerFunc() {
                        !gHeapDestroyQueue.empty() ||
                        !gResourceDestroyQueue.empty() ||
                        gPsoFlushPending.load(std::memory_order_relaxed) ||
+                       gP3ProfPending.load(std::memory_order_relaxed) ||
                        gMaintTickPending.load(std::memory_order_relaxed);
             });
             if (!gDestroyQueue.empty()) {
@@ -95,13 +97,16 @@ static void backgroundDestroyerFunc() {
             if (gPsoFlushPending.exchange(false, std::memory_order_relaxed)) {
                 doPsoFlush = true;
             }
+            if (gP3ProfPending.load(std::memory_order_acquire)) {
+                doP3Prof = true;
+            }
             if (gMaintTickPending.exchange(false, std::memory_order_acq_rel)) {
                 doMaint = true;
                 maintFrame = gMaintTickFrame.load(std::memory_order_relaxed);
                 doProf = gDestroyProfPending.exchange(false, std::memory_order_relaxed);
             }
             if (gDestroyStop.load(std::memory_order_acquire) &&
-                localObjs.empty() && localHeaps.empty() && localResources.empty() && !doMaint && !doPsoFlush) {
+                localObjs.empty() && localHeaps.empty() && localResources.empty() && !doMaint && !doPsoFlush && !doP3Prof) {
                 break;
             }
         }
@@ -120,6 +125,50 @@ static void backgroundDestroyerFunc() {
 
         if (doPsoFlush && !gDestroyStop.load(std::memory_order_acquire)) {
             psocache::flushIfDirty(5000);
+        }
+
+        if (doP3Prof) {
+            P3ProfSnapshot snap = gP3ProfStaging;
+            gP3ProfPending.store(false, std::memory_order_release);
+            const double inv = 1.0 / (double)kP3ProfWindow;
+            auto calcStats = [](float* buf, float& p50, float& p95, float& p99, float& p999, float& mx) {
+                std::sort(buf, buf + kP3ProfWindow);
+                p50  = buf[kP3ProfWindow / 2];
+                p95  = buf[(kP3ProfWindow * 95) / 100];
+                p99  = buf[(kP3ProfWindow * 99) / 100];
+                p999 = buf[(kP3ProfWindow * 999) / 1000];
+                mx   = buf[kP3ProfWindow - 1];
+            };
+            float wp50, wp95, wp99, wp999, wmax;
+            float ip50, ip95, ip99, ip999, imax;
+            float ep50, ep95, ep99, ep999, emax;
+            float pp50, pp95, pp99, pp999, pmax;
+            float tp50, tp95, tp99, tp999, tmax;
+            float bp50, bp95, bp99, bp999, bmax;
+            calcStats(snap.waitBuf, wp50, wp95, wp99, wp999, wmax);
+            calcStats(snap.idleWaitBuf, ip50, ip95, ip99, ip999, imax);
+            calcStats(snap.execBuf, ep50, ep95, ep99, ep999, emax);
+            calcStats(snap.presentBuf, pp50, pp95, pp99, pp999, pmax);
+            calcStats(snap.totalBuf, tp50, tp95, tp99, tp999, tmax);
+            calcStats(snap.beginWaitBuf, bp50, bp95, bp99, bp999, bmax);
+            const double low1Fps  = (tp99  > 0.0001f) ? (1000.0 / (double)tp99)  : 0.0;
+            const double low01Fps = (tp999 > 0.0001f) ? (1000.0 / (double)tp999) : 0.0;
+            dbgLog("P3-native prof n=%zu: "
+                "waitCmd(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "idleWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "exec(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "present(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "beginCmdWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "total(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
+                "1%%low=%.1ffps 0.1%%low=%.1ffps",
+                kP3ProfWindow,
+                snap.waitCmdMs * inv, wp50, wp95, wp99, wp999, wmax,
+                snap.idleWaitMs * inv, ip50, ip95, ip99, ip999, imax,
+                snap.submitMs * inv, ep50, ep95, ep99, ep999, emax,
+                snap.presentMs * inv, pp50, pp95, pp99, pp999, pmax,
+                snap.beginWaitMs * inv, bp50, bp95, bp99, bp999, bmax,
+                snap.totalMs * inv, tp50, tp95, tp99, tp999, tmax,
+                low1Fps, low01Fps);
         }
 
         if (doMaint && !gDestroyStop.load(std::memory_order_acquire)) {
@@ -221,6 +270,7 @@ void stopAndJoinDestroyer() {
     gMaintTickPending.store(false, std::memory_order_relaxed);
     gPsoFlushPending.store(false, std::memory_order_relaxed);
     gDestroyProfPending.store(false, std::memory_order_relaxed);
+    gP3ProfPending.store(false, std::memory_order_relaxed);
 }
 
 }  // namespace dx12mc::dev

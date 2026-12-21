@@ -185,12 +185,11 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
         uint dst = sSolidBase + localSolidBase + s;
         if (dst < maxSolidArgs) {
             GpuTerrainDrawCmd cmd;
-            cmd.sectionIdx = idx;
             cmd.indexCountPerInstance = solidRunQuads[s] * 6u;
             cmd.instanceCount = 1u;
             cmd.startIndexLocation = 0u;
             cmd.baseVertexLocation = (int)solidRunStart[s];
-            cmd.startInstanceLocation = 0u;
+            cmd.startInstanceLocation = idx;
             gSolidArgs[dst] = cmd;
         }
     }
@@ -198,12 +197,11 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
         uint dst = sCutoutBase + localCutoutBase + c;
         if (dst < maxCutoutArgs) {
             GpuTerrainDrawCmd cmd;
-            cmd.sectionIdx = idx;
             cmd.indexCountPerInstance = cutoutRunQuads[c] * 6u;
             cmd.instanceCount = 1u;
             cmd.startIndexLocation = 0u;
             cmd.baseVertexLocation = (int)cutoutRunStart[c];
-            cmd.startInstanceLocation = 0u;
+            cmd.startInstanceLocation = idx;
             gCutoutArgs[dst] = cmd;
         }
     }
@@ -212,12 +210,11 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
         uint dst = sTranslucentBase + localTranslucentBase;
         if (dst < maxTranslucentArgs) {
             GpuTerrainDrawCmd cmd;
-            cmd.sectionIdx = idx;
             cmd.indexCountPerInstance = translucentQuads * 6u;
             cmd.instanceCount = 1u;
             cmd.startIndexLocation = 0u;
             cmd.baseVertexLocation = (int)translucentStart;
-            cmd.startInstanceLocation = 0u;
+            cmd.startInstanceLocation = idx;
             gTranslucentArgs[dst] = cmd;
             gTranslucentSortKeys[dst] = uint2(translucentKey, dst);
         }

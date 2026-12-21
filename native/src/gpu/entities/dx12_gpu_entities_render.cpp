@@ -241,10 +241,10 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         vertexArena = gState.vertexArena.Get();
         indexArena = gState.indexArena.Get();
         indirectRing = gState.indirectArgRing[slot].Get();
-        frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
+        frameCbvAddr = gState.frameUniformGpuVa[slot] +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuEntityFrameUniforms);
-        vbAddr = vertexArena->GetGPUVirtualAddress();
-        ibAddr = indexArena->GetGPUVirtualAddress();
+        vbAddr = gState.vertexArenaGpuVa;
+        ibAddr = gState.indexArenaGpuVa;
         vbSize = static_cast<UINT>(static_cast<uint64_t>(gState.maxArenaVertices) * sizeof(GpuEntityVertex));
         ibSize = static_cast<UINT>(static_cast<uint64_t>(gState.maxArenaIndices) * sizeof(uint32_t));
         frameDescGpu = descGpu(base);
@@ -254,15 +254,9 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     // 6. Lock-free command recording.
     if (!ensureEntitiesHeapBound(ctx)) return;
 
-    list->SetGraphicsRootSignature(rootSig);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, width, height };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindGraphicsRootSig(ctx, rootSig);
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, static_cast<UINT>(width), static_cast<UINT>(height));
 
     const UINT constRootIdx = useUnivRootSig ? 0u : 1u;
     if (useUnivRootSig) {
@@ -327,9 +321,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
     ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    for (int i = 0; i < 16; ++i) {
-        ctx->rootCbvCacheValid[i] = false;
-    }
+    ctx->rootCbvCacheValid[useUnivRootSig ? 1 : 0] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
     if (width > 0 && height > 0) {

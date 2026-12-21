@@ -159,47 +159,22 @@ void renderThreadFinishFrame(
         sProfTotalMs += totMs;
         sProfBeginWaitMs += bwMs;
         if (++sProfFrames % kProfWindow == 0) {
-            const double inv = 1.0 / (double)kProfWindow;
-            auto calcStats = [](const float* src, float& p50, float& p95, float& p99, float& p999, float& mx) {
-                float tmp[kProfWindow];
-                std::memcpy(tmp, src, sizeof(tmp));
-                std::sort(tmp, tmp + kProfWindow);
-                p50  = tmp[kProfWindow / 2];
-                p95  = tmp[(kProfWindow * 95) / 100];
-                p99  = tmp[(kProfWindow * 99) / 100];
-                p999 = tmp[(kProfWindow * 999) / 1000];
-                mx   = tmp[kProfWindow - 1];
-            };
-            float wp50, wp95, wp99, wp999, wmax;
-            float ip50, ip95, ip99, ip999, imax;
-            float ep50, ep95, ep99, ep999, emax;
-            float pp50, pp95, pp99, pp999, pmax;
-            float tp50, tp95, tp99, tp999, tmax;
-            float bp50, bp95, bp99, bp999, bmax;
-            calcStats(sProfWaitBuf, wp50, wp95, wp99, wp999, wmax);
-            calcStats(sProfIdleWaitBuf, ip50, ip95, ip99, ip999, imax);
-            calcStats(sProfExecBuf, ep50, ep95, ep99, ep999, emax);
-            calcStats(sProfPresentBuf, pp50, pp95, pp99, pp999, pmax);
-            calcStats(sProfTotalBuf, tp50, tp95, tp99, tp999, tmax);
-            calcStats(sProfBeginWaitBuf, bp50, bp95, bp99, bp999, bmax);
-            const double low1Fps  = (tp99  > 0.0001f) ? (1000.0 / (double)tp99)  : 0.0;
-            const double low01Fps = (tp999 > 0.0001f) ? (1000.0 / (double)tp999) : 0.0;
-            dbgLog("P3-native prof n=%zu: "
-                "waitCmd(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "idleWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "exec(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "present(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "beginCmdWait(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "total(avg=%.2f p50=%.2f p95=%.2f p99=%.2f p99.9=%.2f max=%.2f)ms "
-                "1%%low=%.1ffps 0.1%%low=%.1ffps",
-                kProfWindow,
-                sProfWaitCmdMs * inv, wp50, wp95, wp99, wp999, wmax,
-                sProfIdleWaitMs * inv, ip50, ip95, ip99, ip999, imax,
-                sProfSubmitMs * inv, ep50, ep95, ep99, ep999, emax,
-                sProfPresentMs * inv, pp50, pp95, pp99, pp999, pmax,
-                sProfBeginWaitMs * inv, bp50, bp95, bp99, bp999, bmax,
-                sProfTotalMs * inv, tp50, tp95, tp99, tp999, tmax,
-                low1Fps, low01Fps);
+            if (!gP3ProfPending.load(std::memory_order_acquire)) {
+                gP3ProfStaging.waitCmdMs = sProfWaitCmdMs;
+                gP3ProfStaging.idleWaitMs = sProfIdleWaitMs;
+                gP3ProfStaging.submitMs = sProfSubmitMs;
+                gP3ProfStaging.presentMs = sProfPresentMs;
+                gP3ProfStaging.totalMs = sProfTotalMs;
+                gP3ProfStaging.beginWaitMs = sProfBeginWaitMs;
+                std::memcpy(gP3ProfStaging.waitBuf, sProfWaitBuf, sizeof(sProfWaitBuf));
+                std::memcpy(gP3ProfStaging.idleWaitBuf, sProfIdleWaitBuf, sizeof(sProfIdleWaitBuf));
+                std::memcpy(gP3ProfStaging.execBuf, sProfExecBuf, sizeof(sProfExecBuf));
+                std::memcpy(gP3ProfStaging.presentBuf, sProfPresentBuf, sizeof(sProfPresentBuf));
+                std::memcpy(gP3ProfStaging.totalBuf, sProfTotalBuf, sizeof(sProfTotalBuf));
+                std::memcpy(gP3ProfStaging.beginWaitBuf, sProfBeginWaitBuf, sizeof(sProfBeginWaitBuf));
+                gP3ProfPending.store(true, std::memory_order_release);
+                gDestroyCv.notify_one();
+            }
             sProfWaitCmdMs = sProfIdleWaitMs = sProfSubmitMs = sProfPresentMs = sProfTotalMs = sProfBeginWaitMs = 0.0;
         }
     }
@@ -208,12 +183,12 @@ void renderThreadFinishFrame(
         s->cachedNextBackBufferIndex.store(
             static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
     }
-    {
+    const UINT64 presentedNow = gPresentedFramesAtomic.fetch_add(1, std::memory_order_seq_cst) + 1;
+    if (gPresentWaiters.load(std::memory_order_acquire) > 0) {
         std::lock_guard<std::mutex> lk(gPresentMtx);
-        ++gPresentedFrames;
-        gPresentedFramesAtomic.store(gPresentedFrames, std::memory_order_release);
+        gPresentedFrames = presentedNow;
+        gPresentCv.notify_all();
     }
-    gPresentCv.notify_all();
 
     if (!dlssPresented.empty()) {
         UINT64 pv = signalQueueFence();
@@ -248,16 +223,16 @@ void renderThreadFinishFrame(
         const uint64_t t = gSpscRing.tail.load(std::memory_order_relaxed);
         const uint64_t h = gSpscRing.head.load(std::memory_order_acquire);
         const uint64_t queued = (h >= t) ? (h - t) : 0;
-        return queued == 0 || (queued <= 1 && gPresentedFrames > 0 && (gPresentedFrames % 60) == 0);
+        return queued == 0 || (queued <= 1 && presentedNow > 0 && (presentedNow % 60) == 0);
     }();
     if (allowFlushDeletes) {
         flushPendingDeletes(/*force=*/false, /*timeBudgeted=*/true);
     }
-    if (gPresentedFrames > 0 && (gPresentedFrames % 60) == 0) {
+    if (presentedNow > 0 && (presentedNow % 60) == 0) {
         gPsoFlushPending.store(true, std::memory_order_relaxed);
-        if ((gPresentedFrames % 120) == 0) {
-            gMaintTickFrame.store(gPresentedFrames, std::memory_order_relaxed);
-            if (sProf && (gPresentedFrames % 600) == 0) {
+        if ((presentedNow % 120) == 0) {
+            gMaintTickFrame.store(presentedNow, std::memory_order_relaxed);
+            if (sProf && (presentedNow % 600) == 0) {
                 gDestroyProfPending.store(true, std::memory_order_relaxed);
             }
             gMaintTickPending.store(true, std::memory_order_release);

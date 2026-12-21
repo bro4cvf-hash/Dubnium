@@ -35,6 +35,7 @@ void clearCountsForEmptySceneLocked(CommandContext* ctx) {
             D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT);
         gState.countsZeroed = true;
         gState.translucentSortValid = false;
+        gState.indirectCullValid = false;
     }
 }
 

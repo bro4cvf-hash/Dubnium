@@ -47,7 +47,7 @@ public final class BackgroundVertexCopy {
     private volatile boolean shutdown = false;
     private volatile Throwable lastError = null;
     private volatile boolean lastDispatchWokeWorker = false;
-    private Thread workerThread;
+    private volatile Thread workerThread;
 
     public BackgroundVertexCopy() {
         this(MemoryUtil::memCopy);
@@ -100,9 +100,7 @@ public final class BackgroundVertexCopy {
     }
 
     boolean hasStartedWorker() {
-        synchronized (this.threadLock) {
-            return this.workerThread != null;
-        }
+        return this.workerThread != null;
     }
 
     /**
@@ -143,10 +141,7 @@ public final class BackgroundVertexCopy {
         }
         ensureWorkerStarted();
         this.state.set(QUEUED);
-        Thread t;
-        synchronized (this.threadLock) {
-            t = this.workerThread;
-        }
+        Thread t = this.workerThread;
         if (t != null) {
             LockSupport.unpark(t);
             this.lastDispatchWokeWorker = true;

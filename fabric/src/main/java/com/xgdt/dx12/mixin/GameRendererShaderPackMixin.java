@@ -7,6 +7,7 @@ import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12LodRenderer;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.dx12.Dx12ShaderPackRenderer;
+import com.xgdt.dx12.dx12.Dx12WorldProf;
 import com.xgdt.dx12.dx12.OfflineRender;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
@@ -91,8 +92,16 @@ public class GameRendererShaderPackMixin {
         }
         // 深度尚未被原版清除：先让 DLSS 捕获世界深度并生成相机运动矢量，
         // 再补远视距 LOD（只读深度做遮挡、自身写深度），最后执行光影 pass 链。
+        Dx12WorldProf.begin(Dx12WorldProf.SHADER_PACK_HOOK);
+        Dx12WorldProf.begin(Dx12WorldProf.DLSS_CAPTURE);
         DlssFrameCapture.captureWorldDepth();
+        Dx12WorldProf.end(Dx12WorldProf.DLSS_CAPTURE);
+        Dx12WorldProf.begin(Dx12WorldProf.LOD_RENDER);
         Dx12LodRenderer.getInstance().renderFrame();
+        Dx12WorldProf.end(Dx12WorldProf.LOD_RENDER);
+        Dx12WorldProf.begin(Dx12WorldProf.SHADER_PACK);
         Dx12ShaderPackRenderer.getInstance().renderFrame();
+        Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK);
+        Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK_HOOK);
     }
 }

@@ -16,7 +16,7 @@ public abstract class GuiRenderStateNodePresizeMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;"),
             remap = false)
     private ArrayList<?> dx12_presizeElementStates() {
-        return new ArrayList<>(64);
+        return new ArrayList<>(8);
     }
 
     @Redirect(
@@ -24,7 +24,7 @@ public abstract class GuiRenderStateNodePresizeMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;"),
             remap = false)
     private ArrayList<?> dx12_presizeTextStates() {
-        return new ArrayList<>(16);
+        return new ArrayList<>(4);
     }
 
     @Redirect(
@@ -32,6 +32,6 @@ public abstract class GuiRenderStateNodePresizeMixin {
             at = @At(value = "NEW", target = "()Ljava/util/ArrayList;"),
             remap = false)
     private ArrayList<?> dx12_presizeGlyphStates() {
-        return new ArrayList<>(64);
+        return new ArrayList<>(8);
     }
 }

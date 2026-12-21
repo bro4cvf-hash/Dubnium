@@ -40,5 +40,8 @@ public final class Dx12GpuAnimTexNative {
     public static native boolean dispatchAtlasUpdatesEx(long cmdCtx, long atlasTexHandle, int mipLevel,
                                                         ByteBuffer updates, int offset, int count,
                                                         boolean keepAtlasInUav);
+    public static native boolean dispatchAtlasMips(long cmdCtx, long atlasTexHandle,
+                                                   int[] mipLevels, int[] counts, int mipCount,
+                                                   ByteBuffer updates, int offset, int totalUpdates);
     public static native void finalizeAtlas(long cmdCtx, long atlasTexHandle);
 }

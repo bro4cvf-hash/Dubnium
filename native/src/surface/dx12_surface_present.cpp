@@ -42,14 +42,16 @@ bool acquireSurfaceImpl(Dx12Surface* s, bool waitPresents, std::string& err) {
         waitPresents && gRenderRunning.load(std::memory_order_acquire);
     int cachedIdx = -1;
     if (waitPresents) {
-        // Phase 4A: default to 1 present in flight when single-owner DX12 Render handles
-        // Submit + Present (overlapping CPU recording with the previous frame's Present()).
-        // Override via DX12_MAX_PRESENT_INFLIGHT (e.g. 0, 1, 2).
+        // Phase 4A / Step 3B: default to 1 present in flight on same-adapter/desktop GPUs
+        // (RTX 5060 invariant), and auto-default to 3 on MUXless hybrid dGPUs (0 DXGI outputs).
+        // Override via DX12_MAX_PRESENT_INFLIGHT (e.g. 0, 1, 2, 3, 4).
         static const UINT sMaxPresentInFlight = []() -> UINT {
             const char* env = std::getenv("DX12_MAX_PRESENT_INFLIGHT");
-            if (!env || !*env) return 1u;
-            int v = std::atoi(env);
-            return (v >= 0) ? static_cast<UINT>(v) : 1u;
+            if (env && *env) {
+                int v = std::atoi(env);
+                return (v >= 0) ? static_cast<UINT>(v) : 1u;
+            }
+            return deviceContextForJni().isHybridAdapter ? 3u : 1u;
         }();
         // Avoid redundant double-gate: when sMaxPresentInFlight == 0,
         // waitForPendingPresentsBounded(0) already strictly gates on Present completion
@@ -57,16 +59,40 @@ bool acquireSurfaceImpl(Dx12Surface* s, bool waitPresents, std::string& err) {
         // when multi-frame present-in-flight pacing is explicitly enabled.
         syncWaitableFrameLatency(s);
         if (singleOwnerLive) {
-            // Single-owner fast path: if the previous frame's Present() already published
-            // the next backbuffer index, skip WaitForSingleObjectEx and
-            // waitForPendingPresentsBounded to avoid double/triple-gating on MC's main thread.
-            cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
-            if (cachedIdx < 0) {
-                waitForPendingPresentsBounded(0);
+            if (sMaxPresentInFlight <= 1u) {
                 cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
+                if (cachedIdx < 0) {
+                    waitForPendingPresentsBounded(0);
+                    cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
+                }
+            } else {
+                // True MPI > 1 pipelining: predict next backbuffer index modulo kSurfaceBufferCount
+                // so main thread doesn't collapse to waitForPendingPresentsBounded(0) while the
+                // previous frame's cross-adapter Present() is still executing on DX12 Render.
+                if (s->bbIndexMismatch.load(std::memory_order_acquire)) {
+                    waitForPendingPresentsBounded(0);
+                    s->bbIndexMismatch.store(false, std::memory_order_release);
+                    const int resyncIdx = s->cachedNextBackBufferIndex.load(std::memory_order_acquire);
+                    s->predictedBbIdx.store(resyncIdx >= 0 ? resyncIdx : static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()),
+                        std::memory_order_release);
+                }
+                waitForPendingPresentsBounded(sMaxPresentInFlight);
+                const int bbCountLocal = static_cast<int>(s->backBuffers.size());
+                int pred = s->predictedBbIdx.load(std::memory_order_relaxed);
+                if (bbCountLocal > 0 && pred >= 0 && pred < bbCountLocal) {
+                    cachedIdx = pred;
+                    s->predictedBbIdx.store((pred + 1) % bbCountLocal, std::memory_order_release);
+                } else {
+                    waitForPendingPresentsBounded(0);
+                    cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
+                    if (cachedIdx >= 0 && bbCountLocal > 0) {
+                        s->predictedBbIdx.store((cachedIdx + 1) % bbCountLocal, std::memory_order_release);
+                    }
+                }
             }
         } else {
-            if (sMaxPresentInFlight > 0 &&
+            if (gRenderRunning.load(std::memory_order_acquire) &&
+                sMaxPresentInFlight > 0 &&
                 s->waitableObjectEnabled && s->frameLatencyWaitableObject) {
                 WaitForSingleObjectEx(s->frameLatencyWaitableObject, 100, FALSE);
             }
@@ -184,8 +210,15 @@ void presentSurfaceInternal(Dx12Surface* s, bool immediate, int overrideImageInd
     }
     HRESULT hr = s->swapChain->Present(syncInterval, flags);
     if (SUCCEEDED(hr)) {
-        s->cachedNextBackBufferIndex.store(
-            static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
+        const int actualNext = static_cast<int>(s->swapChain->GetCurrentBackBufferIndex());
+        s->cachedNextBackBufferIndex.store(actualNext, std::memory_order_release);
+        const int bbCountLocal = static_cast<int>(s->backBuffers.size());
+        if (overrideImageIndex >= 0 && bbCountLocal > 0) {
+            const int expectedNext = (presentImageIndex + 1) % bbCountLocal;
+            if (actualNext != expectedNext) {
+                s->bbIndexMismatch.store(true, std::memory_order_release);
+            }
+        }
         gPresentedFramesTotal.fetch_add(1, std::memory_order_relaxed);
         if (immediate) {
             gPresentedFramesGenerated.fetch_add(1, std::memory_order_relaxed);

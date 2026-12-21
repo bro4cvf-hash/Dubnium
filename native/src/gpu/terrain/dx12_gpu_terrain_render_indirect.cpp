@@ -9,7 +9,7 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
     uint64_t atlasCpuPtr, uint64_t lightmapCpuPtr, UINT slot, UINT tableIdx, UINT baseOff,
     bool tableWrapped, bool hasDepth, int revZ, int flipYIdx, int width, int height,
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr) {
-    if (!gState.indexBuffer || !gState.countBuffer || !gState.cmdSig || !gState.univRootSig) return;
+    if (!gState.indexBuffer || !gState.sectionIdBuffer || !gState.countBuffer || !gState.cmdSig || !gState.univRootSig) return;
     if (gState.vertexStride == 0) return;
 
     DeviceContext& dc = deviceContextForJni();
@@ -18,6 +18,10 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
 
     transitionBuf(list, gState.vertexArena.Get(), gState.vertexState,
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    if (gState.sectionIdBuffer) {
+        transitionBuf(list, gState.sectionIdBuffer.Get(), gState.sectionIdState,
+            D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    }
     transitionBuf(list, gState.indexBuffer.Get(), gState.indexState,
         D3D12_RESOURCE_STATE_INDEX_BUFFER);
     transitionBuf(list, gState.sectionBuffer.Get(), gState.sectionState,
@@ -60,39 +64,20 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
 
     if (!ensureTerrainHeapBound(ctx)) return;
 
-    list->SetGraphicsRootSignature(gState.univRootSig.Get());
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
+    bindGraphicsRootSig(ctx, gState.univRootSig.Get());
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, width, height };
-        if (!ctx->viewportCacheValid ||
-            ctx->viewportCache.TopLeftX != vp.TopLeftX ||
-            ctx->viewportCache.TopLeftY != vp.TopLeftY ||
-            ctx->viewportCache.Width != vp.Width ||
-            ctx->viewportCache.Height != vp.Height ||
-            ctx->viewportCache.MinDepth != vp.MinDepth ||
-            ctx->viewportCache.MaxDepth != vp.MaxDepth) {
-            list->RSSetViewports(1, &vp);
-            ctx->viewportCache = vp;
-            ctx->viewportCacheValid = true;
-        }
-        if (!ctx->scissorCacheValid ||
-            ctx->scissorCache.left != sc.left ||
-            ctx->scissorCache.top != sc.top ||
-            ctx->scissorCache.right != sc.right ||
-            ctx->scissorCache.bottom != sc.bottom) {
-            list->RSSetScissorRects(1, &sc);
-            ctx->scissorCache = sc;
-            ctx->scissorCacheValid = true;
-        }
+        bindViewportAndScissor(ctx, static_cast<UINT>(width), static_cast<UINT>(height));
     }
 
-    D3D12_VERTEX_BUFFER_VIEW vbv{};
-    vbv.BufferLocation = gState.vertexArena->GetGPUVirtualAddress();
-    vbv.SizeInBytes = static_cast<UINT>(static_cast<uint64_t>(gState.maxVertices) * gState.vertexStride);
-    vbv.StrideInBytes = gState.vertexStride;
-    list->IASetVertexBuffers(0, 1, &vbv);
+    D3D12_VERTEX_BUFFER_VIEW vbvs[2]{};
+    vbvs[0].BufferLocation = gState.vertexArena->GetGPUVirtualAddress();
+    vbvs[0].SizeInBytes = static_cast<UINT>(static_cast<uint64_t>(gState.maxVertices) * gState.vertexStride);
+    vbvs[0].StrideInBytes = gState.vertexStride;
+    vbvs[1].BufferLocation = gState.sectionIdBuffer->GetGPUVirtualAddress();
+    vbvs[1].SizeInBytes = static_cast<UINT>(static_cast<uint64_t>(gState.maxSections) * sizeof(uint32_t));
+    vbvs[1].StrideInBytes = sizeof(uint32_t);
+    list->IASetVertexBuffers(0, 2, vbvs);
 
     D3D12_INDEX_BUFFER_VIEW ibv{};
     ibv.BufferLocation = gState.indexBuffer->GetGPUVirtualAddress();
@@ -120,9 +105,20 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
             maxArgs = gState.maxTranslucentArgs;
             countOffset = 8u;
         }
-        if (!argBuf || maxArgs == 0u) continue;
+        if (!argBuf || maxArgs == 0u || gState.lastSectionCount == 0u) continue;
+        UINT tightMaxArgs = maxArgs;
+        if (pass == kPassTranslucent) {
+            const UINT transCap = (gState.flushedTranslucentSections > 0)
+                ? static_cast<UINT>(gState.flushedTranslucentSections)
+                : gState.lastSectionCount;
+            tightMaxArgs = std::min(maxArgs, std::min(gState.lastSectionCount, transCap));
+        } else {
+            const uint64_t bound = static_cast<uint64_t>(gState.lastSectionCount) * kMaxArgsFactor;
+            tightMaxArgs = static_cast<UINT>(std::min<uint64_t>(maxArgs, bound));
+        }
+        if (tightMaxArgs == 0u) continue;
         list->SetPipelineState(pso);
-        list->ExecuteIndirect(gState.cmdSig.Get(), maxArgs, argBuf, 0,
+        list->ExecuteIndirect(gState.cmdSig.Get(), tightMaxArgs, argBuf, 0,
             gState.countBuffer.Get(), countOffset);
     }
 
@@ -138,6 +134,7 @@ void recordIndirectPassesLocked(CommandContext* ctx, const int* passes, int pass
     ctx->srvTableRootIndex = UINT_MAX;
     ctx->srvCacheCount = 0;
     ctx->vbCacheValid[0] = false;
+    ctx->vbCacheValid[1] = false;
     ctx->ibCacheValid = false;
     ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST;
     ctx->topologyCacheValid = true;

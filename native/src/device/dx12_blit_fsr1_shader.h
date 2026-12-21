@@ -239,7 +239,7 @@ inline bool blitDrawUpscaleImpl(CommandContext* ctx, ID3D12Device* device,
     D3D12_CPU_DESCRIPTOR_HANDLE dstRtv, UINT dstW, UINT dstH,
     bool allowCustomUpscale, int upscaleMode, float upscaleSharpness,
     std::string& err) {
-    cmd->SetGraphicsRootSignature(bp->rootSig.Get());
+    bindGraphicsRootSig(ctx, bp->rootSig.Get());
     cmd->IASetVertexBuffers(0, 1, &bp->vbView);
     cmd->IASetIndexBuffer(&bp->ibView);
 

@@ -106,6 +106,7 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.indexInitStaging->Unmap(0, nullptr);
         gState.indexBufReady = false;
     }
+    if (!initSectionIdBufferLocked(dev)) return false;
 
     // 3. Section descriptor buffer (already aliased when sharedTerrain == true)
     if (!canShare) {
@@ -243,6 +244,7 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.pendingCopies.clear();
     }
     gState.translucentSortValid = false;
+    gState.indirectCullValid = false;
     gState.lastSortTransRev = UINT64_MAX;
     gState.hizValid = false;
     gState.lastCmdCtx = nullptr;

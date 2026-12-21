@@ -152,5 +152,6 @@ std::condition_variable gPresentCv;
 UINT64 gSubmittedFrames = 0;   // 已完成 ExecuteCommandLists 的帧数
 UINT64 gPresentedFrames = 0;   // 已完成 Present 的帧数
 std::atomic<UINT64> gSubmittedFramesAtomic{0};
+std::atomic<uint32_t> gPresentWaiters{0};
 
 }  // namespace dx12mc::dev

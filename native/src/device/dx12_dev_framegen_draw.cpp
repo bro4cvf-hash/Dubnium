@@ -108,9 +108,8 @@ bool fgDraw(Dx12Surface* s, float logicalT, const NgxDlssFrameMotion* motion,
     }
 
     // 帧生成使用独立描述符堆，块结束前不切回 drawHeap。
-    ID3D12DescriptorHeap* heaps[] = { gFrameGen.srvHeap.Get() };
-    cmd->SetDescriptorHeaps(1, heaps);
-    cmd->SetGraphicsRootSignature(gFrameGen.rootSig.Get());
+    bindSingleDescHeap(ctx, gFrameGen.srvHeap.Get(), false);
+    bindGraphicsRootSig(ctx, gFrameGen.rootSig.Get());
     cmd->SetPipelineState(gFrameGen.pso.Get());
     cmd->SetGraphicsRootDescriptorTable(0, gFrameGen.srvGpu[0]);
     cmd->SetGraphicsRootDescriptorTable(1,

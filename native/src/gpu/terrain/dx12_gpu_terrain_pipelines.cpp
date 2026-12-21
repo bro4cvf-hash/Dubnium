@@ -48,7 +48,7 @@ bool createComputePipelines(ID3D12Device* dev) {
         return false;
     }
 
-    static const char kCullRsId[] = "gpu_terrain_cull_univ_v2";
+    static const char kCullRsId[] = "gpu_terrain_cull_univ_v3";
     const std::string cullSrc = std::string(kCullCsPart1) + kCullCsPart2;
     auto cullBlob = compileShader(cullSrc.c_str(), "cs_5_1", nullptr, "gpu_terrain_cull");
     if (!cullBlob) return false;
@@ -72,7 +72,7 @@ bool createComputePipelines(ID3D12Device* dev) {
         return false;
     }
 
-    static const char kSortRsId[] = "gpu_terrain_sort_univ_v3";
+    static const char kSortRsId[] = "gpu_terrain_sort_univ_v4";
     auto sortBlob = compileShader(kTranslucentSortCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort");
     auto sortInitBlob = compileShader(kTranslucentSortInitCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_init");
     auto sortStepBlob = compileShader(kTranslucentSortStepCs, "cs_5_1", nullptr, "gpu_terrain_translucent_sort_step");
@@ -125,20 +125,15 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
         return false;
     }
 
-    // Command signature: 24-byte stride (1 root constant at Root 0 [b1] + DrawIndexed)
-    D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
-    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = 0;  // Universal root sig Root 0 = b1 constants
-    args[0].Constant.DestOffsetIn32BitValues = 0;
-    args[0].Constant.Num32BitValuesToSet = 1;
-
-    args[1].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+    // Command signature: 20-byte stride (pure DrawIndexed; sectionIdx via StartInstanceLocation + VB slot 1).
+    D3D12_INDIRECT_ARGUMENT_DESC args[1] = {};
+    args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
 
     D3D12_COMMAND_SIGNATURE_DESC csd{};
     csd.ByteStride = sizeof(GpuTerrainDrawCmd);
-    csd.NumArgumentDescs = 2;
+    csd.NumArgumentDescs = 1;
     csd.pArgumentDescs = args;
-    if (FAILED(dev->CreateCommandSignature(&csd, univRs,
+    if (FAILED(dev->CreateCommandSignature(&csd, nullptr,
             IID_PPV_ARGS(&gState.cmdSig)))) {
         setErr("Create CommandSignature failed");
         return false;
@@ -154,10 +149,12 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
 
     D3D12_INPUT_ELEMENT_DESC layout16[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32A32_UINT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "SECTION_IDX", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
     };
     D3D12_INPUT_ELEMENT_DESC layout20[] = {
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_UINT, 0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 1, DXGI_FORMAT_R32G32_FLOAT, 0, 12, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "SECTION_IDX", 0, DXGI_FORMAT_R32_UINT, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
     };
 
     for (int pass = 0; pass < 3; ++pass) {
@@ -215,7 +212,7 @@ bool createGraphicsPipelines(ID3D12Device* dev) {
                         gpsd.DepthStencilState.DepthEnable = FALSE;
                     }
 
-                    static const char kGfxRsId[] = "gpu_terrain_gfx_univ_v3";
+                    static const char kGfxRsId[] = "gpu_terrain_gfx_univ_v4";
                     const uint32_t gfxVariant = static_cast<uint32_t>((pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 gfxKey = psocache::computeGraphicsPsoKey(
                         gpsd, kGfxRsId, sizeof(kGfxRsId) - 1, gfxVariant);

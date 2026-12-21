@@ -111,4 +111,51 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuAnimTexNative_finalizeAtla
     gat::finalizeAtlas(toCtx(ctx), toObj(atlasTexHandle));
 }
 
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuAnimTexNative_dispatchAtlasMips(
+    JNIEnv* env, jclass, jlong ctx,
+    jlong atlasTexHandle,
+    jintArray mipLevelsArr, jintArray countsArr, jint mipCount,
+    jobject updatesBuf, jint srcOffset, jint totalUpdates) {
+    if (mipCount <= 0 || mipCount > 64 || totalUpdates <= 0) return JNI_FALSE;
+    if (!mipLevelsArr || !countsArr) return JNI_FALSE;
+    if (env->GetArrayLength(mipLevelsArr) < mipCount ||
+        env->GetArrayLength(countsArr) < mipCount) {
+        return JNI_FALSE;
+    }
+    jlong avail = 0;
+    const uint8_t* ptr = directBufferPtr(env, updatesBuf, srcOffset, avail);
+    if (!ptr) return JNI_FALSE;
+    jlong needed = static_cast<jlong>(totalUpdates) * static_cast<jlong>(sizeof(gat::AnimSpriteUpdate));
+    if (avail < needed) return JNI_FALSE;
+
+    jint rawMips[64];
+    jint rawCounts[64];
+    env->GetIntArrayRegion(mipLevelsArr, 0, mipCount, rawMips);
+    env->GetIntArrayRegion(countsArr, 0, mipCount, rawCounts);
+    if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        return JNI_FALSE;
+    }
+
+    uint32_t mips[64];
+    uint32_t counts[64];
+    uint64_t sum = 0;
+    for (jint i = 0; i < mipCount; ++i) {
+        if (rawMips[i] < 0 || rawCounts[i] <= 0) return JNI_FALSE;
+        mips[i] = static_cast<uint32_t>(rawMips[i]);
+        counts[i] = static_cast<uint32_t>(rawCounts[i]);
+        sum += counts[i];
+    }
+    if (sum > static_cast<uint64_t>(totalUpdates)) return JNI_FALSE;
+
+    return gat::dispatchAtlasMips(
+        toCtx(ctx),
+        toObj(atlasTexHandle),
+        mips,
+        counts,
+        static_cast<uint32_t>(mipCount),
+        reinterpret_cast<const gat::AnimSpriteUpdate*>(ptr),
+        static_cast<uint32_t>(totalUpdates)) ? JNI_TRUE : JNI_FALSE;
+}
+
 }  // extern "C"

@@ -46,20 +46,22 @@ bool executeFrameGraph(CommandContext* ctx,
     ensureWhiteTexUploaded(list);
 
     // Flush any queued inline copies (when COPY queue is disabled) & dirty section updates.
-    {
+    if (gScene.hasPendingFrameWork.load(std::memory_order_acquire) ||
+        gScene.pendingSectionCount.load(std::memory_order_acquire) > 0) {
         std::lock_guard<std::mutex> lock(gScene.pendingMutex);
         flushPendingInlineCopiesLocked(list);
         pollCompletedStaticCopiesLocked();
         flushDirtySectionCopiesLocked(list);
+        gScene.hasPendingFrameWork.store(
+            !gScene.pendingInlineCopies.empty() || !gScene.dirtySectionSlots.empty(),
+            std::memory_order_release);
     }
     flushBatchedBarriers(list, gScene.barrierBatch);
 
-    // Bind the single global bindless descriptor heap + universal root signature ONCE.
-    ID3D12DescriptorHeap* heaps[] = { gScene.bindlessHeap.Get() };
-    list->SetDescriptorHeaps(1, heaps);
-    list->SetGraphicsRootSignature(gScene.rootSignature.Get());
-    list->SetComputeRootSignature(gScene.rootSignature.Get());
-    ctx->drawHeapBound = false; // We switched away from gCtx.drawHeap.
+    // Bind the single global bindless descriptor heap + universal root signature ONCE (cached on ctx).
+    bindSingleDescHeap(ctx, gScene.bindlessHeap.Get(), false);
+    bindGraphicsRootSig(ctx, gScene.rootSignature.Get());
+    bindComputeRootSig(ctx, gScene.rootSignature.Get());
 
     const uint8_t* slotPtr = gScene.dynamicRingPtr
         + static_cast<size_t>(frameSlot) * kSceneFrameRingSlotBytes;

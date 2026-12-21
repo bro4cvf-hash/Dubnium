@@ -47,6 +47,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     final long[] lastVbHandles = new long[16];
     final long[] lastVbOffsets = new long[16];
     final int[] lastVbStrides = new int[16];
+    int maxBoundVbSlot = -1;
     long lastIbHandle = 0L;
     int lastIbType = -1;
 
@@ -89,6 +90,13 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         this.invalidatePipelineCache();
     }
 
+    /** Invalidates only PSO + descriptor caches (for compute dispatches that leave IA VB/IB intact). */
+    public void dx12InvalidatePsoAndDescriptorCache() {
+        this.lastPipelineHandle = 0L;
+        this.lastUseDepth = false;
+        this.stateCache.invalidateDescriptors();
+    }
+
     public boolean dx12HasActiveRenderPass() {
         return this.currentRenderPass != null;
     }
@@ -97,9 +105,13 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     void invalidatePipelineCache() {
         this.lastPipelineHandle = 0L;
         this.lastUseDepth = false;
-        java.util.Arrays.fill(this.lastVbHandles, 0L);
-        java.util.Arrays.fill(this.lastVbOffsets, -1L);
-        java.util.Arrays.fill(this.lastVbStrides, 0);
+        if (this.maxBoundVbSlot >= 0) {
+            int end = this.maxBoundVbSlot + 1;
+            java.util.Arrays.fill(this.lastVbHandles, 0, end, 0L);
+            java.util.Arrays.fill(this.lastVbOffsets, 0, end, -1L);
+            java.util.Arrays.fill(this.lastVbStrides, 0, end, 0);
+            this.maxBoundVbSlot = -1;
+        }
         this.lastIbHandle = 0L;
         this.lastIbType = -1;
         this.stateCache.invalidateDescriptors();

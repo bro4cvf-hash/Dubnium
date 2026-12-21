@@ -158,6 +158,9 @@ bool ensureDevice(std::string& errorOut) {
             if (SUCCEEDED(gCtx.adapter->GetDesc(&ad))) {
                 gCtx.dedicatedVramBytes = static_cast<UINT64>(ad.DedicatedVideoMemory);
             }
+            ComPtr<IDXGIOutput> firstOutput;
+            const HRESULT outHr = gCtx.adapter->EnumOutputs(0, &firstOutput);
+            gCtx.isHybridAdapter = (outHr == DXGI_ERROR_NOT_FOUND);
         }
         D3D12_FEATURE_DATA_D3D12_OPTIONS opts0{};
         if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS,
@@ -200,11 +203,12 @@ bool ensureDevice(std::string& errorOut) {
         gHeapPool.init(gCtx.device.Get(), gCtx.adapter.Get(), gCtx.isUma,
             gCtx.dedicatedVramBytes, gCtx.resourceHeapTier);
         ensureDestroyerStarted();
-        dbgLog("device: adapter=%s vram=%lluMB bindingTier=%d uma=%d freePoolCap=%zuMB",
+        dbgLog("device: adapter=%s vram=%lluMB bindingTier=%d uma=%d hybrid=%d freePoolCap=%zuMB",
             gCtx.adapterName.c_str(),
             (unsigned long long)(gCtx.dedicatedVramBytes / (1024ull * 1024ull)),
             gCtx.resourceBindingTier,
             gCtx.isUma ? 1 : 0,
+            gCtx.isHybridAdapter ? 1 : 0,
             gMaxFreeBufferBytes.load(std::memory_order_relaxed) / (1024ull * 1024ull));
     }
     // 取 InfoQueue（调试层启用后可用）并注册同步消息回调。

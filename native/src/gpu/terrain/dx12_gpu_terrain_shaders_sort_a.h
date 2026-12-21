@@ -8,7 +8,6 @@ namespace dx12mc::gpu_terrain::detail {
 // Any sections beyond 2048 are copied unsorted at the tail as a safety net.
 static const char* kTranslucentSortCs = R"(
 struct GpuTerrainDrawCmd {
-    uint sectionIdx;
     uint indexCountPerInstance;
     uint instanceCount;
     uint startIndexLocation;

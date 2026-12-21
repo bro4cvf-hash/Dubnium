@@ -232,10 +232,8 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
         gCtx.device->CreateUnorderedAccessView(b.buffer->resource.Get(), nullptr, &ud, dst);
     }
 
-    ID3D12DescriptorHeap* heaps[] = { pipeline->heap.Get() };
-    ctx->commandList->SetDescriptorHeaps(1, heaps);
-    ctx->drawHeapBound = false;
-    ctx->commandList->SetComputeRootSignature(pipeline->rootSig.Get());
+    bindSingleDescHeap(ctx, pipeline->heap.Get(), false);
+    bindComputeRootSig(ctx, pipeline->rootSig.Get());
     ctx->commandList->SetPipelineState(pipeline->pso.Get());
     if (pipeline->constCount > 0) {
         ctx->commandList->SetComputeRoot32BitConstants(0, (UINT)constCount,
@@ -274,6 +272,7 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
     if (numDrawHeaps > 0) {
         ctx->commandList->SetDescriptorHeaps(numDrawHeaps, drawHeaps);
         ctx->drawHeapBound = (gCtx.drawHeap != nullptr);
+        ctx->boundDescHeap = (numDrawHeaps == 1) ? drawHeaps[0] : nullptr;
     }
     invalidateCommandStateCaches(ctx);
     ctx->currentPipeline = nullptr;

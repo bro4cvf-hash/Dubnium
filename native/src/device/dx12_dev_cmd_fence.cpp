@@ -60,7 +60,7 @@ bool waitForQueueFenceValue(UINT64 value, UINT64 timeoutNs, std::string& err) {
     dbgLogDebug("waitQFence: value=%llu completed=%llu", (unsigned long long)value,
         (unsigned long long)cv);
     if (cv == UINT64_MAX) {
-        err = "waitForQueueFenceValue: device removed (UINT64_MAX)";
+        err = "waitForQueueFenceValue: device removed (UINT64_MAX) — " + deviceStatusText();
         return false;
     }
     if (cv >= value) return true;
@@ -74,7 +74,7 @@ bool waitForQueueFenceValue(UINT64 value, UINT64 timeoutNs, std::string& err) {
     }
     if (timeoutNs >= 10000ULL && spinWaitFence(gCtx.queueFence.Get(), value, cv)) {
         if (cv == UINT64_MAX) {
-            err = "waitForQueueFenceValue: device removed (UINT64_MAX)";
+            err = "waitForQueueFenceValue: device removed (UINT64_MAX) — " + deviceStatusText();
             return false;
         }
         return true;

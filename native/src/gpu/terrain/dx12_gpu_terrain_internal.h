@@ -60,8 +60,13 @@ struct TerrainState {
     std::atomic<int> activeTranslucentSections{ 0 };
     std::atomic<uint64_t> translucentRevision{ 0 };
 
-    // Cached translucent cull + bitonic sort state (mesh path only; protected by mutex)
+    // Cached translucent cull + bitonic sort state (mesh) & indirect cull state (non-mesh); protected by mutex
     bool translucentSortValid = false;
+    bool indirectCullValid = false;
+    uint64_t lastCullGeomRev = UINT64_MAX;
+    bool lastCullHasTranslucent = false;
+    ID3D12Resource* lastCullSolidRes = nullptr;
+    ID3D12Resource* lastCullCutoutRes = nullptr;
     uint64_t lastSortTransRev = UINT64_MAX;
     uint32_t lastSortSectionCount = 0;
     uint32_t lastSortFlags = 0;
@@ -92,6 +97,9 @@ struct TerrainState {
     ComPtr<ID3D12Resource> indexBuffer;
     ComPtr<ID3D12Resource> indexInitStaging;
     bool indexBufReady = false;
+    ComPtr<ID3D12Resource> sectionIdBuffer;
+    ComPtr<ID3D12Resource> sectionIdInitStaging;
+    bool sectionIdBufReady = false;
     ComPtr<ID3D12Resource> sectionBuffer;
     ComPtr<ID3D12Resource> solidArgBuffer;
     ComPtr<ID3D12Resource> cutoutArgBuffer;
@@ -120,6 +128,7 @@ struct TerrainState {
     UINT lastCmdSlot = UINT_MAX;
     D3D12_RESOURCE_STATES vertexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES indexState = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES sectionIdState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES sectionState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES solidArgState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES cutoutArgState = D3D12_RESOURCE_STATE_COMMON;
@@ -235,6 +244,7 @@ bool ensureHiZTexture(ID3D12Device* dev, int w, int h);
 
 // Upload & cull helpers (dx12_gpu_terrain_upload.cpp / _cull_desc.cpp)
 void ensureIndexBufferReadyLocked(CommandContext* ctx);
+bool initSectionIdBufferLocked(ID3D12Device* dev);
 void clearCountsForEmptySceneLocked(CommandContext* ctx);
 void ensureCullDescriptorsLocked(ID3D12Device* dev, UINT slot);
 void dispatchTranslucentSortLocked(ID3D12GraphicsCommandList* list, UINT slot, int transUpperBound);

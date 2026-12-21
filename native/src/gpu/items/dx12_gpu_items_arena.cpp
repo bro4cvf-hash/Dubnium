@@ -92,9 +92,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
 bool ensureItemsHeapBound(CommandContext* ctx) {
     ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
     if (!bh) return false;
-    ID3D12DescriptorHeap* heaps[] = { bh };
-    ctx->commandList->SetDescriptorHeaps(1, heaps);
-    ctx->drawHeapBound = false;
+    bindSingleDescHeap(ctx, bh, false);
     return true;
 }
 

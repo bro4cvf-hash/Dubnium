@@ -95,6 +95,23 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderBeg
     return ok;
 }
 
+JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderBeginFrameAndFence(
+    JNIEnv* env, jclass, jlong ctx) {
+    auto* c = reinterpret_cast<dx12mc::CommandContext*>(ctx);
+    std::string err;
+    if (!dx12mc::asyncRenderBeginFrame(c, err)) {
+        if (!err.empty()) {
+            throwJava(env, "dx12AsyncRenderBeginFrameAndFence: " + err);
+        }
+        return static_cast<jlong>(-1);
+    }
+    if (!dx12mc::asyncRenderWaitRecordingReady(c, 5000ULL)) {
+        dx12mc::clearAsyncRenderCtx();
+        return static_cast<jlong>(-2);
+    }
+    return static_cast<jlong>(dx12mc::currentQueueFenceValue());
+}
+
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12AsyncRenderWaitComplete(
     JNIEnv* env, jclass, jlong ctx, jlong timeoutMs) {
     std::string err;

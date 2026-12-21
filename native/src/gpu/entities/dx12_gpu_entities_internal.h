@@ -122,6 +122,8 @@ struct State {
     // Persistent GPU geometry arena
     ComPtr<ID3D12Resource> vertexArena;
     ComPtr<ID3D12Resource> indexArena;
+    D3D12_GPU_VIRTUAL_ADDRESS vertexArenaGpuVa = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS indexArenaGpuVa = 0;
 
     // Static bootstrap assets (uploaded once on first command list)
     ComPtr<ID3D12Resource> whiteTex;
@@ -161,6 +163,7 @@ struct State {
 
     ComPtr<ID3D12Resource> frameUniformBuf[kFrameSlots];
     uint8_t* frameUniformPtr[kFrameSlots] = {};
+    D3D12_GPU_VIRTUAL_ADDRESS frameUniformGpuVa[kFrameSlots] = {};
     UINT frameUniformCursor[kFrameSlots] = {};
     UINT activeFrameCbvSlot[kFrameSlots] = {};
     uint32_t lastFrameFlags = 0;

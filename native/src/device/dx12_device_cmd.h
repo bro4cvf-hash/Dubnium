@@ -82,9 +82,12 @@ struct CommandContext {
     // 帧 N+2 重写帧 N 半区时 submit 已等 N 完成，故 x2 足够）
     UINT drawHeapSlotBase = 0;
     UINT nextDrawSlot = 0;
-    // Track whether gCtx.drawHeap is currently bound on commandList to avoid
-    // redundant SetDescriptorHeaps switches across GPU-native engines.
+    // Track currently bound SHADER_VISIBLE descriptor heap and root signatures to skip
+    // redundant SetDescriptorHeaps / Set*RootSignature driver flushes across unified engines.
     bool drawHeapBound = false;
+    ID3D12DescriptorHeap* boundDescHeap = nullptr;
+    ID3D12RootSignature* boundGraphicsRootSig = nullptr;
+    ID3D12RootSignature* boundComputeRootSig = nullptr;
 
     // P33 async：记录上一次 submitCommandList 写入的 queue fence 值。
     // beginCommandListWithWait 据此等待 GPU 完成上一帧后再 Reset allocator，
@@ -104,15 +107,26 @@ struct CommandContext {
     // beginCommandList 清空：因为 submit 同步等待完成，上一 command list
     // 执行结束后所有提升状态已隐式 decay 回 COMMON，故每个新 list 一切资源
     // 都从初始态开始。绝不在 list 内显式回退 COMMON（D3D12 禁止）。
-    std::unordered_map<ID3D12Resource*, D3D12_RESOURCE_STATES> resourceState;
+    struct TrackedResourceEntry {
+        ID3D12Resource* res = nullptr;
+        D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+        uint32_t gen = 0;
+        bool isBuffer = false;
+    };
+    // Flat open-addressing generation-stamped hash table (zero node allocs per frame).
+    std::vector<TrackedResourceEntry> resourceStateTable;
+    std::vector<uint32_t> resourceStateActive;
+    uint32_t resourceStateGen = 1;
 
-    // Wave 3A: zero-hash 64-slot direct-mapped resource state cache.
+    // Wave 3A: zero-hash 64-slot direct-mapped resource state cache (gen-stamped).
     struct StateCacheSlot {
         ID3D12Resource* res = nullptr;
         D3D12_RESOURCE_STATES state = D3D12_RESOURCE_STATE_COMMON;
+        uint32_t gen = 0;
     };
     static constexpr UINT kStateCacheSize = 64;
     StateCacheSlot stateCache[kStateCacheSize] = {};
+    uint32_t stateCacheGen = 1;
 
     // Wave 3A: persistent mapped ExecuteIndirect argument ring (UPLOAD heap, GENERIC_READ).
     static constexpr UINT kIndirectRingCapacity = 16384; // draws per slot (320 KB each)
@@ -216,76 +230,11 @@ struct CommandContext {
     }
 };
 
-inline void traceCmd(CommandContext* ctx, const char* op, uint64_t a = 0, uint32_t b = 0, uint32_t c = 0) {
-    if (!ctx) return;
-    const UINT idx = ctx->cmdTraceCursor++ & (CommandContext::kCmdTraceSize - 1u);
-    ctx->cmdTrace[idx] = { op, a, b, c };
-}
+}  // namespace dx12mc
 
-// Wave 2B: invalidate all cached command-list bindings (begin list, ExecuteBundle, etc.).
-inline void invalidateCommandStateCaches(CommandContext* ctx) {
-    if (!ctx) return;
-    ctx->cachedPso = nullptr;
-    for (int i = 0; i < 16; ++i) {
-        ctx->vbCacheValid[i] = false;
-        ctx->rootCbvCacheValid[i] = false;
-    }
-    ctx->ibCacheValid = false;
-    ctx->scissorCacheValid = false;
-    ctx->viewportCacheValid = false;
-    ctx->topologyCacheValid = false;
-    ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    ctx->omTargetsCacheValid = false;
-    ctx->omRtvCountCache = 0;
-    ctx->omHasDsvCache = false;
-    ctx->srvTableCacheValid = false;
-    ctx->srvTableRootIndex = UINT_MAX;
-    ctx->srvCacheCount = 0;
-}
+#include "dx12_device_cmd_cache.h"
 
-// Wave 2B: single-lookup transition helper that appends to a batched barrier array.
-inline bool appendTransition(CommandContext* ctx, ID3D12Resource* res,
-    D3D12_RESOURCE_STATES fromInitial, D3D12_RESOURCE_STATES to,
-    D3D12_RESOURCE_BARRIER* barriers, UINT& count, UINT maxCount) {
-    if (!ctx || !res) return false;
-    const uintptr_t rp = reinterpret_cast<uintptr_t>(res);
-    const UINT scIdx = static_cast<UINT>(
-        ((rp >> 6) ^ (rp >> 12)) & (CommandContext::kStateCacheSize - 1));
-    if (ctx->stateCache[scIdx].res == res && ctx->stateCache[scIdx].state == to) {
-        return false;
-    }
-    auto& m = ctx->resourceState;
-    auto it = m.find(res);
-    D3D12_RESOURCE_STATES from;
-    if (it != m.end()) {
-        from = it->second;
-        if (from == to) {
-            ctx->stateCache[scIdx] = { res, to };
-            return false;
-        }
-        it->second = to;
-    } else {
-        from = fromInitial;
-        if (from == to) {
-            ctx->stateCache[scIdx] = { res, to };
-            return false;
-        }
-        m.emplace(res, to);
-    }
-    ctx->stateCache[scIdx] = { res, to };
-    if (count == maxCount) {
-        ctx->commandList->ResourceBarrier(count, barriers);
-        count = 0;
-    }
-    D3D12_RESOURCE_BARRIER& b = barriers[count++];
-    b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-    b.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-    b.Transition.pResource = res;
-    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-    b.Transition.StateBefore = from;
-    b.Transition.StateAfter = to;
-    return true;
-}
+namespace dx12mc {
 
 // 创建命令上下文：3 个 allocator + command list + fence + event。
 CommandContext* createCommandEncoder(std::string& err);

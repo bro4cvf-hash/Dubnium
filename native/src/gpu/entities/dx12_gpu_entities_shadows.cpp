@@ -94,16 +94,10 @@ void renderShadows(CommandContext* ctx,
     // 2. Lock-free command recording.
     if (!ensureEntitiesHeapBound(ctx)) return;
 
-    list->SetGraphicsRootSignature(rootSig);
+    bindGraphicsRootSig(ctx, rootSig);
     list->SetPipelineState(shadowPso);
-    list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-
-    if (width > 0 && height > 0) {
-        D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
-        D3D12_RECT sc{ 0, 0, width, height };
-        list->RSSetViewports(1, &vp);
-        list->RSSetScissorRects(1, &sc);
-    }
+    bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bindViewportAndScissor(ctx, static_cast<UINT>(width), static_cast<UINT>(height));
 
     D3D12_INDEX_BUFFER_VIEW ibv{};
     ibv.BufferLocation = shadowIbAddr;

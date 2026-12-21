@@ -21,21 +21,9 @@ bool setPipeline(CommandContext* ctx, Dx12Pipeline* pipeline, bool hasDepth, std
         ctx->currentPipeline = pipeline;  // 保持 setVertexBuffer 的 stride 修正
         return true;
     }
-    // Wave 2B / 1F: root signature change invalidates cached root CBV/SRV bindings (IA survives).
-    // Only re-bind SetGraphicsRootSignature when the root signature pointer actually changes;
-    // when it matches, preserve rootCbvCacheValid[0..15] and srvTableCacheValid across PSO switches.
-    ID3D12RootSignature* prevRootSig =
-        (ctx->cachedPso && ctx->currentPipeline) ? ctx->currentPipeline->rootSignature.Get() : nullptr;
-    if (prevRootSig != pipeline->rootSignature.Get()) {
-        for (int i = 0; i < 16; ++i) ctx->rootCbvCacheValid[i] = false;
-        ctx->srvTableCacheValid = false;
-        ctx->srvTableRootIndex = UINT_MAX;
-        ctx->srvCacheCount = 0;
-        // P6 崩溃修复（第 5 轮）：D3D12 规定使用任何 root 参数（SetGraphicsRootDescriptorTable
-        // 等）前必须先 SetGraphicsRootSignature。此前缺失 → UMD 首次真实 draw 时对 NULL root
-        // signature 解引用崩溃（hs_err：NVIDIA UMD 内读 NULL+0x2b88，AV，PC 0x7ffcd70e8fa3）。
-        ctx->commandList->SetGraphicsRootSignature(pipeline->rootSignature.Get());
-    }
+    // Wave 2B / 1F: skip SetGraphicsRootSignature when the same root signature is already bound;
+    // when it changes, bindGraphicsRootSig invalidates root CBV/SRV caches (IA survives).
+    bindGraphicsRootSig(ctx, pipeline->rootSignature.Get());
     ctx->commandList->SetPipelineState(pso);
     traceCmd(ctx, "setPipe", (uint64_t)pipeline, (uint32_t)hasDepth, (uint32_t)pipeline->topology);
     ctx->currentPipeline = pipeline;
@@ -43,11 +31,7 @@ bool setPipeline(CommandContext* ctx, Dx12Pipeline* pipeline, bool hasDepth, std
     // P6 纯色黑屏修复：D3D12 命令列表初始 topology 是 UNDEFINED，必须显式
     // IASetPrimitiveTopology，否则 GPU 丢弃全部图元（只有 clear 色可见）。
     D3D12_PRIMITIVE_TOPOLOGY topo = dev::toPrimitiveTopology(pipeline->topology);
-    if (!ctx->topologyCacheValid || ctx->topologyCache != topo) {
-        ctx->commandList->IASetPrimitiveTopology(topo);
-        ctx->topologyCache = topo;
-        ctx->topologyCacheValid = true;
-    }
+    bindTopology(ctx, topo);
     // P27：setPipeline 每 draw 调用一次（可上万次/帧），降级为 DEBUG 日志。
     DBG_LOG_DEBUG("setPipeline rootSig=%p pso=%p hasDepth=%d topoOrdinal=%d topo=%d",
         (void*)pipeline->rootSignature.Get(), (void*)pso, (int)hasDepth,

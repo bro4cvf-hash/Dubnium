@@ -79,6 +79,7 @@ void syncCommandListGeneration(CommandContext* ctx) {
         gState.lastCmdSlot = ctx->currentListSlot;
         gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
         gState.indexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.sectionIdState = D3D12_RESOURCE_STATE_COMMON;
         gState.sectionState = D3D12_RESOURCE_STATE_COMMON;
         gState.solidArgState = D3D12_RESOURCE_STATE_COMMON;
         gState.cutoutArgState = D3D12_RESOURCE_STATE_COMMON;
@@ -174,10 +175,7 @@ bool ensureTerrainHeapBound(CommandContext* ctx) {
     if (gState.useBindlessHeap) {
         ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
         if (!bh) return false;
-        ID3D12DescriptorHeap* heaps[] = { bh };
-        ctx->commandList->SetDescriptorHeaps(1, heaps);
-        // Mark drawHeap unbound so vanilla MC draws afterward rebind gCtx.drawHeap cleanly.
-        ctx->drawHeapBound = false;
+        bindSingleDescHeap(ctx, bh, false);
         return true;
     }
     return ensureDrawHeapBound(ctx);
@@ -293,6 +291,9 @@ void shutdown() {
     gState.indexInitStaging.Reset();
     gState.indexBuffer.Reset();
     gState.indexBufReady = false;
+    gState.sectionIdInitStaging.Reset();
+    gState.sectionIdBuffer.Reset();
+    gState.sectionIdBufReady = false;
     gState.vertexArena.Reset();
     gState.sharedTerrain = false;
 
@@ -306,6 +307,7 @@ void shutdown() {
     gState.activeTranslucentSections.store(0, std::memory_order_release);
     gState.translucentRevision.store(0, std::memory_order_release);
     gState.translucentSortValid = false;
+    gState.indirectCullValid = false;
     gState.lastSortTransRev = UINT64_MAX;
     gState.flushedTranslucentSections = 0;
     gState.countsZeroed = false;

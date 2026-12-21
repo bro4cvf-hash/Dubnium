@@ -178,10 +178,7 @@ D3D12_GPU_DESCRIPTOR_HANDLE drawHeapGpuAt(UINT absSlot) {
 
 bool ensureDrawHeapBound(CommandContext* ctx) {
     if (!ctx || !ctx->commandList || !gCtx.drawHeap) return false;
-    if (ctx->drawHeapBound) return true;
-    ID3D12DescriptorHeap* heaps[] = { gCtx.drawHeap.Get() };
-    ctx->commandList->SetDescriptorHeaps(1, heaps);
-    ctx->drawHeapBound = true;
+    bindSingleDescHeap(ctx, gCtx.drawHeap.Get(), true);
     return true;
 }
 
