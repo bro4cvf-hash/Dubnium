@@ -1532,11 +1532,12 @@ struct State {
     D3D12_RESOURCE_STATES translucentSortKeysState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES countState = D3D12_RESOURCE_STATE_COMMON;
 
-    // Upload staging ring (3 slots, protected by uploadMutex)
+    // Upload staging ring (4 slots (kFrameSlots), protected by uploadMutex)
     ComPtr<ID3D12Resource> stagingRing[kFrameSlots];
     uint8_t* stagingPtr[kFrameSlots] = {};
     uint64_t stagingCursor[kFrameSlots] = {};
     uint64_t slotPendingFence[kFrameSlots] = {};
+    uint64_t slotCopyFence[kFrameSlots] = {};
     std::vector<OverflowBuf> overflow[kFrameSlots];
     std::vector<OverflowBuf> overflowPool;
     uint64_t overflowPoolBytes = 0;
@@ -1591,8 +1592,6 @@ struct State {
     bool meshShaderUserEnabled = true;
     bool meshShaderInitOk = false;
     uint32_t lastSectionCount = 0;
-    ID3D12GraphicsCommandList* cachedCmdListPtr = nullptr;
-    ComPtr<ID3D12GraphicsCommandList6> cachedCmdList6;
 
     // Descriptor caches & per-slot transient table bump cursor
     struct MeshPassDescCache {
@@ -1741,18 +1740,6 @@ bool isMeshShaderActiveLocked() {
     return deviceContextForJni().meshShaderTier >= D3D12_MESH_SHADER_TIER_1;
 }
 
-ID3D12GraphicsCommandList6* getCmdList6Locked(ID3D12GraphicsCommandList* list) {
-    if (!list) return nullptr;
-    if (gState.cachedCmdListPtr != list) {
-        gState.cachedCmdListPtr = list;
-        gState.cachedCmdList6.Reset();
-        if (FAILED(list->QueryInterface(IID_PPV_ARGS(&gState.cachedCmdList6)))) {
-            gState.cachedCmdList6.Reset();
-        }
-    }
-    return gState.cachedCmdList6.Get();
-}
-
 void resetDescriptorCachesLocked() {
     for (UINT s = 0; s < kFrameSlots; ++s) {
         gState.hizCachedDepthRes[s] = nullptr;
@@ -1827,6 +1814,10 @@ void recycleStagingSlotIfDoneLocked(UINT slot) {
     uint64_t completed = dc.queueFence->GetCompletedValue();
     if (completed == UINT64_MAX) return;  // device removed
     if (completed < gState.slotPendingFence[slot]) return;
+    if (gState.slotCopyFence[slot] > 0) {
+        uint64_t copyDone = completedCopyFenceValue();
+        if (copyDone == UINT64_MAX || copyDone < gState.slotCopyFence[slot]) return;
+    }
     ID3D12Resource* ring = gState.stagingRing[slot].Get();
     for (const auto& pc : gState.pendingCopies) {
         if (ring && pc.src == ring) return;
@@ -2535,6 +2526,7 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         gState.stagingPtr[i] = static_cast<uint8_t*>(p);
         gState.stagingCursor[i] = 0;
         gState.slotPendingFence[i] = 0;
+        gState.slotCopyFence[i] = 0;
     }
 
     // 6. Dedicated CPU-only UAV heap (shader-visible descriptors live in shared drawHeap)
@@ -2572,8 +2564,6 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     gState.meshShaderUserEnabled = !gState.meshShaderEnvDisabled;
     gState.meshShaderInitOk = false;
     gState.lastSectionCount = 0;
-    gState.cachedCmdListPtr = nullptr;
-    gState.cachedCmdList6.Reset();
     resetDescriptorCachesLocked();
     if (!gState.use20ByteVerts && dc.meshShaderTier >= D3D12_MESH_SHADER_TIER_1) {
         gState.meshShaderInitOk = gpu_terrain_mesh::init(dev);
@@ -2613,6 +2603,10 @@ void shutdown() {
     std::lock_guard<std::mutex> ulock(gState.uploadMutex);
     if (!gState.ready.load(std::memory_order_relaxed) && !gState.vertexArena) return;
     gState.ready.store(false, std::memory_order_release);
+    {
+        std::string copyErr;
+        waitCopyQueueIdle(copyErr);
+    }
 
     for (UINT i = 0; i < kFrameSlots; ++i) {
         if (gState.frameUniformBuf[i] && gState.frameUniformPtr[i]) {
@@ -2697,8 +2691,6 @@ void shutdown() {
     gState.sortKeyCapacity = 0;
     gState.lastSectionCount = 0;
     gState.lastCmdCtx = nullptr;
-    gState.cachedCmdListPtr = nullptr;
-    gState.cachedCmdList6.Reset();
     gState.meshShaderInitOk = false;
     resetDescriptorCachesLocked();
     gpu_terrain_mesh::shutdown();
@@ -2842,16 +2834,37 @@ void flushUploads(CommandContext* ctx) {
     ID3D12GraphicsCommandList* list = ctx->commandList;
 
     if (!gState.indexBufReady && gState.indexInitStaging) {
-        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_COPY_DEST);
-        list->CopyBufferRegion(gState.indexBuffer.Get(), 0, gState.indexInitStaging.Get(), 0,
-            static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t));
-        transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        bool copiedViaCopyQueue = false;
+        if (isCopyQueueEnabled() && gState.indexState == D3D12_RESOURCE_STATE_COMMON) {
+            CopyBufferRegionOp op{};
+            op.src = gState.indexInitStaging.Get();
+            op.srcOffset = 0;
+            op.dst = gState.indexBuffer.Get();
+            op.dstOffset = 0;
+            op.size = static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t);
+            UINT64 copyFv = submitCopyQueueBatch(&op, 1);
+            if (copyFv > 0) {
+                directQueueWaitForCopy(copyFv);
+                UINT slot = ctx->currentListSlot % kFrameSlots;
+                std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+                gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
+                markSlotUsed(slot);
+                gState.slotCopyFence[slot] = std::max(gState.slotCopyFence[slot], copyFv);
+                copiedViaCopyQueue = true;
+            }
+        }
+        if (!copiedViaCopyQueue) {
+            transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_COPY_DEST);
+            list->CopyBufferRegion(gState.indexBuffer.Get(), 0, gState.indexInitStaging.Get(), 0,
+                static_cast<uint64_t>(kSharedIndexCount) * sizeof(uint32_t));
+            transitionBuf(list, gState.indexBuffer.Get(), gState.indexState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+            // Release staging once GPU completes via overflow list on current slot
+            UINT slot = ctx->currentListSlot % kFrameSlots;
+            std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+            gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
+            markSlotUsed(slot);
+        }
         gState.indexBufReady = true;
-        // Release staging once GPU completes via overflow list on current slot
-        UINT slot = ctx->currentListSlot % kFrameSlots;
-        std::lock_guard<std::mutex> ulock(gState.uploadMutex);
-        gState.overflow[slot].push_back({ std::move(gState.indexInitStaging), 0, nullptr });
-        markSlotUsed(slot);
     }
 
     std::vector<PendingCopy> copies;
@@ -2876,43 +2889,67 @@ void flushUploads(CommandContext* ctx) {
         if (c.dst == gState.sectionBuffer.Get()) touchSecs = true;
     }
 
-    D3D12_RESOURCE_BARRIER barriers[2];
-    UINT bCount = 0;
-    auto pushTransition = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
-        if (!res || cur == dst) return;
-        D3D12_RESOURCE_BARRIER& b = barriers[bCount++];
-        b = {};
-        b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        b.Transition.pResource = res;
-        b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        b.Transition.StateBefore = cur;
-        b.Transition.StateAfter = dst;
-        cur = dst;
-    };
-
-    if (touchVerts) pushTransition(gState.vertexArena.Get(), gState.vertexState, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (touchSecs) pushTransition(gState.sectionBuffer.Get(), gState.sectionState, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (bCount > 0) {
-        list->ResourceBarrier(bCount, barriers);
-        bCount = 0;
+    // Fast path: offload staging -> DEFAULT buffer copies to dedicated D3D12 COPY queue
+    // when destination buffers are in COMMON state on this command list (zero barriers on DIRECT).
+    bool usedCopyQueue = false;
+    if (isCopyQueueEnabled() &&
+        (!touchVerts || gState.vertexState == D3D12_RESOURCE_STATE_COMMON) &&
+        (!touchSecs || gState.sectionState == D3D12_RESOURCE_STATE_COMMON)) {
+        std::vector<CopyBufferRegionOp> ops;
+        ops.reserve(copies.size());
+        for (const auto& c : copies) {
+            ops.push_back({ c.src, c.srcOffset, c.dst, c.dstOffset, c.size });
+        }
+        UINT64 copyFv = submitCopyQueueBatch(ops.data(), ops.size());
+        if (copyFv > 0) {
+            directQueueWaitForCopy(copyFv);
+            {
+                std::lock_guard<std::mutex> ulock(gState.uploadMutex);
+                gState.slotCopyFence[flushedSlot] = std::max(gState.slotCopyFence[flushedSlot], copyFv);
+            }
+            usedCopyQueue = true;
+        }
     }
 
-    for (const auto& c : copies) {
-        list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
-    }
+    if (!usedCopyQueue) {
+        D3D12_RESOURCE_BARRIER barriers[2];
+        UINT bCount = 0;
+        auto pushTransition = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
+            if (!res || cur == dst) return;
+            D3D12_RESOURCE_BARRIER& b = barriers[bCount++];
+            b = {};
+            b.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+            b.Transition.pResource = res;
+            b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+            b.Transition.StateBefore = cur;
+            b.Transition.StateAfter = dst;
+            cur = dst;
+        };
 
-    if (touchVerts) {
-        D3D12_RESOURCE_STATES dstVertState = isMeshShaderActiveLocked()
-            ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
-            : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
-        pushTransition(gState.vertexArena.Get(), gState.vertexState, dstVertState);
-    }
-    if (touchSecs) {
-        pushTransition(gState.sectionBuffer.Get(), gState.sectionState,
-            D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-    }
-    if (bCount > 0) {
-        list->ResourceBarrier(bCount, barriers);
+        if (touchVerts) pushTransition(gState.vertexArena.Get(), gState.vertexState, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (touchSecs) pushTransition(gState.sectionBuffer.Get(), gState.sectionState, D3D12_RESOURCE_STATE_COPY_DEST);
+        if (bCount > 0) {
+            list->ResourceBarrier(bCount, barriers);
+            bCount = 0;
+        }
+
+        for (const auto& c : copies) {
+            list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
+        }
+
+        if (touchVerts) {
+            D3D12_RESOURCE_STATES dstVertState = isMeshShaderActiveLocked()
+                ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                : D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+            pushTransition(gState.vertexArena.Get(), gState.vertexState, dstVertState);
+        }
+        if (touchSecs) {
+            pushTransition(gState.sectionBuffer.Get(), gState.sectionState,
+                D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+        }
+        if (bCount > 0) {
+            list->ResourceBarrier(bCount, barriers);
+        }
     }
     if (touchSecs) {
         gState.flushedTranslucentSections = activeTransSnapshot;
@@ -3482,27 +3519,94 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
 static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int passCount,
     Dx12Object* atlasView, Dx12Object* lightmapView,
     bool hasDepth, int width, int height, bool allowMesh = true) {
+    static uint32_t sDiagCount = 0;
+    static uint64_t sLastDiagMs = 0;
+    static uint32_t sEarlyRetMask = 0;
+    const uint64_t nowMs = GetTickCount64();
+    const bool diagPeriodic = (sDiagCount < 5) || (nowMs - sLastDiagMs >= 2000ull);
+    auto logEarlyRet = [&](uint32_t bit, const char* reason) {
+        if (diagPeriodic || !(sEarlyRetMask & bit)) {
+            sEarlyRetMask |= bit;
+            sLastDiagMs = nowMs;
+            ++sDiagCount;
+            dbgLogInfo("[gpu_terrain][diag] early-return=%s listOpen=%d inRP=%d allowMesh=%d ready=%d idxReady=%d cmdList6=%d hizTex=%d atlas=%d lightmap=%d active=%d lastSec=%u hizValid=%d",
+                reason,
+                (ctx && ctx->listOpen) ? 1 : 0,
+                (ctx && ctx->inRenderPass) ? 1 : 0,
+                allowMesh ? 1 : 0,
+                gState.ready.load(std::memory_order_acquire) ? 1 : 0,
+                gState.indexBufReady ? 1 : 0,
+                (ctx && ctx->commandList6) ? 1 : 0,
+                gState.hizTex ? 1 : 0,
+                atlasView ? 1 : 0,
+                lightmapView ? 1 : 0,
+                gState.activeSections.load(std::memory_order_acquire),
+                gState.lastSectionCount,
+                gState.hizValid ? 1 : 0);
+        }
+    };
+
     if (passCount <= 0) return;
-    if (!gState.ready.load(std::memory_order_acquire)) return;
+    if (!ctx || !ctx->commandList || !ctx->listOpen || !ctx->inRenderPass) {
+        logEarlyRet(1u << 0, "ctx_or_rp");
+        return;
+    }
+    if (!atlasView || !lightmapView) {
+        logEarlyRet(1u << 1, "null_atlas_or_lm");
+        return;
+    }
+    if (!gState.ready.load(std::memory_order_acquire)) {
+        logEarlyRet(1u << 2, "not_ready");
+        return;
+    }
 
     const bool useMesh = allowMesh && isMeshShaderActiveLocked();
-    if (!useMesh && !gState.indexBufReady) return;
+    if (!useMesh && !gState.indexBufReady) {
+        logEarlyRet(1u << 3, "index_not_ready");
+        return;
+    }
 
     DeviceContext& dc = deviceContextForJni();
-    if (!dc.device) return;
+    if (!dc.device) {
+        logEarlyRet(1u << 4, "no_device");
+        return;
+    }
     ID3D12Device* dev = dc.device.Get();
     ID3D12GraphicsCommandList* list = ctx->commandList;
 
     syncCommandListGeneration(ctx);
     UINT slot = ctx->currentListSlot % kFrameSlots;
+    if (slot >= kFrameSlots) {
+        logEarlyRet(1u << 5, "bad_slot");
+        return;
+    }
+    if (!gState.frameUniformBuf[slot] || !gState.sectionBuffer || !gState.vertexArena) {
+        logEarlyRet(1u << 6, "null_core_bufs");
+        return;
+    }
+    if (gState.maxSections <= 0 || gState.maxVertices <= 0) {
+        logEarlyRet(1u << 7, "zero_capacity");
+        return;
+    }
     markSlotUsed(slot);
+
+    auto isActiveTarget = [&](Dx12Object* tex) -> bool {
+        if (!tex) return false;
+        for (Dx12Object* rt : ctx->activeColorTargets) {
+            if (rt == tex || (rt && rt->sourceTexture == tex)) return true;
+        }
+        return ctx->activeDepthTarget == tex ||
+               (ctx->activeDepthTarget && ctx->activeDepthTarget->sourceTexture == tex);
+    };
 
     constexpr D3D12_RESOURCE_STATES kTerrainTexSrvState =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-    if (atlasView->sourceTexture) {
+    if (atlasView->sourceTexture && atlasView->sourceTexture->resource &&
+        !isActiveTarget(atlasView->sourceTexture)) {
         transitionTextureTo(ctx, atlasView->sourceTexture, kTerrainTexSrvState);
     }
-    if (lightmapView->sourceTexture) {
+    if (lightmapView->sourceTexture && lightmapView->sourceTexture->resource &&
+        !isActiveTarget(lightmapView->sourceTexture)) {
         transitionTextureTo(ctx, lightmapView->sourceTexture, kTerrainTexSrvState);
     }
 
@@ -3528,18 +3632,28 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
     ID3D12Resource* lightmapRes = (lightmapView->sourceTexture && lightmapView->sourceTexture->resource)
         ? lightmapView->sourceTexture->resource.Get()
         : lightmapView->resource.Get();
-    const uint64_t atlasCpuPtr = atlasView->cpuHandle.ptr;
-    const uint64_t lightmapCpuPtr = lightmapView->cpuHandle.ptr;
+    const uint64_t atlasCpuPtr = atlasRes ? atlasView->cpuHandle.ptr : 0;
+    const uint64_t lightmapCpuPtr = lightmapRes ? lightmapView->cpuHandle.ptr : 0;
 
     if (useMesh) {
         // Ensure Hi-Z exists even before first buildHiZ so t2 SRV is always valid.
         // hizTex is kept in NON_PIXEL_SHADER_RESOURCE outside buildHiZ().
         if (!gState.hizTex) {
-            if (!ensureHiZTexture(dev, 1, 1)) return;
+            if (!ensureHiZTexture(dev, 1, 1)) {
+                logEarlyRet(1u << 8, "hiz_create_failed");
+                return;
+            }
+        }
+        if (!gState.hizTex) {
+            logEarlyRet(1u << 9, "hiz_null");
+            return;
         }
 
-        ID3D12GraphicsCommandList6* cmdList6 = getCmdList6Locked(list);
-        if (!cmdList6) return;
+        ID3D12GraphicsCommandList6* cmdList6 = ctx->commandList6;
+        if (!cmdList6) {
+            logEarlyRet(1u << 10, "cmdList6_null");
+            return;
+        }
 
         transitionBuf(list, gState.vertexArena.Get(), gState.vertexState,
             D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
@@ -3603,7 +3717,10 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             tc.meshLightmapRes = tableWrapped ? nullptr : lightmapRes;
         }
 
-        if (!ensureDrawHeapBound(ctx)) return;
+        if (!ensureDrawHeapBound(ctx)) {
+            logEarlyRet(1u << 11, "heap_bind_failed");
+            return;
+        }
 
         if (width > 0 && height > 0) {
             D3D12_VIEWPORT vp{ 0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f };
@@ -3630,10 +3747,34 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             }
         }
 
+        const int liveActive = gState.activeSections.load(std::memory_order_acquire);
         uint32_t dispatchSections = gState.lastSectionCount > 0
             ? gState.lastSectionCount
-            : static_cast<uint32_t>(std::max(0, gState.activeSections.load(std::memory_order_acquire)));
+            : static_cast<uint32_t>(std::max(0, liveActive));
         dispatchSections = std::min(dispatchSections, static_cast<uint32_t>(gState.maxSections));
+
+        if (diagPeriodic || (dispatchSections == 0u && !(sEarlyRetMask & (1u << 12)))) {
+            if (dispatchSections == 0u) sEarlyRetMask |= (1u << 12);
+            sLastDiagMs = nowMs;
+            ++sDiagCount;
+            dbgLogInfo("[gpu_terrain][diag] listOpen=%d inRP=%d allowMesh=%d useMesh=%d cmdList6=%d slot=%u liveActive=%d lastSec=%u dispatchSec=%u hizValid=%d revZ=%d flipY=%d active=%d hizTex=%d atlasTex=%d lmTex=%d",
+                ctx->listOpen ? 1 : 0,
+                ctx->inRenderPass ? 1 : 0,
+                allowMesh ? 1 : 0,
+                useMesh ? 1 : 0,
+                cmdList6 ? 1 : 0,
+                slot,
+                liveActive,
+                gState.lastSectionCount,
+                dispatchSections,
+                gState.hizValid ? 1 : 0,
+                revZ,
+                flipYIdx,
+                liveActive,
+                gState.hizTex ? 1 : 0,
+                atlasRes ? 1 : 0,
+                lightmapRes ? 1 : 0);
+        }
 
         D3D12_GPU_DESCRIPTOR_HANDLE srvTable = descGpu(slot, baseOff);
         for (int i = 0; i < passCount; ++i) {
@@ -3662,6 +3803,9 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
         ctx->srvCacheCount = 0;
         return;
     }
+
+    if (!gState.indexBuffer || !gState.countBuffer || !gState.cmdSig || !gState.gfxRootSig) return;
+    if (gState.vertexStride == 0) return;
 
     transitionBuf(list, gState.vertexArena.Get(), gState.vertexState,
         D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
@@ -3753,7 +3897,9 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
 
     for (int i = 0; i < passCount; ++i) {
         int pass = passes[i];
-        list->SetPipelineState(gState.gfxPso[pass][hasDepth ? 1 : 0][revZ][flipYIdx].Get());
+        if (pass != kPassSolid && pass != kPassCutout && pass != kPassTranslucent) continue;
+        ID3D12PipelineState* pso = gState.gfxPso[pass][hasDepth ? 1 : 0][revZ][flipYIdx].Get();
+        if (!pso) continue;
         ID3D12Resource* argBuf = gState.solidArgBuffer.Get();
         UINT maxArgs = gState.maxSolidArgs;
         UINT64 countOffset = 0u;
@@ -3766,6 +3912,8 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
             maxArgs = gState.maxTranslucentArgs;
             countOffset = 8u;
         }
+        if (!argBuf || maxArgs == 0u) continue;
+        list->SetPipelineState(pso);
         list->ExecuteIndirect(gState.cmdSig.Get(), maxArgs, argBuf, 0,
             gState.countBuffer.Get(), countOffset);
     }
@@ -3790,7 +3938,7 @@ static void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int
 void renderPass(CommandContext* ctx, int pass,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* /*samplerObj*/,
     bool hasDepth, bool /*flipY*/, int width, int height) {
-    if (!ctx || !ctx->commandList || !atlasView || !lightmapView) return;
+    if (!ctx || !ctx->commandList || !ctx->listOpen || !ctx->inRenderPass || !atlasView || !lightmapView) return;
     if (pass != kPassSolid && pass != kPassCutout && pass != kPassTranslucent) return;
     std::lock_guard<std::mutex> lock(gState.mutex);
     const int passes[1] = { pass };
@@ -3801,7 +3949,7 @@ void renderPass(CommandContext* ctx, int pass,
 void renderSolidAndCutout(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* /*samplerObj*/,
     bool hasDepth, bool /*flipY*/, int width, int height) {
-    if (!ctx || !ctx->commandList || !atlasView || !lightmapView) return;
+    if (!ctx || !ctx->commandList || !ctx->listOpen || !ctx->inRenderPass || !atlasView || !lightmapView) return;
     std::lock_guard<std::mutex> lock(gState.mutex);
     static constexpr int kPasses[2] = { kPassSolid, kPassCutout };
     recordRenderPassesLocked(ctx, kPasses, 2, atlasView, lightmapView, hasDepth, width, height, true);
@@ -3810,7 +3958,7 @@ void renderSolidAndCutout(CommandContext* ctx,
 void renderTranslucent(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* /*samplerObj*/,
     bool hasDepth, bool /*flipY*/, int width, int height) {
-    if (!ctx || !ctx->commandList || !ctx->inRenderPass || !atlasView || !lightmapView) return;
+    if (!ctx || !ctx->commandList || !ctx->listOpen || !ctx->inRenderPass || !atlasView || !lightmapView) return;
     if (gState.activeTranslucentSections.load(std::memory_order_acquire) <= 0) return;
     std::lock_guard<std::mutex> lock(gState.mutex);
     static constexpr int kPasses[1] = { kPassTranslucent };

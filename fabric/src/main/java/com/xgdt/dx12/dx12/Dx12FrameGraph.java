@@ -69,6 +69,25 @@ public final class Dx12FrameGraph {
             int depthW,
             int depthH,
             int maxSectionCount) {
+        runPrologueIfNeeded(encoder, depthHandle, depthW, depthH, maxSectionCount, true);
+    }
+
+    /**
+     * Runs the unified native upload-flush prologue at most once per level frame.
+     *
+     * <p>Flushes any open {@link Dx12StickyPass} before invoking native work so upload copies and
+     * barriers execute outside a graphics render pass.
+     *
+     * @param flushTerrain {@code false} to skip {@code gpu_terrain::flushUploads} when the caller
+     *                     already flushed terrain uploads earlier in the frame.
+     */
+    public static void runPrologueIfNeeded(
+            Dx12CommandEncoderBackend encoder,
+            long depthHandle,
+            int depthW,
+            int depthH,
+            int maxSectionCount,
+            boolean flushTerrain) {
         if (!ENABLED || DIAG_OVERRIDE || prologueRanThisFrame) {
             return;
         }
@@ -86,10 +105,10 @@ public final class Dx12FrameGraph {
             return;
         }
 
-        boolean flushTerrain = GpuTerrainManager.getInstance().isActive();
+        boolean doFlushTerrain = flushTerrain && GpuTerrainManager.getInstance().isActive();
         boolean flushEntities = GpuEntityManager.getInstance().isInFrame() && isEntitiesReady();
         boolean flushItems = GpuItemManager.getInstance().isInFrame() && Dx12GpuItemsNative.isAvailable();
-        if (!flushTerrain && !flushEntities && !flushItems) {
+        if (!doFlushTerrain && !flushEntities && !flushItems) {
             return;
         }
 
@@ -108,7 +127,7 @@ public final class Dx12FrameGraph {
                     safeW,
                     safeH,
                     safeMaxSections,
-                    flushTerrain,
+                    doFlushTerrain,
                     flushEntities,
                     flushItems);
             if (ok) {
@@ -118,8 +137,8 @@ public final class Dx12FrameGraph {
                 if (flushItems) {
                     GpuItemManager.getInstance().onPrologueUploadsFlushed();
                 }
+                encoder.dx12InvalidatePipelineCache();
             }
-            encoder.dx12InvalidatePipelineCache();
         } catch (UnsatisfiedLinkError ignored) {
             Dx12FrameGraphNative.markUnavailable();
         }

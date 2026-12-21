@@ -117,6 +117,11 @@ public class Dx12Device implements GpuDeviceBackend {
      * 与 {@link #pipelineCache} 同样使用 IdentityHashMap 按引用相等查找，避免包装键对象分配。
      */
     private final Map<RenderPipeline, Dx12CompiledRenderPipeline> pipelineCacheFlipY = new IdentityHashMap<>();
+    /**
+     * Wave 4C：延迟天空变体管线缓存（按 {@link SkyFarPlane.PipelineKey} 隔离，
+     * 避免污染普通天空管线及不同深度约定）。
+     */
+    private final Map<SkyFarPlane.PipelineKey, Dx12CompiledRenderPipeline> pipelineCacheDeferredSky = new HashMap<>();
     private final Map<ShaderCompilationKey, Dx12IntermediaryShaderModule> shaderCache = new HashMap<>();
     @Nullable
     private Dx12ShaderCompiler glslCompiler;
@@ -144,6 +149,7 @@ public class Dx12Device implements GpuDeviceBackend {
         // P33：初始化 CPU/GPU 并行录制上下文（分区描述符堆 + bundle 池 + worker 池）。
         // 失败会自动退回单线程录制，不影响功能。
         Dx12AsyncContext.init();
+        SkyFarPlane.markPipelinePatchWired(true);
         initialized = true;
     }
 
@@ -250,8 +256,29 @@ public class Dx12Device implements GpuDeviceBackend {
             return cached;
         }
         Dx12CompiledRenderPipeline compiled =
-            this.compilePipeline(pipeline, this.defaultShaderSource, flipY);
+            this.compilePipeline(pipeline, this.defaultShaderSource, flipY, false);
         cache.put(pipeline, compiled);
+        return compiled;
+    }
+
+    /**
+     * Returns (or lazily compiles) a pipeline variant, isolating deferred sky variants under
+     * {@link SkyFarPlane.PipelineKey} so normal sky pipelines remain untouched.
+     */
+    public Dx12CompiledRenderPipeline getOrCompilePipeline(
+        RenderPipeline pipeline, boolean flipY, boolean deferredSky) {
+        if (!deferredSky || flipY) {
+            return this.getOrCompilePipeline(pipeline, flipY);
+        }
+        boolean zZeroToOne = SkyFarPlane.isZeroToOneDepth();
+        SkyFarPlane.PipelineKey key = SkyFarPlane.pipelineCacheKey(pipeline, zZeroToOne, true);
+        Dx12CompiledRenderPipeline cached = this.pipelineCacheDeferredSky.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        Dx12CompiledRenderPipeline compiled =
+            this.compilePipeline(pipeline, this.defaultShaderSource, false, true);
+        this.pipelineCacheDeferredSky.put(key, compiled);
         return compiled;
     }
 
@@ -261,13 +288,13 @@ public class Dx12Device implements GpuDeviceBackend {
         ShaderSource source = shaderSource == null ? this.defaultShaderSource : shaderSource;
         Dx12CompiledRenderPipeline cached = this.pipelineCache.get(pipeline);
         if (cached == null) {
-            cached = this.compilePipeline(pipeline, source, false);
+            cached = this.compilePipeline(pipeline, source, false, false);
             this.pipelineCache.put(pipeline, cached);
         }
         String loc = pipeline.getLocation().toString();
         if ((loc.contains("/item_cutout") || loc.contains("/item_translucent"))
             && !this.pipelineCacheFlipY.containsKey(pipeline)) {
-            Dx12CompiledRenderPipeline compiledFlipY = this.compilePipeline(pipeline, source, true);
+            Dx12CompiledRenderPipeline compiledFlipY = this.compilePipeline(pipeline, source, true, false);
             this.pipelineCacheFlipY.put(pipeline, compiledFlipY);
         }
         return cached;
@@ -279,6 +306,8 @@ public class Dx12Device implements GpuDeviceBackend {
         this.pipelineCache.clear();
         this.pipelineCacheFlipY.values().forEach(Dx12CompiledRenderPipeline::close);
         this.pipelineCacheFlipY.clear();
+        this.pipelineCacheDeferredSky.values().forEach(Dx12CompiledRenderPipeline::close);
+        this.pipelineCacheDeferredSky.clear();
         this.shaderCache.values().forEach(Dx12IntermediaryShaderModule::close);
         this.shaderCache.clear();
     }
@@ -339,6 +368,7 @@ public class Dx12Device implements GpuDeviceBackend {
         watchdog.setDaemon(true);
         watchdog.start();
 
+        SkyFarPlane.markPipelinePatchWired(false);
         appendJavaLog("device.close: begin");
         com.xgdt.dx12.terrain.GpuTerrainManager.shutdownIfInitialized();
         com.xgdt.dx12.entity.GpuEntityManager.shutdownIfInitialized();
@@ -395,7 +425,7 @@ public class Dx12Device implements GpuDeviceBackend {
      * @param flipY P31：true 时注入 shader Y-flip + 关闭背面剔除（GUI 离屏 pass 专用）。
      */
     private Dx12CompiledRenderPipeline compilePipeline(RenderPipeline pipeline,
-        @Nullable ShaderSource shaderSource, boolean flipY) {
+        @Nullable ShaderSource shaderSource, boolean flipY, boolean deferredSky) {
         String pipeName = pipeline.getLocation().toString();
         Dx12IntermediaryShaderModule vertexShader = this.getOrCompileShader(
             pipeline.getVertexShader(), ShaderType.VERTEX, pipeline.getShaderDefines(), shaderSource);
@@ -404,29 +434,30 @@ public class Dx12Device implements GpuDeviceBackend {
         if (vertexShader == Dx12IntermediaryShaderModule.INVALID) {
             LOGGER.error("[dx12-java] {} COMPILE FAILED (vertex): shader {} invalid",
                 pipeName, pipeline.getVertexShader());
-            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "");
+            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "", deferredSky);
         }
         if (fragmentShader == Dx12IntermediaryShaderModule.INVALID) {
             LOGGER.error("[dx12-java] {} COMPILE FAILED (fragment): shader {} invalid",
                 pipeName, pipeline.getFragmentShader());
-            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "");
+            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "", deferredSky);
         }
         try {
             Dx12CompiledShader compiled = this.getOrCreateCompiler()
-                .compile(pipeline, vertexShader, fragmentShader, flipY);
-            ByteBuffer desc = buildNativeDesc(compiled, pipeline, flipY);
+                .compile(pipeline, vertexShader, fragmentShader, flipY, deferredSky);
+            ByteBuffer desc = buildNativeDesc(compiled, pipeline, flipY, deferredSky);
             long handle = Dx12Native.dx12CreateGraphicsPipeline(desc);
             if (handle == 0) {
                 LOGGER.error("[dx12-java] {} COMPILE FAILED (native): dx12CreateGraphicsPipeline returned 0",
                     pipeName);
-                return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "");
+                return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "", deferredSky);
             }
-            LOGGER.info("[dx12-java] {} COMPILE OK (handle={})", pipeName, handle);
+            LOGGER.info("[dx12-java] {}{} COMPILE OK (handle={})",
+                pipeName, deferredSky ? " [deferred-sky]" : "", handle);
             return new Dx12CompiledRenderPipeline(pipeline, handle,
-                vertexShader, fragmentShader, compiled.vertexHlsl(), compiled.fragmentHlsl());
+                vertexShader, fragmentShader, compiled.vertexHlsl(), compiled.fragmentHlsl(), deferredSky);
         } catch (ShaderCompileException e) {
             LOGGER.error("[dx12-java] {} COMPILE FAILED (compile): {}", pipeName, e.getMessage());
-            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "");
+            return new Dx12CompiledRenderPipeline(pipeline, 0L, vertexShader, fragmentShader, "", "", deferredSky);
         }
     }
 
@@ -520,12 +551,12 @@ public class Dx12Device implements GpuDeviceBackend {
      * 布局见 {@link Dx12Native#dx12CreateGraphicsPipeline} Javadoc。
      */
     private static ByteBuffer buildNativeDesc(Dx12CompiledShader compiled,
-        RenderPipeline pipeline, boolean flipY) {
+        RenderPipeline pipeline, boolean flipY, boolean deferredSky) {
         byte[] vsBytes = compiled.vertexHlsl().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         byte[] psBytes = compiled.fragmentHlsl().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         ColorTargetState[] colorTargets = pipeline.getColorTargetStates();
         int colorCount = colorTargets == null ? 0 : colorTargets.length;
-        boolean hasDepth = pipeline.getDepthStencilState() != null;
+        boolean hasDepth = deferredSky || pipeline.getDepthStencilState() != null;
         List<int[]> inputElements = buildVertexInputElements(pipeline, compiled.vertexShaderInputs());
         List<String> semanticNames = compiled.semanticNames();
         // 补齐：semanticNames 数量可能少于 inputElements（如 gui 管线 HLSL 只有 1 个输入，
@@ -574,7 +605,9 @@ public class Dx12Device implements GpuDeviceBackend {
             // 在有深度缓冲的 GUI atlas pass（flipY=true）中使用时，depthFunc=NEVER 导致所有 fragment
             // 深度测试失败 → 物品全黑消失。覆盖为 GREATER_EQUAL。
             DepthStencilState dss = pipeline.getDepthStencilState();
-            if (flipY && (loc.contains("/item_cutout") || loc.contains("/item_translucent"))
+            if (deferredSky) {
+                dss = SkyFarPlane.patchDepthStencilState(dss);
+            } else if (flipY && (loc.contains("/item_cutout") || loc.contains("/item_translucent"))
                     && dss.depthTest() == CompareOp.NEVER_PASS) {
                 dss = new DepthStencilState(CompareOp.GREATER_THAN_OR_EQUAL, dss.writeDepth());
                 if (Dx12Native.LOG_VERBOSE) {

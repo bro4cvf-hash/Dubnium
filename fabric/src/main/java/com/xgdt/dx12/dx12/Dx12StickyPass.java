@@ -28,6 +28,8 @@ public final class Dx12StickyPass {
     private static final int[] COLOR_MIPS = new int[1];
     private static final byte[] CLEAR_FLAGS = new byte[1];
     private static final float[] CLEAR_COLORS = new float[4];
+    private static final byte[] DEPTH_CLEAR_FLAG = new byte[1];
+    private static final double[] DEPTH_CLEAR_VAL = new double[1];
 
     private Dx12StickyPass() {
     }
@@ -50,13 +52,16 @@ public final class Dx12StickyPass {
         if (ctx == 0L) {
             return false;
         }
-        encoder.dx12EnsureListOpen();
+        if (encoder.ensureListOpenReopened() && cmdCtx == ctx) {
+            reset();
+        }
         if (open
                 && cmdCtx == ctx
                 && colorHandle == color
                 && depthHandle == depth
                 && width == w
-                && height == h) {
+                && height == h
+                && !encoder.hasAnyPendingClears()) {
             return true;
         }
         if (open) {
@@ -68,7 +73,13 @@ public final class Dx12StickyPass {
         }
         COLOR_TEX[0] = color;
         COLOR_MIPS[0] = 0;
-        CLEAR_FLAGS[0] = 0;
+        encoder.consumePendingClearsForStickyPass(
+                color,
+                depth,
+                CLEAR_FLAGS,
+                CLEAR_COLORS,
+                DEPTH_CLEAR_FLAG,
+                DEPTH_CLEAR_VAL);
         Dx12Native.dx12BeginRenderPass(
                 ctx,
                 COLOR_TEX,
@@ -77,8 +88,8 @@ public final class Dx12StickyPass {
                 CLEAR_COLORS,
                 depth,
                 0,
-                (byte) 0,
-                0.0,
+                DEPTH_CLEAR_FLAG[0],
+                DEPTH_CLEAR_VAL[0],
                 0,
                 0,
                 w,
@@ -120,6 +131,19 @@ public final class Dx12StickyPass {
         long prevCtx = cmdCtx;
         reset();
         Dx12Native.dx12EndRenderPass(prevCtx);
+        Dx12CommandEncoderBackend shared = Dx12Device.sharedEncoder();
+        if (shared != null && shared.dx12NativeHandle() == prevCtx) {
+            shared.dx12InvalidatePipelineCache();
+        }
+    }
+
+    /**
+     * Clears tracked sticky pass state if it belongs to {@code ctx} without issuing a native call.
+     */
+    static void resetIfCtx(long ctx) {
+        if (open && cmdCtx == ctx) {
+            reset();
+        }
     }
 
     /**

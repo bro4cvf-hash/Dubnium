@@ -58,6 +58,17 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
         // P48：reconfigure 会 ResizeBuffers，作废任何未完成的推迟 acquire。
         this.acquireDeferred = false;
         this.acquireDeferredFailed = false;
+        // resize 前必须让上一帧的异步提交与生成帧 Present 全部结束。
+        Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
+        if (encoder != null) {
+            encoder.settlePendingSubmit();
+        }
+        if (Dx12Native.isLoaded()) {
+            try {
+                Dx12Native.dx12WaitForPendingPresents();
+            } catch (Throwable ignored) {
+            }
+        }
         boolean ok = Dx12Native.dx12ConfigureSurface(this.handle, config.width(), config.height(),
             config.presentMode().ordinal());
         System.err.println("[dx12-java] configureSurface: " + config.width() + "x" + config.height()
@@ -106,12 +117,14 @@ public class Dx12GpuSurface implements GpuSurfaceBackend {
 
     @Override
     public void blitFromTexture(CommandEncoderBackend commandEncoder, GpuTextureView textureView) {
-        Dx12RenderProf.begin(Dx12RenderProf.BLIT);
         // P48：真实 acquire 推迟到这里（本帧录制已完成 → 上一帧 Present 早已结束）。
-        if (!ensureAcquired()) {
-            Dx12RenderProf.end(Dx12RenderProf.BLIT);
+        Dx12RenderProf.begin(Dx12RenderProf.ACQUIRE);
+        boolean acquired = ensureAcquired();
+        Dx12RenderProf.end(Dx12RenderProf.ACQUIRE);
+        if (!acquired) {
             return;
         }
+        Dx12RenderProf.begin(Dx12RenderProf.BLIT);
         Dx12CommandEncoderBackend encoder = (Dx12CommandEncoderBackend) commandEncoder;
         // 传 texture.handle()（底层纹理对象），而非 view.handle()（SRV view 对象）。
         // view 是 texture 的视图包装，CopyTextureRegion 需要的是纹理资源本身。

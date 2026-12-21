@@ -78,6 +78,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     // so createFence() during pendingSubmit targets the exact fence value this submit will signal.
     private long preSubmitQueueFence = 0L;
     private boolean listOpen = false;
+    private boolean needsNativeListCheck = false;
     // Cross-pass PSO + IA cache: D3D12 preserves bound PSO/root sig/VB/IB across OMSetRenderTargets.
     long lastPipelineHandle = 0L;
     boolean lastUseDepth = false;
@@ -368,6 +369,46 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         }
     }
 
+    boolean hasAnyPendingClears() {
+        return this.pendingColorClearCount != 0 || this.pendingDepthClearHandle != 0L;
+    }
+
+    void consumePendingClearsForStickyPass(
+            long color,
+            long depth,
+            byte[] outColorClearFlag,
+            float[] outColorClearRgba,
+            byte[] outDepthClearFlag,
+            double[] outDepthClearValue) {
+        outColorClearFlag[0] = 0;
+        outDepthClearFlag[0] = 0;
+        int count = this.pendingColorClearCount;
+        long depthHandle = this.pendingDepthClearHandle;
+        if (count == 0 && depthHandle == 0L) {
+            return;
+        }
+        for (int i = 0; i < count; i++) {
+            if (this.pendingColorClearHandles[i] == color) {
+                int base = i * 4;
+                outColorClearRgba[0] = this.pendingColorClearRGBA[base];
+                outColorClearRgba[1] = this.pendingColorClearRGBA[base + 1];
+                outColorClearRgba[2] = this.pendingColorClearRGBA[base + 2];
+                outColorClearRgba[3] = this.pendingColorClearRGBA[base + 3];
+                outColorClearFlag[0] = 1;
+                this.removePendingColorClearAt(i);
+                break;
+            }
+        }
+        if (depth != 0L && this.pendingDepthClearHandle == depth) {
+            outDepthClearValue[0] = this.pendingDepthClearValue;
+            outDepthClearFlag[0] = 1;
+            this.pendingDepthClearHandle = 0L;
+        }
+        if (this.pendingColorClearCount > 0 || this.pendingDepthClearHandle != 0L) {
+            this.flushPendingClears();
+        }
+    }
+
     /**
      * P33：懒加载打开命令列表。dx12BeginCommandList 是幂等的（C++ 侧若 listOpen=1
      * 则跳过 Reset），因此重复调用安全；列表未打开时会执行 allocator reset（内部按
@@ -379,15 +420,40 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
         // 可能读到它尚未 Close 的中间态而跳过 begin，主线程随即写进一条正在被
         // 渲染线程关闭/提交的列表（数据竞争）。
         settlePendingSubmit();
-        if (!this.listOpen) {
-            // P33 fix：ASYNC 路径下 begin/Reset 由主线程负责（渲染线程不再触碰
-            // allocator/list），因此这里直接打开即可，不存在与渲染线程竞争的问题。
-            Dx12RenderProf.begin(Dx12RenderProf.BEGIN_CMD);
-            Dx12Native.dx12BeginCommandList(this.ctx);
-            Dx12RenderProf.end(Dx12RenderProf.BEGIN_CMD);
-            this.listOpen = true;
-            this.invalidatePipelineCache();
+        this.verifyAndReopenListIfNeeded();
+    }
+
+    /**
+     * Ensures the native command list is open, checking {@code dx12IsListOpen} whenever
+     * {@link #listOpen} is false or {@link #needsNativeListCheck} was set by an error/timeout path.
+     *
+     * @return {@code true} if the native command list had to be reopened.
+     */
+    boolean ensureListOpenReopened() {
+        settlePendingSubmit();
+        return this.verifyAndReopenListIfNeeded();
+    }
+
+    private boolean verifyAndReopenListIfNeeded() {
+        if (this.listOpen && !this.needsNativeListCheck) {
+            return false;
         }
+        boolean nativeOpen = Dx12Native.dx12IsListOpen(this.ctx);
+        this.needsNativeListCheck = false;
+        if (nativeOpen) {
+            this.listOpen = true;
+            return false;
+        }
+        // P33 fix：ASYNC 路径下 begin/Reset 由主线程负责（渲染线程不再触碰
+        // allocator/list），因此这里直接打开即可，不存在与渲染线程竞争的问题。
+        this.listOpen = false;
+        Dx12StickyPass.resetIfCtx(this.ctx);
+        Dx12RenderProf.begin(Dx12RenderProf.BEGIN_CMD);
+        Dx12Native.dx12BeginCommandList(this.ctx);
+        Dx12RenderProf.end(Dx12RenderProf.BEGIN_CMD);
+        this.listOpen = true;
+        this.invalidatePipelineCache();
+        return true;
     }
 
     /**
@@ -398,7 +464,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
      * 同时被渲染线程的 submitCommandList（Close + ExecuteCommandLists + Signal）
      * 修改，未结算就 Reset 会产生数据竞争。
      */
-    private void settlePendingSubmit() {
+    public void settlePendingSubmit() {
         if (!this.pendingSubmit) {
             return;
         }
@@ -413,6 +479,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             if (Dx12RenderProf.SPIKE_TRACE) Dx12RenderProf.lastWaitSubmitNs += dt;
         }
         if (!completed) {
+            this.needsNativeListCheck = true;
             this.invalidatePipelineCache();
             System.err.println("[dx12] [P33] asyncRenderWaitComplete timeout! ctx=0x"
                 + Long.toHexString(this.ctx));
@@ -716,6 +783,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             }
             this.invalidateDescIfTextureUsed(depthTexture);
         }
+        if (!this.listOpen || this.needsNativeListCheck) {
+            this.verifyAndReopenListIfNeeded();
+        }
         Dx12Native.dx12BeginRenderPass(this.ctx, colorTextures, colorMips,
             colorClearFlags, clearColors, depthTexture, depthMip,
             depthClearFlag, depthClearValue, x, y, w, h);
@@ -766,20 +836,33 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             System.err.flush();
         }
         long primaryColorTex = colorCount > 0 ? colorTextures[0] : 0L;
+        // outputWidth/outputHeight 是渲染目标纹理的完整尺寸（不是 RenderArea 子区域），
+        // 供 flipY/disableScissor 等换算坐标使用；RenderArea 单独保存在 area 字段。
+        int targetW = w, targetH = h;
+        if (colorCount > 0 && colorAttachments.get(0) != null
+            && colorAttachments.get(0).textureView() != null) {
+            GpuTextureView targetView = colorAttachments.get(0).textureView();
+            targetW = targetView.getWidth(0);
+            targetH = targetView.getHeight(0);
+        } else if (depthAttachment != null && depthAttachment.textureView() != null) {
+            GpuTextureView targetView = depthAttachment.textureView();
+            targetW = targetView.getWidth(0);
+            targetH = targetView.getHeight(0);
+        }
         Dx12RenderPassBackend pass;
         if (!Dx12Native.LOG_VERBOSE && !this.reusablePassInUse) {
             pass = this.reusableRenderPass;
             if (pass == null) {
                 pass = new Dx12RenderPassBackend(this.device, this, this.ctx,
-                    area, w, h, hasDepth, primaryColorTex, flipY);
+                    area, targetW, targetH, hasDepth, primaryColorTex, flipY);
                 this.reusableRenderPass = pass;
             } else {
-                pass.reset(area, w, h, hasDepth, primaryColorTex, flipY);
+                pass.reset(area, targetW, targetH, hasDepth, primaryColorTex, flipY);
             }
             this.reusablePassInUse = true;
         } else {
             pass = new Dx12RenderPassBackend(this.device, this, this.ctx,
-                area, w, h, hasDepth, primaryColorTex, flipY);
+                area, targetW, targetH, hasDepth, primaryColorTex, flipY);
         }
         this.currentRenderPass = pass;
         return pass;
@@ -1246,12 +1329,14 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
             System.err.flush();
             // 清除 gAsyncRenderCtx，防止下一个 asyncBeginFrame 被 "previous frame not complete" 拒绝
             Dx12Native.dx12ClearAsyncRenderCtx();
+            this.needsNativeListCheck = true;
             Dx12Native.dx12BeginCommandList(this.ctx);
             this.invalidatePipelineCache();
             long submittedFence = Dx12Native.dx12Submit(this.ctx);
             this.markPendingCallbacksSubmitted(submittedFence);
             this.invalidatePipelineCache();
             this.listOpen = false;
+            this.needsNativeListCheck = true;
             this.transientMemory.rotate();
             // 回调推迟到下一帧开头执行（见 flushDeferredCallbacks）。
             return;

@@ -114,7 +114,21 @@ public final class Dx12RenderProf {
     public static final int PSO_COMPILE = 26;
     public static final int CLIENT_TICK = 27;
 
-    private static final int N = 28;
+    // ---- Phase 2A: EXTRACT & CLIENT_TICK sub-timers ----
+    public static final int EXT_LEVEL_OCC = 28;
+    public static final int EXT_ENTITIES = 29;
+    public static final int EXT_BLOCK_ENTITIES = 30;
+    public static final int EXT_PARTICLES = 31;
+    public static final int EXT_GUI = 32;
+    public static final int EXT_LIGHTMAP = 33;
+    public static final int TICK_ENTITIES = 34;
+    public static final int TICK_LIGHT = 35;
+    public static final int TICK_PARTICLES = 36;
+    public static final int TICK_CHUNKS = 37;
+    /** Dx12GpuSurface.ensureAcquired: deferred back-buffer acquire wait before blit. */
+    public static final int ACQUIRE = 38;
+
+    private static final int N = 39;
     private static final long[] cur = new long[N];
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
@@ -356,6 +370,7 @@ public final class Dx12RenderProf {
                     + " rnd=" + ms(st[RENDER]) + "ms"
                     + " wrd=" + ms(st[WORLD]) + "ms"
                     + " gui=" + ms(st[GUI]) + "ms"
+                    + " acq=" + ms(st[ACQUIRE]) + "ms"
                     + " blit=" + ms(st[BLIT]) + "ms"
                     + " prs=" + ms(st[PRESENT]) + "ms"
                     + " waitSub=" + ms(spikeWaitSub[idx]) + "ms"
@@ -370,6 +385,10 @@ public final class Dx12RenderProf {
                     + " aJoin=" + ms(st[ASYNC_JOIN]) + "ms"
                     + " pso=" + ms(st[PSO_COMPILE]) + "ms"
                     + " tick=" + ms(st[CLIENT_TICK]) + "ms"
+                    + " extGui=" + ms(st[EXT_GUI]) + "ms"
+                    + " extLm=" + ms(st[EXT_LIGHTMAP]) + "ms"
+                    + " tEnt=" + ms(st[TICK_ENTITIES]) + "ms"
+                    + " tPt=" + ms(st[TICK_PARTICLES]) + "ms"
                     + " gc500=" + dGcC + "/" + dGcMs + "ms");
                 readSeq = w;
             }
@@ -388,6 +407,7 @@ public final class Dx12RenderProf {
             + " extract=" + ms(localAcc[EXTRACT] * inv) + "ms"
             + " render=" + ms(localAcc[RENDER] * inv) + "ms"
             + "[world=" + ms(localAcc[WORLD] * inv) + " gui=" + ms(localAcc[GUI] * inv) + "]ms"
+            + " acq=" + ms(localAcc[ACQUIRE] * inv) + "ms"
             + " blit=" + ms(localAcc[BLIT] * inv) + "ms"
             + " present=" + ms(localAcc[PRESENT] * inv) + "ms"
             + " bCmd=" + ms(localAcc[BEGIN_CMD] * inv) + "ms"
@@ -428,7 +448,31 @@ public final class Dx12RenderProf {
                     .append(']');
             }
         }
+        long dmOk = com.xgdt.dx12.terrain.DirectTerrainMesher.getDirectOkCount();
+        long dmFb = com.xgdt.dx12.terrain.DirectTerrainMesher.getDirectFallbackCount();
+        long dmErr = com.xgdt.dx12.terrain.DirectTerrainMesher.getDirectErrorCount();
+        long dDmOk = dmOk - prevDirectOk;
+        long dDmFb = dmFb - prevDirectFb;
+        long dDmErr = dmErr - prevDirectErr;
+        prevDirectOk = dmOk;
+        prevDirectFb = dmFb;
+        prevDirectErr = dmErr;
+        p53.append(" dirMesh[ok=").append(dDmOk).append('/').append(dmOk)
+            .append(" fb=").append(dDmFb).append('/').append(dmFb)
+            .append(" err=").append(dDmErr).append('/').append(dmErr)
+            .append(']');
         System.err.println(p53.toString());
+        System.err.println("[dx12-java] P55 extTick n=" + n
+            + " ext[occ=" + ms(localAcc[EXT_LEVEL_OCC] * inv)
+            + " ent=" + ms(localAcc[EXT_ENTITIES] * inv)
+            + " be=" + ms(localAcc[EXT_BLOCK_ENTITIES] * inv)
+            + " pt=" + ms(localAcc[EXT_PARTICLES] * inv)
+            + " gui=" + ms(localAcc[EXT_GUI] * inv)
+            + " lm=" + ms(localAcc[EXT_LIGHTMAP] * inv) + "]ms"
+            + " tick[ent=" + ms(localAcc[TICK_ENTITIES] * inv)
+            + " light=" + ms(localAcc[TICK_LIGHT] * inv)
+            + " pt=" + ms(localAcc[TICK_PARTICLES] * inv)
+            + " chunks=" + ms(localAcc[TICK_CHUNKS] * inv) + "]ms");
         if (STACK_SAMPLE_ENABLED) {
             System.err.println(Dx12StackSampler.report(10));
         }
@@ -441,6 +485,9 @@ public final class Dx12RenderProf {
     /** P52：本区间内 GC 次数/耗时增量 + 当前堆占用，用于判断是否有分配风暴。 */
     private static long gcCountBase = -1L;
     private static long gcTimeBase = -1L;
+    private static long prevDirectOk;
+    private static long prevDirectFb;
+    private static long prevDirectErr;
 
     private static String gcStats(int n) {
         long count = 0L;

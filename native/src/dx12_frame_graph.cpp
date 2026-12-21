@@ -23,7 +23,7 @@ std::atomic<uint64_t> gLastPrologueUs{0};
 }  // namespace
 
 bool runPrologue(CommandContext* ctx, const FramePrologueParams& params) {
-    if (!ctx || !ctx->commandList || ctx->inRenderPass) {
+    if (!ctx || !ctx->commandList || !ctx->listOpen || ctx->inRenderPass) {
         return false;
     }
 

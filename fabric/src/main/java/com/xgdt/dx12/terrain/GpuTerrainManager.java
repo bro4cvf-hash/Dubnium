@@ -1,5 +1,6 @@
 package com.xgdt.dx12.terrain;
 
+import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTerrainNative;
@@ -7,9 +8,11 @@ import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
+import java.lang.foreign.MemorySegment;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -55,6 +58,11 @@ public final class GpuTerrainManager {
     private static final int FRAME_FLAG_ENABLE_BUCKET_CULL = 1 << 2;
     private static final int FRAME_FLAG_ENABLE_HIZ = 1 << 3;
     private static final int FRAME_FLAG_REVERSE_Z = 1 << 4;
+    static final int FRAME_FLAG_ENABLE_RGSS = 1 << 5;
+    static final int FRAME_FLAG_ENABLE_FADE_IN = 1 << 6;
+
+    static final long FADE_IN_DURATION_NS = 300_000_000L;
+    static final int FADE_ONE_BITS = Float.floatToRawIntBits(1.0f);
 
     private static final float DEFAULT_ALPHA_CUTOFF = 0.5f;
     private static final int MAX_POOLED_OPS = 64;
@@ -84,11 +92,16 @@ public final class GpuTerrainManager {
     private int stagedCount = 0;
     private final Long2ObjectOpenHashMap<PendingOp> stagedByNode = new Long2ObjectOpenHashMap<>();
     private final ArrayDeque<SectionEntry> sectionEntryPool = new ArrayDeque<>();
+    private final ArrayList<SectionEntry> activeFadingSections = new ArrayList<>();
     private final LongArrayList deferredRemoveNodes = new LongArrayList();
     private int[] freeSlots = new int[0];
     private int freeTop = 0;
     private int highWaterSlot = 0;
+    private int residencyEpoch = 0;
     private int maxSections = 0;
+    private PendingOp[] priorityWindowOps = null;
+    private long[] priorityWindowDistSq = null;
+    private int priorityWindowSize = 0;
     private boolean use20ByteVerts = false;
     private boolean initAttempted = false;
     private boolean initialized = false;
@@ -259,6 +272,10 @@ public final class GpuTerrainManager {
         return highWaterSlot;
     }
 
+    public int getResidencyEpoch() {
+        return residencyEpoch;
+    }
+
     public int getActiveSectionCount() {
         return initialized ? Dx12GpuTerrainNative.getActiveSectionCount() : 0;
     }
@@ -269,6 +286,10 @@ public final class GpuTerrainManager {
 
     public int getArenaCapacityVertices() {
         return initialized ? Dx12GpuTerrainNative.getArenaCapacityVertices() : 0;
+    }
+
+    public boolean isUse20ByteVerts() {
+        return initialized ? this.use20ByteVerts : GpuTerrainConfig.use20ByteVerts();
     }
 
     public String getLastError() {
@@ -432,6 +453,64 @@ public final class GpuTerrainManager {
         return uploadMask;
     }
 
+    /**
+     * Enqueues a section already packed by {@link DirectTerrainMesher.DirectSectionBuilder}
+     * directly into the pooled upload buffer with zero intermediate {@code BufferBuilder},
+     * {@code MeshData}, or {@code GpuTerrainVertexPacker} repack copies. Safe to call from any thread.
+     *
+     * @return {@code true} if the section was accepted and queued (or removed if empty),
+     *         {@code false} if the caller should fall back to vanilla {@code SectionCompiler.compile}.
+     */
+    public boolean uploadDirectSection(
+            long sectionNode,
+            int secX, int secY, int secZ,
+            DirectTerrainMesher.DirectSectionBuilder builder) {
+        if (!GpuTerrainConfig.shouldUseGpuTerrain() || builder == null || builder.isOverflowOrInvalid()) {
+            return false;
+        }
+        boolean expected20B = isUse20ByteVerts();
+        if (builder.isUse20ByteVerts() != expected20B) {
+            return false;
+        }
+        int solidVerts = builder.getSolidVertexCount();
+        int cutoutVerts = builder.getCutoutVertexCount();
+        int translucentVerts = builder.getTranslucentVertexCount();
+        if (translucentVerts > 0 && !GpuTerrainConfig.isWaterEnabled()) {
+            return false;
+        }
+        if (solidVerts == 0 && cutoutVerts == 0 && translucentVerts == 0) {
+            removeSection(sectionNode);
+            return true;
+        }
+
+        int stride = builder.getVertexStride();
+        int solidBytes = solidVerts * stride;
+        int cutoutBytes = cutoutVerts * stride;
+        int translucentBytes = translucentVerts * stride;
+        int totalBytes = solidBytes + cutoutBytes + translucentBytes;
+
+        PendingOp op = acquirePooledOp();
+        op.ensurePayloadCapacity(totalBytes);
+        ByteBuffer payload = op.payload;
+        payload.clear();
+        MemorySegment dst = MemorySegment.ofBuffer(payload);
+        long cursor = 0L;
+        if (solidBytes > 0) {
+            cursor += builder.emitSolid(dst, cursor);
+        }
+        if (cutoutBytes > 0) {
+            cursor += builder.emitCutout(dst, cursor);
+        }
+        if (translucentBytes > 0) {
+            cursor += builder.emitTranslucent(dst, cursor);
+        }
+        payload.position(0).limit((int) cursor);
+
+        op.populateFromDirectBuilder(sectionNode, secX, secY, secZ, builder, solidVerts, cutoutVerts, translucentVerts);
+        pendingOps.add(op);
+        return true;
+    }
+
     /** Enqueues removal of a section. Safe to call from any thread. */
     public void removeSection(long sectionNode) {
         residentFlagsByNode.remove(sectionNode);
@@ -572,6 +651,15 @@ public final class GpuTerrainManager {
         }
         if (cameraMatchesPrevDepth) {
             frameFlags |= FRAME_FLAG_HIZ_VALID | FRAME_FLAG_ENABLE_HIZ;
+        }
+        boolean fadeInEnabled = isTerrainFadeInEnabled();
+        frameFlags |= buildFeatureFrameFlags(isTerrainRgssEnabled(), fadeInEnabled);
+        if (fadeInEnabled) {
+            if (!activeFadingSections.isEmpty()) {
+                updateFadingSections(cmdCtx, System.nanoTime());
+            }
+        } else if (!activeFadingSections.isEmpty()) {
+            finishAllFadingSections(cmdCtx);
         }
 
         // Write frame uniforms BEFORE buildHiZ so gState.lastFrameFlags (isReverseZ)
@@ -727,6 +815,7 @@ public final class GpuTerrainManager {
         freeSlots = new int[0];
         freeTop = 0;
         highWaterSlot = 0;
+        residencyEpoch++;
         hizBuiltOnce = false;
         hizDirty = true;
         hizValidForPrevDepth = false;
@@ -757,8 +846,10 @@ public final class GpuTerrainManager {
             freeEntry(entry);
         }
         sections.clear();
+        activeFadingSections.clear();
         residentFlagsByNode.clear();
         highWaterSlot = 0;
+        residencyEpoch++;
         hizBuiltOnce = false;
         hizDirty = true;
         hizValidForPrevDepth = false;
@@ -782,55 +873,77 @@ public final class GpuTerrainManager {
                 SectionEntry removed = sections.remove(node);
                 if (removed != null) {
                     freeEntry(removed);
+                    residencyEpoch++;
                     anyDirty = true;
                 }
             }
             deferredRemoveNodes.clear();
         }
 
-        // Only drain unboundedly for the very first empty-world batch (highWaterSlot == 0).
-        // After a Hi-Z/world reset with existing slots, burst-cap uploads so a mid-session
-        // reset never causes a 10+ ms 0.1% low spike.
-        boolean initialEmptyDrain = (highWaterSlot == 0);
-        boolean burstDrain = !initialEmptyDrain && !hizBuiltOnce;
-        long startNs = initialEmptyDrain ? 0L : System.nanoTime();
+        // Smooth time-sliced upload budgeting: steady state uses uploadBudget directly,
+        // while cold-start / Hi-Z reset uses a bounded ramp (hard-capped at 1.5 ms / 16 ops)
+        // so world load or resets never trigger a 10+ ms 0.1% low spike.
+        boolean coldRamp = (highWaterSlot == 0 || !hizBuiltOnce);
+        long startNs = System.nanoTime();
         long baseBudgetNs = uploadBudget.getBudgetNs();
         int baseMaxUploads = uploadBudget.getMaxUploads();
-        long budgetNs = burstDrain ? Math.max(baseBudgetNs * 4L, 4_000_000L) : baseBudgetNs;
-        int maxUploads = burstDrain ? Math.max(baseMaxUploads * 4, 24) : baseMaxUploads;
+        long budgetNs = coldRamp
+                ? Math.min(Math.max(baseBudgetNs * 2L, 1_000_000L), 1_500_000L)
+                : baseBudgetNs;
+        int maxUploads = coldRamp
+                ? Math.min(Math.max(baseMaxUploads * 2, 8), 16)
+                : baseMaxUploads;
         int uploaded = 0;
 
-        boolean prioritize = !initialEmptyDrain
-                && Double.isFinite(prevCamX)
+        boolean prioritize = Double.isFinite(prevCamX)
                 && Double.isFinite(prevCamY)
                 && Double.isFinite(prevCamZ)
                 && stagedCount > maxUploads;
-        int camSecX = prioritize ? (int) Math.floor(prevCamX / 16.0) : 0;
-        int camSecY = prioritize ? (int) Math.floor(prevCamY / 16.0) : 0;
-        int camSecZ = prioritize ? (int) Math.floor(prevCamZ / 16.0) : 0;
+        int priorityIdx = 0;
+        int priorityCount = 0;
+        if (prioritize) {
+            int camSecX = (int) Math.floor(prevCamX / 16.0);
+            int camSecY = (int) Math.floor(prevCamY / 16.0);
+            int camSecZ = (int) Math.floor(prevCamZ / 16.0);
+            priorityCount = buildPriorityWindow(camSecX, camSecY, camSecZ, maxUploads);
+        }
 
-        while (stagedCount > 0) {
-            PendingOp op = (prioritize && stagedCount > maxUploads - uploaded)
-                    ? pollClosestStaged(camSecX, camSecY, camSecZ)
-                    : pollStagedHead();
-            if (op == null) {
-                break;
-            }
-            if (stagedByNode.get(op.sectionNode) == op) {
-                stagedByNode.remove(op.sectionNode);
-            }
-            try {
-                if (applyUpload(op)) {
-                    anyDirty = true;
-                    uploaded++;
+        try {
+            while (stagedCount > 0) {
+                PendingOp op;
+                if (priorityIdx < priorityCount) {
+                    op = priorityWindowOps[priorityIdx];
+                    priorityWindowOps[priorityIdx] = null;
+                    priorityIdx++;
+                    unlinkStaged(op);
+                } else {
+                    op = pollStagedHead();
                 }
-            } finally {
-                recycleOp(op);
+                if (op == null) {
+                    break;
+                }
+                if (stagedByNode.get(op.sectionNode) == op) {
+                    stagedByNode.remove(op.sectionNode);
+                }
+                try {
+                    if (applyUpload(op)) {
+                        anyDirty = true;
+                        uploaded++;
+                    }
+                } finally {
+                    recycleOp(op);
+                }
+                if (uploaded >= maxUploads
+                        || (uploaded > 0 && (System.nanoTime() - startNs) >= budgetNs)) {
+                    break;
+                }
             }
-            if (!initialEmptyDrain
-                    && (uploaded >= maxUploads
-                        || (uploaded > 0 && (System.nanoTime() - startNs) >= budgetNs))) {
-                break;
+        } finally {
+            if (priorityWindowSize > 0 && priorityWindowOps != null) {
+                for (int i = priorityIdx; i < priorityWindowSize; i++) {
+                    priorityWindowOps[i] = null;
+                }
+                priorityWindowSize = 0;
             }
         }
 
@@ -844,6 +957,7 @@ public final class GpuTerrainManager {
     private boolean applyUpload(PendingOp op) {
         SectionEntry entry = sections.get(op.sectionNode);
         boolean isNew = false;
+        int prevMask = 0;
         if (entry == null) {
             int slot = allocSlot();
             if (slot < 0) {
@@ -852,6 +966,9 @@ public final class GpuTerrainManager {
             entry = acquireSectionEntry(slot);
             isNew = true;
         } else {
+            prevMask = entry.translucentVertexCount > 0
+                    ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                    : RESIDENT_OPAQUE;
             freeArena(entry);
         }
 
@@ -868,6 +985,7 @@ public final class GpuTerrainManager {
                 if (!isNew) {
                     sections.remove(op.sectionNode);
                     residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
                 }
                 freeEntry(entry);
                 return false;
@@ -887,6 +1005,7 @@ public final class GpuTerrainManager {
                 if (!isNew) {
                     sections.remove(op.sectionNode);
                     residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
                 }
                 freeEntry(entry);
                 return false;
@@ -910,6 +1029,7 @@ public final class GpuTerrainManager {
                 if (!isNew) {
                     sections.remove(op.sectionNode);
                     residentFlagsByNode.remove(op.sectionNode);
+                    residencyEpoch++;
                 }
                 freeEntry(entry);
                 return false;
@@ -955,25 +1075,51 @@ public final class GpuTerrainManager {
             descStaging.putInt(132 + b * 4, op.cutoutBucketQuads[b]);
         }
 
+        boolean startFade = isNew && isTerrainFadeInEnabled();
+        int fadeBits = startFade
+                ? 0
+                : (entry.inFadingList ? entry.lastFadeBits : FADE_ONE_BITS);
+
         int tBase = translucentStart >= 0 ? translucentStart : 0;
         descStaging.putInt(160, translucentQuadCount > 0 ? tBase : 0);
         descStaging.putInt(164, translucentQuadCount);
-        descStaging.putInt(168, 0);
+        descStaging.putInt(168, fadeBits);
         descStaging.putInt(172, 0);
 
         if (!Dx12GpuTerrainNative.updateSection(entry.slot, descStaging, 0)) {
             if (!isNew) {
                 sections.remove(op.sectionNode);
                 residentFlagsByNode.remove(op.sectionNode);
+                residencyEpoch++;
             }
             freeEntry(entry);
             return false;
+        }
+        if (startFade) {
+            entry.fadeStartNs = System.nanoTime();
+            entry.lastFadeBits = 0;
+            captureFadeDesc(entry);
+            if (!entry.inFadingList) {
+                entry.inFadingList = true;
+                activeFadingSections.add(entry);
+            }
+        } else if (entry.inFadingList) {
+            captureFadeDesc(entry);
+        } else {
+            entry.fadeStartNs = 0L;
+            entry.lastFadeBits = FADE_ONE_BITS;
         }
         if (isNew) {
             sections.put(op.sectionNode, entry);
         }
         residentFlagsByNode.put(op.sectionNode,
                 op.translucentVertCount > 0 ? BOXED_RESIDENT_FULL : BOXED_RESIDENT_OPAQUE);
+        int newMask = op.translucentVertCount > 0
+                ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT)
+                : RESIDENT_OPAQUE;
+        if (isNew || newMask != prevMask) {
+            residencyEpoch++;
+        }
         if (translucentQuadCount > 0) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_TRANSLUCENT, 1, 0,
                     (long) op.translucentVertCount * op.stride);
@@ -982,12 +1128,159 @@ public final class GpuTerrainManager {
     }
 
     private void freeEntry(SectionEntry entry) {
+        if (entry.inFadingList) {
+            removeFadingEntry(entry);
+        }
+        entry.fadeStartNs = 0L;
+        entry.lastFadeBits = FADE_ONE_BITS;
         freeArena(entry);
         Dx12GpuTerrainNative.removeSection(entry.slot);
         if (freeTop < freeSlots.length) {
             freeSlots[freeTop++] = entry.slot;
         }
         recycleSectionEntry(entry);
+    }
+
+    private void captureFadeDesc(SectionEntry entry) {
+        if (entry.fadeDesc == null) {
+            entry.fadeDesc = new byte[DESC_SIZE_BYTES];
+        }
+        descStaging.position(0);
+        descStaging.get(entry.fadeDesc, 0, DESC_SIZE_BYTES);
+        descStaging.position(0);
+    }
+
+    private void removeFadingEntry(SectionEntry entry) {
+        for (int i = activeFadingSections.size() - 1; i >= 0; i--) {
+            if (activeFadingSections.get(i) == entry) {
+                int last = activeFadingSections.size() - 1;
+                if (i != last) {
+                    activeFadingSections.set(i, activeFadingSections.get(last));
+                }
+                activeFadingSections.remove(last);
+                break;
+            }
+        }
+        entry.inFadingList = false;
+    }
+
+    private void updateFadingSections(long cmdCtx, long nowNs) {
+        boolean anyUpdated = false;
+        for (int i = activeFadingSections.size() - 1; i >= 0; i--) {
+            SectionEntry entry = activeFadingSections.get(i);
+            byte[] snap = entry.fadeDesc;
+            if (snap == null || entry.fadeStartNs == 0L) {
+                entry.inFadingList = false;
+                entry.fadeStartNs = 0L;
+                entry.lastFadeBits = FADE_ONE_BITS;
+                int last = activeFadingSections.size() - 1;
+                if (i != last) {
+                    activeFadingSections.set(i, activeFadingSections.get(last));
+                }
+                activeFadingSections.remove(last);
+                continue;
+            }
+            float factor = computeFadeFactor(entry.fadeStartNs, nowNs, FADE_IN_DURATION_NS);
+            int bits = fadeFactorToBits(factor);
+            if (bits == entry.lastFadeBits) {
+                continue;
+            }
+            entry.lastFadeBits = bits;
+            descStaging.clear();
+            descStaging.put(snap, 0, DESC_SIZE_BYTES);
+            descStaging.putInt(168, bits);
+            descStaging.position(0);
+            if (Dx12GpuTerrainNative.updateSection(entry.slot, descStaging, 0)) {
+                anyUpdated = true;
+            }
+            if (bits == FADE_ONE_BITS) {
+                entry.fadeStartNs = 0L;
+                entry.inFadingList = false;
+                int last = activeFadingSections.size() - 1;
+                if (i != last) {
+                    activeFadingSections.set(i, activeFadingSections.get(last));
+                }
+                activeFadingSections.remove(last);
+            }
+        }
+        if (anyUpdated) {
+            Dx12GpuTerrainNative.flushUploads(cmdCtx);
+        }
+    }
+
+    private void finishAllFadingSections(long cmdCtx) {
+        boolean anyUpdated = false;
+        for (int i = activeFadingSections.size() - 1; i >= 0; i--) {
+            SectionEntry entry = activeFadingSections.get(i);
+            byte[] snap = entry.fadeDesc;
+            if (snap != null && entry.lastFadeBits != FADE_ONE_BITS) {
+                descStaging.clear();
+                descStaging.put(snap, 0, DESC_SIZE_BYTES);
+                descStaging.putInt(168, FADE_ONE_BITS);
+                descStaging.position(0);
+                if (Dx12GpuTerrainNative.updateSection(entry.slot, descStaging, 0)) {
+                    anyUpdated = true;
+                }
+            }
+            entry.lastFadeBits = FADE_ONE_BITS;
+            entry.fadeStartNs = 0L;
+            entry.inFadingList = false;
+        }
+        activeFadingSections.clear();
+        if (anyUpdated) {
+            Dx12GpuTerrainNative.flushUploads(cmdCtx);
+        }
+    }
+
+    static int buildFeatureFrameFlags(boolean rgss, boolean fadeIn) {
+        int flags = 0;
+        if (rgss) {
+            flags |= FRAME_FLAG_ENABLE_RGSS;
+        }
+        if (fadeIn) {
+            flags |= FRAME_FLAG_ENABLE_FADE_IN;
+        }
+        return flags;
+    }
+
+    static float computeFadeFactor(long startNs, long nowNs, long durationNs) {
+        if (startNs <= 0L || durationNs <= 0L) {
+            return 1.0f;
+        }
+        long elapsed = nowNs - startNs;
+        if (elapsed <= 0L) {
+            return 0.0f;
+        }
+        if (elapsed >= durationNs) {
+            return 1.0f;
+        }
+        return (float) ((double) elapsed / (double) durationNs);
+    }
+
+    static int fadeFactorToBits(float factor) {
+        if (!Float.isFinite(factor) || factor >= 1.0f) {
+            return FADE_ONE_BITS;
+        }
+        if (factor <= 0.0f) {
+            return 0;
+        }
+        return Float.floatToRawIntBits(factor);
+    }
+
+    private static boolean isTerrainRgssEnabled() {
+        try {
+            return Dx12Config.getInstance().isTerrainRgss();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isTerrainFadeInEnabled() {
+        try {
+            return Dx12Config.getInstance().isTerrainFadeIn();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private void freeArena(SectionEntry entry) {
@@ -1275,6 +1568,10 @@ public final class GpuTerrainManager {
         int cutoutVertexCount = 0;
         int translucentVertexStart = -1;
         int translucentVertexCount = 0;
+        long fadeStartNs = 0L;
+        int lastFadeBits = FADE_ONE_BITS;
+        boolean inFadingList = false;
+        byte[] fadeDesc = null;
 
         SectionEntry(int slot) {
             this.slot = slot;
@@ -1288,6 +1585,9 @@ public final class GpuTerrainManager {
             this.cutoutVertexCount = 0;
             this.translucentVertexStart = -1;
             this.translucentVertexCount = 0;
+            this.fadeStartNs = 0L;
+            this.lastFadeBits = FADE_ONE_BITS;
+            this.inFadingList = false;
         }
     }
 
@@ -1389,28 +1689,50 @@ public final class GpuTerrainManager {
         return op;
     }
 
-    private PendingOp pollClosestStaged(int camSecX, int camSecY, int camSecZ) {
-        PendingOp best = null;
-        long bestDistSq = Long.MAX_VALUE;
+    /**
+     * Populates a reusable sorted window of up to {@code k} closest staged ops in a
+     * single bounded scan (up to {@link #MAX_PRIORITY_SCAN}), avoiding repeated
+     * per-pop linked-list rescans during {@link #drainStagedUploads(long)}.
+     */
+    private int buildPriorityWindow(int camSecX, int camSecY, int camSecZ, int maxK) {
+        int k = Math.min(maxK, stagedCount);
+        if (k <= 0) {
+            priorityWindowSize = 0;
+            return 0;
+        }
+        PendingOp[] ops = priorityWindowOps;
+        long[] dists = priorityWindowDistSq;
+        if (ops == null || ops.length < k) {
+            int cap = Math.max(16, k);
+            ops = new PendingOp[cap];
+            dists = new long[cap];
+            priorityWindowOps = ops;
+            priorityWindowDistSq = dists;
+        }
+        int count = 0;
         int scanned = 0;
         for (PendingOp cur = stagedHead; cur != null && scanned < MAX_PRIORITY_SCAN; cur = cur.next, scanned++) {
             int dx = cur.secX - camSecX;
             int dy = cur.secY - camSecY;
             int dz = cur.secZ - camSecZ;
             long distSq = (long) dx * dx + (long) dy * dy + (long) dz * dz;
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq;
-                best = cur;
-                if (distSq == 0L) {
-                    break;
-                }
+            if (count == k && distSq >= dists[count - 1]) {
+                continue;
+            }
+            int pos = count < k ? count++ : k - 1;
+            while (pos > 0 && distSq < dists[pos - 1]) {
+                ops[pos] = ops[pos - 1];
+                dists[pos] = dists[pos - 1];
+                pos--;
+            }
+            ops[pos] = cur;
+            dists[pos] = distSq;
+            if (count == k && dists[k - 1] == 0L) {
+                break;
             }
         }
-        if (best == null) {
-            return null;
-        }
-        unlinkStaged(best);
-        return best;
+        priorityWindowSize = count;
+        return count;
     }
 
     private void recycleStagedOps() {
@@ -1508,6 +1830,36 @@ public final class GpuTerrainManager {
             this.localMaxY = localMaxY;
             this.localMaxZ = localMaxZ;
             this.stride = stride;
+        }
+
+        void populateFromDirectBuilder(
+                long sectionNode, int secX, int secY, int secZ,
+                DirectTerrainMesher.DirectSectionBuilder builder,
+                int solidVertCount, int cutoutVertCount, int translucentVertCount) {
+            this.sectionNode = sectionNode;
+            this.secX = secX;
+            this.secY = secY;
+            this.secZ = secZ;
+            this.hasTranslucent = translucentVertCount > 0;
+            this.isFullCube = false;
+            this.solidVertCount = solidVertCount;
+            this.cutoutVertCount = cutoutVertCount;
+            this.translucentVertCount = translucentVertCount;
+            this.solidBucketMask = builder.getSolidBucketMask();
+            this.cutoutBucketMask = builder.getCutoutBucketMask();
+            builder.fillSolidBucketOffsets(this.solidBucketOffsets);
+            builder.fillCutoutBucketOffsets(this.cutoutBucketOffsets);
+            for (int b = 0; b < GpuTerrainVertexPacker.BUCKET_COUNT; b++) {
+                this.solidBucketQuads[b] = builder.getSolidBucketQuadCount(b);
+                this.cutoutBucketQuads[b] = builder.getCutoutBucketQuadCount(b);
+            }
+            this.localMinX = builder.getLocalMinX();
+            this.localMinY = builder.getLocalMinY();
+            this.localMinZ = builder.getLocalMinZ();
+            this.localMaxX = builder.getLocalMaxX();
+            this.localMaxY = builder.getLocalMaxY();
+            this.localMaxZ = builder.getLocalMaxZ();
+            this.stride = builder.getVertexStride();
         }
 
         static PendingOp remove(long sectionNode) {

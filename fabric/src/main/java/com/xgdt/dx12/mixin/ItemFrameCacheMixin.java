@@ -1,8 +1,12 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.xgdt.dx12.dx12.PerfClock;
 import com.xgdt.dx12.entity.StaticItemFrameCache;
 import com.xgdt.dx12.entity.StaticItemFrameCache.CachedFrameState;
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntList;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -76,6 +80,24 @@ public abstract class ItemFrameCacheMixin<T extends ItemFrame> extends EntityRen
     @Unique private static final VarHandle DX12_IS_OVERSIZED_GUI;
     @Unique private static final VarHandle DX12_IS_CACHED_BBOX;
     @Unique private static final VarHandle DX12_IS_LAYERS;
+
+    @Unique
+    private static final double DX12_NEAR_DIST_SQ = 16.0D * 16.0D;
+
+    @Unique
+    private static final int DX12_MAX_THROTTLE_ENTRIES = StaticItemFrameCache.MAX_ENTRIES;
+
+    @Unique
+    private final Int2LongOpenHashMap dx12$lastValidatedPerfTick = new Int2LongOpenHashMap();
+
+    @Unique
+    private final Int2IntOpenHashMap dx12$lastValidatedEntityTick = new Int2IntOpenHashMap();
+
+    @Unique
+    private final Int2ObjectOpenHashMap<CachedFrameState> dx12$lastValidatedEntry = new Int2ObjectOpenHashMap<>();
+
+    @Unique
+    private int dx12$lastValidatedEpoch = -1;
 
     @Unique
     private boolean dx12$skipCacheStore;
@@ -173,39 +195,10 @@ public abstract class ItemFrameCacheMixin<T extends ItemFrame> extends EntityRen
         int rotation = entity.getRotation();
         boolean isGlowFrame = entity.is(EntityTypes.GLOW_ITEM_FRAME);
         boolean isInvisible = entity.isInvisible();
-        int lightCoords = this.getPackedLightCoords(entity, partialTick);
         double x = entity.getX();
         double y = entity.getY();
         double z = entity.getZ();
 
-        CachedFrameState cached = StaticItemFrameCache.getIfValid(
-                entity.getId(),
-                level,
-                x,
-                y,
-                z,
-                direction,
-                rotation,
-                isGlowFrame,
-                isInvisible,
-                lightCoords,
-                0,
-                stack,
-                stack.isEmpty() ? 0 : stack.getCount(),
-                DX12_ITEM_EQUALS);
-        if (cached == null) {
-            return;
-        }
-
-        state.entityType = entity.getType();
-        state.x = x;
-        state.y = y;
-        state.z = z;
-        state.isInvisible = isInvisible;
-        state.ageInTicks = entity.tickCount + partialTick;
-        state.boundingBoxWidth = entity.getBbWidth();
-        state.boundingBoxHeight = entity.getBbHeight();
-        state.eyeHeight = entity.getEyeHeight();
         double distSq = 0.0D;
         if (mc.gameRenderer != null) {
             Camera camera = mc.gameRenderer.mainCamera();
@@ -217,6 +210,94 @@ public abstract class ItemFrameCacheMixin<T extends ItemFrame> extends EntityRen
                 distSq = dx * dx + dy * dy + dz * dz;
             }
         }
+
+        int entityId = entity.getId();
+        int itemCount = stack.isEmpty() ? 0 : stack.getCount();
+        long perfTick = PerfClock.tick;
+        int entityTick = entity.tickCount;
+        int cacheEpoch = StaticItemFrameCache.epoch();
+
+        if (this.dx12$lastValidatedEpoch != cacheEpoch) {
+            this.dx12$lastValidatedEpoch = cacheEpoch;
+            this.dx12$lastValidatedPerfTick.defaultReturnValue(Long.MIN_VALUE);
+            this.dx12$lastValidatedEntityTick.defaultReturnValue(Integer.MIN_VALUE);
+            this.dx12$lastValidatedPerfTick.clear();
+            this.dx12$lastValidatedEntityTick.clear();
+            this.dx12$lastValidatedEntry.clear();
+        }
+
+        CachedFrameState cached = null;
+        int lightCoords;
+
+        // Distant static frames skip expensive getPackedLightCoords + isSameItemSameComponents
+        // re-validation until PerfClock.tick or entity.tickCount advances (or cheap identity fields change).
+        if (distSq >= DX12_NEAR_DIST_SQ) {
+            CachedFrameState prev = this.dx12$lastValidatedEntry.get(entityId);
+            if (prev != null
+                    && this.dx12$lastValidatedPerfTick.get(entityId) == perfTick
+                    && this.dx12$lastValidatedEntityTick.get(entityId) == entityTick
+                    && prev.epoch == cacheEpoch
+                    && prev.level == level
+                    && prev.x == x
+                    && prev.y == y
+                    && prev.z == z
+                    && prev.direction == direction
+                    && prev.rotation == rotation
+                    && prev.isGlowFrame == isGlowFrame
+                    && prev.isInvisible == isInvisible
+                    && prev.outlineColor == 0
+                    && prev.itemCount == itemCount
+                    && prev.itemSnapshot instanceof ItemStack prevStack
+                    && prevStack.getItem() == stack.getItem()) {
+                cached = prev;
+            }
+        }
+
+        if (cached != null) {
+            lightCoords = cached.lightCoords;
+        } else {
+            lightCoords = this.getPackedLightCoords(entity, partialTick);
+            cached = StaticItemFrameCache.getIfValid(
+                    entityId,
+                    level,
+                    x,
+                    y,
+                    z,
+                    direction,
+                    rotation,
+                    isGlowFrame,
+                    isInvisible,
+                    lightCoords,
+                    0,
+                    stack,
+                    itemCount,
+                    DX12_ITEM_EQUALS);
+            if (cached == null) {
+                this.dx12$lastValidatedEntry.remove(entityId);
+                this.dx12$lastValidatedPerfTick.remove(entityId);
+                this.dx12$lastValidatedEntityTick.remove(entityId);
+                return;
+            }
+            if (this.dx12$lastValidatedEntry.size() >= DX12_MAX_THROTTLE_ENTRIES
+                    && !this.dx12$lastValidatedEntry.containsKey(entityId)) {
+                this.dx12$lastValidatedPerfTick.clear();
+                this.dx12$lastValidatedEntityTick.clear();
+                this.dx12$lastValidatedEntry.clear();
+            }
+            this.dx12$lastValidatedEntry.put(entityId, cached);
+            this.dx12$lastValidatedPerfTick.put(entityId, perfTick);
+            this.dx12$lastValidatedEntityTick.put(entityId, entityTick);
+        }
+
+        state.entityType = entity.getType();
+        state.x = x;
+        state.y = y;
+        state.z = z;
+        state.isInvisible = isInvisible;
+        state.ageInTicks = entityTick + partialTick;
+        state.boundingBoxWidth = entity.getBbWidth();
+        state.boundingBoxHeight = entity.getBbHeight();
+        state.eyeHeight = entity.getEyeHeight();
         state.distanceToCameraSq = distSq;
         state.isDiscrete = entity.isDiscrete();
         state.displayFireAnimation = false;
@@ -294,6 +375,10 @@ public abstract class ItemFrameCacheMixin<T extends ItemFrame> extends EntityRen
                 stackCopy.isEmpty() ? 0 : stackCopy.getCount(),
                 modelSnapshot,
                 itemSnapshot));
+        int entityId = entity.getId();
+        this.dx12$lastValidatedEntry.remove(entityId);
+        this.dx12$lastValidatedPerfTick.remove(entityId);
+        this.dx12$lastValidatedEntityTick.remove(entityId);
     }
 
     @Inject(

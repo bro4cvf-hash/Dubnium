@@ -42,13 +42,22 @@ public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline,
         Dx12IntermediaryShaderModule vertexShader,
         Dx12IntermediaryShaderModule fragmentShader,
         String vertexHlsl, String fragmentHlsl) {
+        this(info, handle, vertexShader, fragmentShader, vertexHlsl, fragmentHlsl, false);
+    }
+
+    public Dx12CompiledRenderPipeline(RenderPipeline info, long handle,
+        Dx12IntermediaryShaderModule vertexShader,
+        Dx12IntermediaryShaderModule fragmentShader,
+        String vertexHlsl, String fragmentHlsl,
+        boolean forceDepthStencilState) {
         this.info = info;
         this.handle = handle;
         this.vertexShader = vertexShader;
         this.fragmentShader = fragmentShader;
         this.vertexHlsl = vertexHlsl;
         this.fragmentHlsl = fragmentHlsl;
-        this.hasDepthStencilState = info != null && info.getDepthStencilState() != null;
+        this.hasDepthStencilState = forceDepthStencilState
+            || (info != null && info.getDepthStencilState() != null);
         VertexFormat[] formatBindings = info != null ? info.getVertexFormatBindings() : null;
         int strideLen = formatBindings != null ? Math.max(16, formatBindings.length) : 16;
         int[] strides = new int[strideLen];

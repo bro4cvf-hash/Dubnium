@@ -15,6 +15,7 @@ import java.util.Map;
  *   <li>{@code -Ddx12.gpuTerrainBucketCull} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainMatDowngrade} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainSkipVanillaReupload} (default {@code true})</li>
+ *   <li>{@code -Ddx12.directMesher} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainMaxSections} (default {@code 16384})</li>
  *   <li>{@code -Ddx12.gpuTerrainArenaVerts} (default {@code 8388608} = 128 MB at 16B/vert)</li>
  * </ul>
@@ -27,6 +28,7 @@ public final class GpuTerrainConfig {
     private static final boolean BUCKET_CULL_ENABLED = getBoolProp("dx12.gpuTerrainBucketCull", true);
     private static final boolean MAT_DOWNGRADE_ENABLED = getBoolProp("dx12.gpuTerrainMatDowngrade", true);
     private static final boolean SKIP_VANILLA_REUPLOAD = getBoolProp("dx12.gpuTerrainSkipVanillaReupload", true);
+    private static final boolean DIRECT_MESHER_ENABLED = getBoolProp("dx12.directMesher", true);
     private static final int MAX_SECTIONS = Math.max(64, getIntProp("dx12.gpuTerrainMaxSections", 16384));
     private static final int ARENA_VERTS = Math.max(65536, getIntProp("dx12.gpuTerrainArenaVerts", 8388608));
     private static final boolean HAS_DIAG_ENV = detectDiagEnv();
@@ -63,6 +65,14 @@ public final class GpuTerrainConfig {
      */
     public static boolean shouldSkipVanillaReupload() {
         return shouldUseGpuTerrain() && SKIP_VANILLA_REUPLOAD;
+    }
+
+    /**
+     * Returns {@code true} when the 1-pass {@link DirectTerrainMesher} should bypass
+     * vanilla {@code BufferBuilder}/{@code MeshData} during section compilation.
+     */
+    public static boolean shouldUseDirectMesher() {
+        return shouldUseGpuTerrain() && DIRECT_MESHER_ENABLED;
     }
 
     public static int getMaxSections() {

@@ -24,6 +24,35 @@ public final class ParticleToggleRegistry {
 
     public static final Path DEFAULT_CONFIG_PATH = Path.of("config", "gl4dx12-particles.txt");
 
+    /**
+     * Curated high-impact FPS particle preset categories (no extra config fields required).
+     */
+    public enum PresetCategory {
+        RAIN(List.of("minecraft:rain", "minecraft:dripping_water", "minecraft:falling_water", "minecraft:splash")),
+        BLOCK_BREAK(List.of("minecraft:block", "minecraft:block_crumble", "minecraft:dust_pillar", "minecraft:dust_plume")),
+        EXPLOSION(List.of("minecraft:explosion", "minecraft:explosion_emitter", "minecraft:firework", "minecraft:flash")),
+        SMOKE(List.of(
+            "minecraft:smoke",
+            "minecraft:large_smoke",
+            "minecraft:campfire_cosy_smoke",
+            "minecraft:campfire_signal_smoke",
+            "minecraft:white_smoke"
+        )),
+        PORTAL_ENCHANT(List.of("minecraft:portal", "minecraft:reverse_portal", "minecraft:enchant")),
+        BUBBLE(List.of("minecraft:bubble", "minecraft:bubble_pop", "minecraft:bubble_column_up", "minecraft:current_down")),
+        FALLING_DUST(List.of("minecraft:falling_dust", "minecraft:ash", "minecraft:white_ash", "minecraft:spore_blossom_air"));
+
+        private final List<String> ids;
+
+        PresetCategory(List<String> ids) {
+            this.ids = ids;
+        }
+
+        public List<String> ids() {
+            return this.ids;
+        }
+    }
+
     private static volatile Reference2BooleanOpenHashMap<Object> enabledMap = createDefaultMap();
     private static volatile Object rainParticleType;
     private static volatile boolean mcTypesBound;
@@ -108,6 +137,44 @@ public final class ParticleToggleRegistry {
             }
             enabledMap = next;
         }
+    }
+
+    /**
+     * Returns the curated registry IDs belonging to {@code category}.
+     */
+    public static List<String> getCategoryIds(PresetCategory category) {
+        return category == null ? Collections.emptyList() : category.ids();
+    }
+
+    /**
+     * Enables or disables all particle types in {@code category} resolved via {@code resolver}.
+     * Uses copy-on-write so hot-path lookups remain lock-free and allocation-free.
+     *
+     * @return number of resolved particle types updated.
+     */
+    public static int applyCategoryPreset(PresetCategory category, boolean enabled, Function<String, Object> resolver) {
+        if (category == null || resolver == null) {
+            return 0;
+        }
+        int updated = 0;
+        synchronized (ParticleToggleRegistry.class) {
+            Reference2BooleanOpenHashMap<Object> next = new Reference2BooleanOpenHashMap<>(enabledMap);
+            next.defaultReturnValue(true);
+            for (String id : category.ids()) {
+                Object type = resolver.apply(id);
+                if (type == null) {
+                    continue;
+                }
+                if (enabled) {
+                    next.removeBoolean(type);
+                } else {
+                    next.put(type, false);
+                }
+                updated++;
+            }
+            enabledMap = next;
+        }
+        return updated;
     }
 
     /**

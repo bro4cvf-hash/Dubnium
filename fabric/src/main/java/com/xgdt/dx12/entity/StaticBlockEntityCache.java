@@ -12,6 +12,7 @@ import net.minecraft.client.renderer.blockentity.ShulkerBoxRenderer;
 import net.minecraft.client.renderer.blockentity.state.BellRenderState;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.blockentity.state.ChestRenderState;
+import net.minecraft.client.renderer.blockentity.state.LecternRenderState;
 import net.minecraft.client.renderer.blockentity.state.ShulkerBoxRenderState;
 import net.minecraft.client.renderer.blockentity.state.SkullBlockRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
@@ -26,6 +27,7 @@ import net.minecraft.world.level.block.entity.BellBlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
+import net.minecraft.world.level.block.entity.LecternBlockEntity;
 import net.minecraft.world.level.block.entity.ShulkerBoxBlockEntity;
 import net.minecraft.world.level.block.entity.SkullBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -39,11 +41,21 @@ import org.joml.Matrix4fc;
  *
  * <p>Caches pre-baked 96-byte {@link GpuEntityManager} part records for stationary, closed block
  * entities (single and paired double chests, ender chests, closed shulker boxes, idle bells,
- * and idle non-player skulls) with world-origin translation subtracted out. On subsequent frames,
- * cache hits emit directly into
+ * idle non-player skulls, and lecterns holding a book) with world-origin translation subtracted out.
+ * On subsequent frames, cache hits emit directly into
  * {@link GpuEntityManager} pass buffers with {@code +(wx - camX, wy - camY, wz - camZ)},
  * skipping {@code extractRenderState}, {@code submit}, {@code model.setupAnim}, texture lookup,
  * and {@code ModelPart} traversal entirely.
+ *
+ * <p>MC 26.2 {@code javap} verification for other static block entities:
+ * <ul>
+ *   <li>{@code AbstractSignRenderer} (standing &amp; hanging signs): only calls {@code submitText};
+ *       wood/chain geometry is baked chunk terrain, not {@code ModelFeatureRenderer}.</li>
+ *   <li>{@code CampfireRenderer}: only calls {@code ItemStackRenderState.submit} for cooking items;
+ *       campfire block geometry is baked chunk terrain.</li>
+ *   <li>{@code DecoratedPotRenderer}: calls {@code submitModelPart} 7 times, bypassing
+ *       {@code ModelFeatureRenderer}.</li>
+ * </ul>
  *
  * <p>Extraction and {@code ModelFeatureRenderer#prepareModel} execute in separate phases in
  * MC 26.2, so cache-miss captures correlate via:
@@ -72,6 +84,7 @@ public final class StaticBlockEntityCache {
     public static final int TAG_SHULKER = 2;
     public static final int TAG_BELL = 3;
     public static final int TAG_SKULL = 4;
+    public static final int TAG_LECTERN = 5;
 
     private static final float POSE_MATCH_EPS = 1.0e-4f;
     private static final float POSE_QUANTIZE_SCALE = 16.0f;
@@ -212,6 +225,10 @@ public final class StaticBlockEntityCache {
 
     public static boolean isBellEligible(boolean shaking) {
         return !shaking;
+    }
+
+    public static boolean isLecternEligible(boolean hasBook) {
+        return hasBook;
     }
 
     /**
@@ -533,6 +550,9 @@ public final class StaticBlockEntityCache {
         if (blockEntity instanceof BellBlockEntity bell) {
             return isBellEligible(bell.shaking) ? TAG_BELL : TAG_NONE;
         }
+        if (blockEntity instanceof LecternBlockEntity lectern) {
+            return isLecternEligible(lectern.hasBook()) ? TAG_LECTERN : TAG_NONE;
+        }
         if (blockEntity instanceof SkullBlockEntity skull
                 && state.getBlock() instanceof AbstractSkullBlock skullBlock) {
             boolean isPlayerSkull = skullBlock.getType() == SkullBlock.Types.PLAYER;
@@ -580,6 +600,15 @@ public final class StaticBlockEntityCache {
             if (pc.modelTypeTag != TAG_BELL) {
                 return;
             }
+        } else if (state instanceof LecternRenderState lrs) {
+            if (pc.modelTypeTag != TAG_LECTERN || !lrs.hasBook) {
+                return;
+            }
+            // Mirrors LecternRenderer#submit exact PoseStack transform before submitModel(bookModel, BOOK_STATE, ...).
+            pose.translate(0.5f, 1.0625f, 0.5f);
+            pose.rotateY((float) Math.toRadians(-lrs.yRot));
+            pose.rotateZ((float) Math.toRadians(67.5f));
+            pose.translate(0.0f, -0.125f, 0.0f);
         } else if (state instanceof SkullBlockRenderState srs && srs.transformation != null) {
             if (pc.modelTypeTag != TAG_SKULL) {
                 return;

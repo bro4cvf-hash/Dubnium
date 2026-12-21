@@ -45,6 +45,15 @@ public abstract class ParticleParallelExtractMixin extends ParticleGroup<SingleQ
     @Final
     private QuadParticleRenderState particleTypeRenderState;
 
+    @Unique
+    private Object[] dx12$snapshotScratch = new Object[0];
+
+    @Unique
+    private int dx12$lastSnapshotCount;
+
+    @Unique
+    private RecordingQuadState[] dx12$statePool = new RecordingQuadState[0];
+
     protected ParticleParallelExtractMixin(ParticleEngine engine) {
         super(engine);
     }
@@ -71,25 +80,62 @@ public abstract class ParticleParallelExtractMixin extends ParticleGroup<SingleQ
             return;
         }
 
-        Object[] snapshot = this.particles.toArray();
-        int count = snapshot.length;
+        Object[] scratch = this.dx12$snapshotScratch;
+        if (scratch.length < size) {
+            int newCap = Math.max(size, scratch.length << 1);
+            scratch = new Object[newCap];
+            this.dx12$snapshotScratch = scratch;
+            this.dx12$lastSnapshotCount = 0;
+        }
+        Object[] snapshot = this.particles.toArray(scratch);
+        int count;
+        if (snapshot != scratch) {
+            this.dx12$snapshotScratch = snapshot;
+            count = snapshot.length;
+            this.dx12$lastSnapshotCount = count;
+        } else {
+            count = size;
+            while (count > 0 && snapshot[count - 1] == null) {
+                count--;
+            }
+            if (count < this.dx12$lastSnapshotCount) {
+                Arrays.fill(snapshot, count, this.dx12$lastSnapshotCount, null);
+            }
+            this.dx12$lastSnapshotCount = count;
+        }
         if (count < ParticleParallelExtract.MIN_PER_TASK) {
             return;
         }
-        if (!ParticleParallelExtract.vanillaOnly(snapshot)) {
+        if (!dx12$vanillaOnly(snapshot, count)) {
             return;
         }
 
         int chunkSize = ParticleParallelExtract.computeChunkSize(count);
         int chunkCount = ParticleParallelExtract.computeChunkCount(count, chunkSize);
-        RecordingQuadState[] results = new RecordingQuadState[chunkCount];
+        RecordingQuadState[] results = this.dx12$statePool;
+        if (results.length < chunkCount) {
+            results = Arrays.copyOf(results, chunkCount);
+            this.dx12$statePool = results;
+        }
+        for (int c = 0; c < chunkCount; c++) {
+            RecordingQuadState local = results[c];
+            if (local == null) {
+                local = new RecordingQuadState();
+                results[c] = local;
+            } else {
+                local.reset();
+            }
+        }
 
+        final Object[] finalSnapshot = snapshot;
+        final int finalCount = count;
+        final RecordingQuadState[] finalResults = results;
         ParticleParallelExtract.executeWorkStealing(chunkCount, chunkIdx -> {
             int start = chunkIdx * chunkSize;
-            int end = Math.min(start + chunkSize, count);
-            RecordingQuadState local = new RecordingQuadState();
+            int end = Math.min(start + chunkSize, finalCount);
+            RecordingQuadState local = finalResults[chunkIdx];
             for (int i = start; i < end; i++) {
-                SingleQuadParticle particle = (SingleQuadParticle) snapshot[i];
+                SingleQuadParticle particle = (SingleQuadParticle) finalSnapshot[i];
                 AABB bb = particle.getBoundingBox();
                 double px = (bb.minX + bb.maxX) * 0.5;
                 double py = (bb.minY + bb.maxY) * 0.5;
@@ -104,31 +150,49 @@ public abstract class ParticleParallelExtractMixin extends ParticleGroup<SingleQ
                     }
                 }
             }
-            results[chunkIdx] = local;
         });
 
-        // Merge deterministically on the render thread.
+        // Merge deterministically on the render thread and reset pooled buffers to drop references.
         QuadParticleRenderState target = this.particleTypeRenderState;
+        Throwable deferredError = null;
+        SingleQuadParticle deferredParticle = null;
         for (int c = 0; c < chunkCount; c++) {
             RecordingQuadState local = results[c];
             if (local == null) {
                 continue;
             }
-            if (local.error != null) {
-                CrashReport report = CrashReport.forThrowable(local.error, "Rendering Particle");
-                CrashReportCategory category = report.addCategory("Particle being rendered");
-                SingleQuadParticle failed = local.errorParticle;
-                Objects.requireNonNull(failed);
-                category.setDetail("Particle", failed::toString);
-                ParticleRenderType type = this.particleType;
-                Objects.requireNonNull(type);
-                category.setDetail("Particle Type", type::toString);
-                throw new ReportedException(report);
+            if (deferredError == null && local.error != null) {
+                deferredError = local.error;
+                deferredParticle = local.errorParticle;
+            } else if (deferredError == null) {
+                local.flushInto(target);
             }
-            local.flushInto(target);
+            local.reset();
+        }
+        if (deferredError != null) {
+            CrashReport report = CrashReport.forThrowable(deferredError, "Rendering Particle");
+            CrashReportCategory category = report.addCategory("Particle being rendered");
+            SingleQuadParticle failed = deferredParticle;
+            Objects.requireNonNull(failed);
+            category.setDetail("Particle", failed::toString);
+            ParticleRenderType type = this.particleType;
+            Objects.requireNonNull(type);
+            category.setDetail("Particle Type", type::toString);
+            throw new ReportedException(report);
         }
 
         cir.setReturnValue(target);
+    }
+
+    @Unique
+    private static boolean dx12$vanillaOnly(Object[] particles, int count) {
+        for (int i = 0; i < count; i++) {
+            Object p = particles[i];
+            if (p == null || !ParticleParallelExtract.vanillaOnlyClassName(p.getClass().getName())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -204,6 +268,16 @@ public abstract class ParticleParallelExtractMixin extends ParticleGroup<SingleQ
                     id[k + 1]
                 );
             }
+        }
+
+        void reset() {
+            int n = this.count;
+            if (n > 0) {
+                Arrays.fill(this.layers, 0, n, null);
+                this.count = 0;
+            }
+            this.error = null;
+            this.errorParticle = null;
         }
     }
 }

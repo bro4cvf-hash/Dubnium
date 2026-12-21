@@ -1,10 +1,13 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.dx12.Dx12FrameGenStats;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.components.DebugScreenOverlay;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
@@ -26,5 +29,21 @@ public class MinecraftRenderFrameProfMixin {
     private void dx12_profFrameReturn(boolean advanceGameTime, CallbackInfo ci) {
         Dx12RenderProf.end(Dx12RenderProf.FRAME);
         Dx12RenderProf.frameEnd();
+    }
+
+    /**
+     * 在 DebugScreenOverlay.logFrameDuration(long) 调用前替换为按生成帧均分后的
+     * 有效帧间隔，使 F3 / Sodium 的帧时间统计包含帧生成插值帧。
+     */
+    @Redirect(
+        method = "renderFrame",
+        at = @At(
+            value = "INVOKE",
+            target = "Lnet/minecraft/client/gui/components/DebugScreenOverlay;logFrameDuration(J)V"
+        ),
+        remap = false
+    )
+    private void dx12_logEffectiveFrameDuration(DebugScreenOverlay overlay, long frameDuration) {
+        overlay.logFrameDuration(Dx12FrameGenStats.adjustFrameDuration(frameDuration));
     }
 }

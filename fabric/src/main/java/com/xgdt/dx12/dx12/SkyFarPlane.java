@@ -226,4 +226,12 @@ public final class SkyFarPlane {
         Identifier location = pipeline != null ? pipeline.getLocation() : null;
         return new PipelineKey(location, zZeroToOne, deferred);
     }
+
+    /**
+     * Returns whether {@code pipeline} should resolve to the deferred sky variant on the
+     * current draw call. Offscreen {@code flipY} passes never use the deferred sky variant.
+     */
+    public static boolean shouldUseDeferredPipeline(RenderPipeline pipeline, boolean flipY) {
+        return !flipY && skyPassActive && isSkyPipeline(pipeline);
+    }
 }

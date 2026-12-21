@@ -627,7 +627,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
             throw new IllegalStateException("No D3D12 device bound to this render pass");
         }
         Dx12RenderProf.begin(Dx12RenderProf.PSO_COMPILE);
-        Dx12CompiledRenderPipeline compiled = device.getOrCompilePipeline(pipeline, this.flipY);
+        boolean deferredSky = SkyFarPlane.shouldUseDeferredPipeline(pipeline, this.flipY);
+        Dx12CompiledRenderPipeline compiled = deferredSky
+            ? device.getOrCompilePipeline(pipeline, this.flipY, true)
+            : device.getOrCompilePipeline(pipeline, this.flipY);
         Dx12RenderProf.end(Dx12RenderProf.PSO_COMPILE);
         if (compiled == null || !compiled.isValid()) {
             throw new IllegalStateException(

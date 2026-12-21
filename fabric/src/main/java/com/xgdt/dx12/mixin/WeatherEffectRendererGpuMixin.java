@@ -154,7 +154,6 @@ public class WeatherEffectRendererGpuMixin {
             DX12_FRAME_UNIFORMS.putInt(64, 0); // flags (flipY = false); bytes 68..255 remain zero-initialized
             DX12_FRAME_UNIFORMS.position(0).limit(DX12_FRAME_UNIFORMS_BYTES);
 
-            Dx12StickyPass.flushIfOpen(encoder);
             if (!Dx12GpuWeatherNative.setFrameUniforms(cmdCtx, DX12_FRAME_UNIFORMS, 0)) {
                 return;
             }

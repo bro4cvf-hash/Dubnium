@@ -69,6 +69,8 @@ add_library(dx12_mc SHARED
     src/jni_bridge_frame_graph.cpp
     src/dx12_pso_cache.cpp
     src/dx12_heap_pool.cpp
+    src/dx12_scene.cpp
+    src/jni_bridge_scene.cpp
 )
 
 # d3dcompiler：D3DCompile 把 HLSL 编译为 DXBC（vs_5_1/ps_5_1）

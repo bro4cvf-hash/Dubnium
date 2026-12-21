@@ -27,6 +27,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <string>
 #include <unordered_map>
@@ -141,6 +142,20 @@ struct DeviceContext {
     HANDLE queueFenceEvent = nullptr;   // waitForQueueFenceValue 用（每调用新建 event，不共享）
     std::atomic<UINT64> queueFenceValue{0}; // 每次 ExecuteCommandLists 后递增
 
+    // Dedicated D3D12 COPY command queue for async staging->DEFAULT buffer uploads
+    // (VulkanMod TransferQueue/UploadManager parity; toggle via DX12_COPY_QUEUE=0/1).
+    static constexpr UINT kCopyQueueRingSize = 4;
+    bool copyQueueEnabled = false;
+    ComPtr<ID3D12CommandQueue> copyQueue;
+    ComPtr<ID3D12CommandAllocator> copyAllocators[kCopyQueueRingSize];
+    ComPtr<ID3D12GraphicsCommandList> copyCmdList;
+    ComPtr<ID3D12Fence> copyFence;
+    HANDLE copyFenceEvent = nullptr;
+    std::atomic<UINT64> copyFenceValue{0};
+    UINT64 copySlotFence[kCopyQueueRingSize] = {};
+    UINT copyNextSlot = 0;
+    std::mutex copyQueueMutex;
+
     // 诊断（调试层）：设备移除时 GetDeviceRemovedReason + InfoQueue 消息定位根因
     ComPtr<ID3D12InfoQueue> infoQueue;
 
@@ -229,6 +244,20 @@ bool writeBufferSRVToDrawHeap(UINT slot, Dx12Object* buf, long long offset,
 uintptr_t getDeviceHandle();
 uintptr_t getQueueHandle();
 
+// Dedicated D3D12 COPY command queue upload API (DX12_COPY_QUEUE=0 default, opt-in =1).
+struct CopyBufferRegionOp {
+    ID3D12Resource* src = nullptr;
+    UINT64 srcOffset = 0;
+    ID3D12Resource* dst = nullptr;
+    UINT64 dstOffset = 0;
+    UINT64 size = 0;
+};
+bool isCopyQueueEnabled();
+UINT64 submitCopyQueueBatch(const CopyBufferRegionOp* ops, size_t count);
+void directQueueWaitForCopy(UINT64 copyFenceVal);
+UINT64 completedCopyFenceValue();
+bool waitCopyQueueIdle(std::string& err);
+
 // 创建一个隐藏的 Win32 窗口（用于测试渲染循环）；返回 HWND (uintptr_t)。
 uintptr_t createHiddenWindow(int width, int height);
 // 销毁隐藏的 Win32 窗口。
@@ -283,30 +312,37 @@ struct RtvDsvKeyHash {
 };
 
 static constexpr UINT kCommandRingSize = 4;
+static constexpr UINT kMaxCommandRing = 16;
 
 struct CommandContext {
-    ComPtr<ID3D12CommandAllocator> allocators[kCommandRingSize];   // 四帧飞行（匹配 kDrawHeapSections / kSurfaceBufferCount）
+    // Default kCommandRingSize (4) ring; frame-gen/present contexts submit
+    // up to 6 times per real frame (capture + up to 5 generated frames) and
+    // allocate a deeper ring up to kMaxCommandRing.
+    UINT ringSize = kCommandRingSize;
+    ComPtr<ID3D12CommandAllocator> allocators[kMaxCommandRing];   // 四帧飞行（匹配 kDrawHeapSections / kSurfaceBufferCount）
     // P55：command list 与 allocator 一一对应同一槽位，改为 kCommandRingSize 路 ring
     // 主线程录制帧 N 时用的是与帧 N-kCommandRingSize 相同的槽位，只需等该槽位的 fence。
-    ComPtr<ID3D12GraphicsCommandList> commandLists[kCommandRingSize];
+    ComPtr<ID3D12GraphicsCommandList> commandLists[kMaxCommandRing];
+    ComPtr<ID3D12GraphicsCommandList6> commandLists6[kMaxCommandRing];
     ComPtr<ID3D12Fence> fence;
     UINT64 fenceValue = 0;              // 最近一次 Signal 的值（从 1 开始递增）
     HANDLE fenceEvent = nullptr;        // SetEventOnCompletion 用
     int listOpen = 0;                   // command list 是否已 begin
     int inRenderPass = 0;               // 渲染 pass 是否打开
 
-    // P55：本帧使用的 ring 槽位（begin 时按 fenceValue % kCommandRingSize 固定，submit 时据此记录 fence）。
+    // P55：本帧使用的 ring 槽位（begin 时按 fenceValue % ringSize 固定，submit 时据此记录 fence）。
     UINT currentListSlot = 0;
     // P55：各槽位最后一次提交的 per-list fence 值。begin 时等本槽位的值，
     // 保证该槽位的 list/allocator 不再被 GPU 引用后再 Reset。
-    UINT64 slotFence[kCommandRingSize] = {};
+    UINT64 slotFence[kMaxCommandRing] = {};
     // Single-signal optimization: queueFence value corresponding to slotFence[i],
     // so beginCommandList / destroyCommandEncoder can wait on gCtx.queueFence
     // directly without issuing a second queue->Signal(ctx->fence, ...).
-    UINT64 slotQueueFence[kCommandRingSize] = {};
+    UINT64 slotQueueFence[kMaxCommandRing] = {};
     // P55：指向 commandLists[currentListSlot] 的裸指针，供全部录制调用点直接使用
     // （保持原有 `ctx->commandList->Foo()` 写法不变）。由 beginCommandListWithWait 指向当前槽位。
     ID3D12GraphicsCommandList* commandList = nullptr;
+    ID3D12GraphicsCommandList6* commandList6 = nullptr;
 
     // P11：当前渲染 pass 的活跃附件。endRenderPass 必须把它们从
     // RENDER_TARGET/DEPTH_WRITE 显式回切 COMMON——这两种状态属"非可提升状态"，
@@ -423,10 +459,43 @@ struct CommandContext {
     std::unordered_map<RtvDsvKey, D3D12_CPU_DESCRIPTOR_HANDLE, RtvDsvKeyHash> rtvCache;
     std::unordered_map<RtvDsvKey, D3D12_CPU_DESCRIPTOR_HANDLE, RtvDsvKeyHash> dsvCache;
 
+    struct CmdTraceEntry {
+        const char* op;
+        uint64_t a;
+        uint32_t b;
+        uint32_t c;
+    };
+    static constexpr UINT kCmdTraceSize = 64;
+    CmdTraceEntry cmdTrace[kCmdTraceSize] = {};
+    UINT cmdTraceCursor = 0;
+
+    struct CopyB2TRecord {
+        int heapType;
+        long long srcOffset;
+        UINT srcRowBytes;
+        UINT dxgiFormat;
+        UINT64 dstWidth;
+        UINT dstHeight;
+        int mip;
+        int layer;
+        int copyW;
+        int copyH;
+        char mode;
+    };
+    static constexpr UINT kCopyB2TTraceSize = 8;
+    CopyB2TRecord copyB2TTrace[kCopyB2TTraceSize] = {};
+    UINT copyB2TTraceCursor = 0;
+
     ComPtr<ID3D12CommandAllocator>& currentAllocator() {
         return allocators[currentListSlot];
     }
 };
+
+inline void traceCmd(CommandContext* ctx, const char* op, uint64_t a = 0, uint32_t b = 0, uint32_t c = 0) {
+    if (!ctx) return;
+    const UINT idx = ctx->cmdTraceCursor++ & (CommandContext::kCmdTraceSize - 1u);
+    ctx->cmdTrace[idx] = { op, a, b, c };
+}
 
 // Wave 2B: invalidate all cached command-list bindings (begin list, ExecuteBundle, etc.).
 inline void invalidateCommandStateCaches(CommandContext* ctx) {
@@ -495,6 +564,8 @@ inline bool appendTransition(CommandContext* ctx, ID3D12Resource* res,
 
 // 创建命令上下文：3 个 allocator + command list + fence + event。
 CommandContext* createCommandEncoder(std::string& err);
+// Custom ring depth (frame-gen/multi-frame present submits multiple lists per real frame).
+CommandContext* createCommandEncoderWithRing(UINT ringSlots, std::string& err);
 void destroyCommandEncoder(CommandContext* ctx);
 
 // 开始录制：先等待 GPU 完成 waitForValue 对应的提交（若 waitForValue > 0），
@@ -820,11 +891,12 @@ struct BlitPipeline {
 void setBlitUpscaleParams(int mode, float sharpness);
 void getBlitUpscaleParams(int& mode, float& sharpness);
 
-// 帧生成配置（自研帧间插值：真实帧之后再 present 一张 prev/cur 的混合帧）：
+// 帧生成配置（自研帧间插值：真实帧前先 present N 张 prev/cur 的混合帧）：
 //   mode   0 = 关闭（默认）, 1 = 开启
 //   weight 0..1 混合权重（越大越靠近当前真实帧）
-void setFrameGenParams(int mode, float weight);
-void getFrameGenParams(int& mode, float& weight);
+//   frames 每个真实帧额外生成的帧数（1..5，即 2x..6x）
+void setFrameGenParams(int mode, float weight, int frames);
+void getFrameGenParams(int& mode, float& weight, int& frames);
 
 // 懒初始化 blit 管线（线程安全：第一次调用创建，后续直接返回）。
 void initBlitPipeline(std::string& err);
@@ -915,9 +987,9 @@ bool drawIndexedIndirectCbvBatch(CommandContext* ctx, UINT cbvRootIdx,
 // PresentMode 序数 = 官方枚举 ordinal：IMMEDIATE=0, MAILBOX=1, FIFO=2,
 // FIFO_RELAXED=3。DXGI FLIP 模型支持 {0, 2, 3}（MAILBOX 无直接对应）。
 // ---------------------------------------------------------------------------
-// DLSS-G 多帧生成：每个真实帧最多额外生成 3 帧，加上真实帧共 4 次 Present，
-// 因此 swapchain 至少需要 4 个 back buffer，避免 Present 时等待空闲 buffer。
-constexpr UINT kSurfaceBufferCount = 4;  // 镜像官方 minImageCount max(3, min)
+// DLSS-G / 自研帧生成：每个真实帧最多额外生成 5 帧，加上真实帧共 6 次 Present，
+// 因此 swapchain 至少需要 6 个 back buffer，避免同一真实帧内复用尚未上屏的 buffer。
+constexpr UINT kSurfaceBufferCount = 6;  // 镜像官方 minImageCount max(3, min)
 
 struct Dx12Surface {
     ComPtr<IDXGISwapChain3> swapChain;
@@ -930,6 +1002,11 @@ struct Dx12Surface {
     // asyncSendCommandsReady 在通知渲染线程前快照 currentImageIndex 到此处并清为 -1，
     // 使 DX12_MAX_PRESENT_INFLIGHT=1 下主线程与渲染线程不再竞争 currentImageIndex。
     std::atomic<int> pendingPresentIndex{-1};
+    // Single-owner DXGI backbuffer index cache: updated ONLY by the swapchain owner
+    // thread (configureSurface while drained, or immediately after Present() returns).
+    // Main thread consumes this in acquireSurfaceImpl when async render thread is active
+    // so IDXGISwapChain3::GetCurrentBackBufferIndex() never races with Present().
+    std::atomic<int> cachedNextBackBufferIndex{-1};
     // P6 诊断：最近一次 blit 写入的 back buffer 下标。present 后 currentImageIndex
     // 被重置为 -1（防 ResizeBuffers 误判），而 readback 需要读"本帧已 blit 的
     // buffer"才能看到真实画面——用 GetCurrentBackBufferIndex() 兜底会读到下一帧
@@ -1008,6 +1085,12 @@ void presentSurface(Dx12Surface* s, int overrideImageIndex = -1);
 // 帧生成专用：插值帧立刻上屏（syncInterval=0，允许 tearing 时带 ALLOW_TEARING），
 // 避免每个真实帧占用两个垂直同步周期导致帧率减半。
 void presentSurfaceInterpolated(Dx12Surface* s);
+// 自研/DLSS-G 帧生成的 Present 节拍器：把本周期 totalPresents 张图均匀铺在
+// 实测真实帧间隔内，避免所有中间帧在同一瞬间连续 Present 造成撕裂/闪烁。
+void beginFrameGenPacing(int totalPresents);
+void paceFrameGenPresent(int index);
+// 实际上屏帧计数（包含真实帧与帧生成插值帧），供 F3 / Sodium 统计生成帧。
+void getPresentedFrameStats(uint64_t& totalPresented, uint64_t& generatedPresented);
 void destroySurface(Dx12Surface* s);
 // 仅清理表面，不调用 deviceWaitIdle（供 C++ 内部调用，在 render thread 已停止后使用）
 void destroySurfaceNoWaitIdle(Dx12Surface* s);

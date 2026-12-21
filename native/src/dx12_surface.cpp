@@ -16,6 +16,7 @@
 #include <dxgi1_4.h>
 #include <dxgi1_5.h>
 
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -149,13 +150,18 @@ static bool skipWaitableWhenInFlightEnabled() {
     return enabled;
 }
 
-// Wave 5E: dedicated Present daemon thread (default ON; DX12_ASYNC_PRESENT=0 to disable).
-// Safe with sMaxPresentInFlight=0 because acquireSurfaceImpl drains gAsyncPresent
-// before calling IDXGISwapChain3::GetCurrentBackBufferIndex().
+// Phase 4A: dedicated 3rd-thread Present worker is now OFF by default (0).
+// DX12 Render is the single owner of Submit + Present + GetCurrentBackBufferIndex,
+// eliminating AsyncPresentWorker drain stalls while still allowing CPU recording
+// to overlap with Present() at inflight=1.
+// Enable legacy 3rd-thread worker via DX12_ASYNC_PRESENT_LEGACY=1 or explicit
+// DX12_ASYNC_PRESENT=1 (for A/B benchmarking in dx12_bench.exe).
 static bool asyncPresentEnabled() {
     static const bool enabled = []() {
+        const char* legacy = std::getenv("DX12_ASYNC_PRESENT_LEGACY");
+        if (legacy && legacy[0] == '1') return true;
         const char* env = std::getenv("DX12_ASYNC_PRESENT");
-        return !(env && env[0] == '0');
+        return env && env[0] == '1';
     }();
     return enabled;
 }
@@ -683,6 +689,7 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
     // Drain any in-flight render-thread submit/present BEFORE deviceWaitIdle() + ResizeBuffers
     // so resizing never races with an in-flight render-thread Present().
     waitForRenderThreadSubmit();
+    waitForPendingPresents();
     gAsyncPresent.drain(s);
 
     // ResizeBuffers 前必须等 GPU 完全空闲：FLIP model 下 backbuffer 仍被
@@ -707,6 +714,7 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         s->currentImageIndex = -1;
     }
     s->pendingPresentIndex.store(-1, std::memory_order_release);
+    s->cachedNextBackBufferIndex.store(-1, std::memory_order_release);
     // composition 模式：DirectComposition 持有 backbuffer 引用，ResizeBuffers /
     // 释放 swapchain 前必须先解绑 visual 内容并 Commit，否则报 INVALID_CALL。
     if (s->compositionMode) {
@@ -765,6 +773,7 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         s->backBuffers.clear();
         s->currentImageIndex = -1;
         s->pendingPresentIndex.store(-1, std::memory_order_release);
+        s->cachedNextBackBufferIndex.store(-1, std::memory_order_release);
         s->lastBlitIndex = -1;
 
         // 重建 swapchain（与 createSurface 相同的策略：HWND 多 tier + 重试，
@@ -847,6 +856,9 @@ bool configureSurface(Dx12Surface* s, int width, int height, int presentMode,
         }
         ctx.device->CreateRenderTargetView(s->backBuffers[i].Get(), nullptr, rtv);
     }
+    // Initialize single-owner backbuffer index cache while render thread & present are drained.
+    s->cachedNextBackBufferIndex.store(
+        static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
     // P35：配置完成后才设为 active surface，确保渲染线程不会在 backBuffers 未就绪时 acquire。
     setActiveSurface(s);
     dbgLogInfo("configureSurface: registered active surface=%p bbCount=%u", (void*)s,
@@ -864,42 +876,73 @@ static bool acquireSurfaceImpl(Dx12Surface* s, bool waitPresents, std::string& e
     // 已推迟到 blit 之前（Java Dx12GpuSurface.ensureAcquired），此时本帧录制已完成，
     // 上一帧 Present 通常早已结束 → 通常 0ms。同步/SYNC 路径（渲染线程未运行）下
     // waitForPendingPresents 内部直接返回，无额外开销。
+    const bool singleOwnerLive =
+        waitPresents && gRenderRunning.load(std::memory_order_acquire) && !asyncPresentEnabled();
+    int cachedIdx = -1;
     if (waitPresents) {
-        // Overlap CPU frame recording with the previous frame's Present() by default (1 in-flight).
-        // Main/render threads no longer race on s->currentImageIndex (snapshotted into
-        // s->pendingPresentIndex in asyncSendCommandsReady) or s->surfaceFences (atomic array).
+        // Phase 4A: default to 1 present in flight when single-owner DX12 Render handles
+        // Submit + Present (overlapping CPU recording with the previous frame's Present()).
+        // Legacy 3rd-thread AsyncPresentWorker mode keeps safe default 0.
         // Override via DX12_MAX_PRESENT_INFLIGHT (e.g. 0, 1, 2).
         static const UINT sMaxPresentInFlight = []() -> UINT {
             const char* env = std::getenv("DX12_MAX_PRESENT_INFLIGHT");
-            if (!env || !*env) return 0u;
+            if (!env || !*env) return asyncPresentEnabled() ? 0u : 1u;
             int v = std::atoi(env);
-            return (v >= 0) ? static_cast<UINT>(v) : 0u;
+            return (v >= 0) ? static_cast<UINT>(v) : (asyncPresentEnabled() ? 0u : 1u);
+        }();
+        static const bool sUseWaitableInSingleOwner = []() -> bool {
+            const char* env = std::getenv("DX12_USE_WAITABLE_IN_SINGLE_OWNER");
+            return env && env[0] == '1';
         }();
         // Avoid redundant double-gate: when sMaxPresentInFlight == 0,
         // waitForPendingPresentsBounded(0) already strictly gates on Present completion
         // using a lock-free fast-path + spin; only wait on the DXGI waitable object
         // when multi-frame present-in-flight pacing is explicitly enabled.
         syncWaitableFrameLatency(s);
-        const uint64_t acqSeq = sSurfaceAcquireSeq.load(std::memory_order_acquire);
-        const uint64_t presSeq = sSurfacePresentSeq.load(std::memory_order_acquire);
-        const uint64_t inflight = (acqSeq > presSeq) ? (acqSeq - presSeq) : 0ULL;
-        const bool skipWaitable = skipWaitableWhenInFlightEnabled() &&
-            sMaxPresentInFlight > 0 && inflight >= static_cast<uint64_t>(sMaxPresentInFlight);
-        if (sMaxPresentInFlight > 0 && !skipWaitable &&
-            s->waitableObjectEnabled && s->frameLatencyWaitableObject) {
-            WaitForSingleObjectEx(s->frameLatencyWaitableObject, 100, FALSE);
-        }
-        waitForPendingPresentsBounded(sMaxPresentInFlight);
-        if (asyncPresentEnabled()) {
-            gAsyncPresent.drain(s);
+        if (singleOwnerLive) {
+            // Single-owner fast path: if the previous frame's Present() already published
+            // the next backbuffer index, skip WaitForSingleObjectEx and
+            // waitForPendingPresentsBounded to avoid double/triple-gating on MC's main thread.
+            cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
+            if (cachedIdx < 0) {
+                if (sMaxPresentInFlight > 0 && sUseWaitableInSingleOwner &&
+                    s->waitableObjectEnabled && s->frameLatencyWaitableObject) {
+                    WaitForSingleObjectEx(s->frameLatencyWaitableObject, 100, FALSE);
+                }
+                waitForPendingPresentsBounded(0);
+                cachedIdx = s->cachedNextBackBufferIndex.exchange(-1, std::memory_order_acq_rel);
+            }
+        } else {
+            const uint64_t acqSeq = sSurfaceAcquireSeq.load(std::memory_order_acquire);
+            const uint64_t presSeq = sSurfacePresentSeq.load(std::memory_order_acquire);
+            const uint64_t inflight = (acqSeq > presSeq) ? (acqSeq - presSeq) : 0ULL;
+            const bool skipWaitable = skipWaitableWhenInFlightEnabled() &&
+                sMaxPresentInFlight > 0 && inflight >= static_cast<uint64_t>(sMaxPresentInFlight);
+            if (sMaxPresentInFlight > 0 && !skipWaitable &&
+                s->waitableObjectEnabled && s->frameLatencyWaitableObject) {
+                WaitForSingleObjectEx(s->frameLatencyWaitableObject, 100, FALSE);
+            }
+            waitForPendingPresentsBounded(sMaxPresentInFlight);
+            if (asyncPresentEnabled()) {
+                gAsyncPresent.drain(s);
+            }
         }
         sSurfaceAcquireSeq.fetch_add(1, std::memory_order_release);
     }
     // 以下两条为逐帧诊断（原为 dbgLog，每帧 2 次 stderr+文件 flush，实测 ~0.1-0.2ms/条，
     // 属帧关键路径纯开销）→ 降为 DEBUG，需 DX12_LOG_VERBOSE=1 才输出。
     dbgLogDebug("acquireSurface: enter surface=%p", (void*)s);
-    // P34 诊断：记录 GetCurrentBackBufferIndex 的原始返回值和 HRESULT
-    UINT rawIdx = s->swapChain->GetCurrentBackBufferIndex();
+    // Single-owner DXGI access: when DX12 Render owns Present (async renderer active and
+    // legacy 3rd-thread AsyncPresentWorker disabled), consume the index cached right after
+    // Present() returned instead of calling GetCurrentBackBufferIndex() from the main thread.
+    // Single-thread callers (e.g. dx12_bench.exe), frame-gen (owner thread), and legacy
+    // drained mode read GetCurrentBackBufferIndex() directly.
+    UINT rawIdx = 0;
+    if (singleOwnerLive) {
+        rawIdx = (cachedIdx >= 0) ? static_cast<UINT>(cachedIdx) : s->swapChain->GetCurrentBackBufferIndex();
+    } else {
+        rawIdx = s->swapChain->GetCurrentBackBufferIndex();
+    }
     s->currentImageIndex = (int)rawIdx;
     UINT bbCount = (UINT)s->backBuffers.size();
     dbgLogDebug("acquireSurface: rawIdx=%u bbCount=%u currentImageIndex=%d",
@@ -1274,6 +1317,8 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
         {
             std::string fgErr;
             ngxDlssAfterBlit(ctx, s, fgErr);
+            // 自研帧生成：把本帧捕获的深度/MV 绑定到当前命令槽位。
+            ngxDlssBindSoftwareFgMotion(ctx);
         }
 
         // 6+7. Wave 2B: batch post-blit transitions into one ResourceBarrier call.
@@ -1320,6 +1365,11 @@ bool blitSurface(CommandContext* ctx, Dx12Surface* s, Dx12Object* srcTex,
     return true;
 }
 
+// 实际上屏帧计数（真实帧 + 帧生成插值帧）；由 presentSurfaceInternal 在
+// Present 成功后递增，供 Java 侧 F3 / Sodium 计算包含生成帧的帧率。
+static std::atomic<uint64_t> gPresentedFramesTotal{0};
+static std::atomic<uint64_t> gPresentedFramesGenerated{0};
+
 // immediate=true：帧生成插入的合成帧使用——必须尽快上屏，不能等垂直同步，
 // 否则每个真实帧要占两个 vblank，实际帧率反而减半。
 static void presentSurfaceInternal(Dx12Surface* s, bool immediate, int overrideImageIndex, bool fromWorker) {
@@ -1363,6 +1413,16 @@ static void presentSurfaceInternal(Dx12Surface* s, bool immediate, int overrideI
         reflexMarkForFrame(REFLEX_MARKER_PRESENT_START, reflexFrameId);
     }
     HRESULT hr = s->swapChain->Present(syncInterval, flags);
+    if (SUCCEEDED(hr)) {
+        s->cachedNextBackBufferIndex.store(
+            static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
+        gPresentedFramesTotal.fetch_add(1, std::memory_order_relaxed);
+        if (immediate) {
+            gPresentedFramesGenerated.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else {
+        s->cachedNextBackBufferIndex.store(-1, std::memory_order_release);
+    }
     if (!immediate && reflexFrameId != 0) {
         reflexMarkForFrame(REFLEX_MARKER_PRESENT_END, reflexFrameId);
     }
@@ -1409,11 +1469,15 @@ void presentSurface(Dx12Surface* s, int overrideImageIndex) {
 }
 
 void presentSurfaceInterpolated(Dx12Surface* s) {
-    if (asyncPresentEnabled()) {
-        gAsyncPresent.enqueue(s, true, -1);
-    } else {
-        presentSurfaceInternal(s, true, -1, false);
-    }
+    // Drain prior async presents and present interpolated frame synchronously
+    // on the render thread so frame-gen pacing and GetCurrentBackBufferIndex stay ordered.
+    gAsyncPresent.drain(s);
+    presentSurfaceInternal(s, true, -1, false);
+}
+
+void getPresentedFrameStats(uint64_t& totalPresented, uint64_t& generatedPresented) {
+    totalPresented = gPresentedFramesTotal.load(std::memory_order_relaxed);
+    generatedPresented = gPresentedFramesGenerated.load(std::memory_order_relaxed);
 }
 
 void destroySurface(Dx12Surface* s) {

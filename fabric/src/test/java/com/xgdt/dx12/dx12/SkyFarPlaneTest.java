@@ -115,4 +115,33 @@ class SkyFarPlaneTest {
         assertNotEquals(k1, k4);
         assertNotEquals(k1, k5);
     }
+
+    @Test
+    void markPipelinePatchWiredReflectsBackendState() {
+        boolean prev = SkyFarPlane.isPipelinePatchWired();
+        try {
+            SkyFarPlane.markPipelinePatchWired(true);
+            assertTrue(SkyFarPlane.isPipelinePatchWired());
+            SkyFarPlane.markPipelinePatchWired(false);
+            assertFalse(SkyFarPlane.isPipelinePatchWired());
+        } finally {
+            SkyFarPlane.markPipelinePatchWired(prev);
+        }
+    }
+
+    @Test
+    void shouldUseDeferredPipelineRejectsFlipYAndInactivePass() {
+        boolean prevActive = SkyFarPlane.isSkyPassActive();
+        try {
+            SkyFarPlane.setSkyPassActive(false);
+            assertFalse(SkyFarPlane.shouldUseDeferredPipeline(null, false));
+            assertFalse(SkyFarPlane.shouldUseDeferredPipeline(null, true));
+
+            SkyFarPlane.setSkyPassActive(true);
+            assertFalse(SkyFarPlane.shouldUseDeferredPipeline(null, false));
+            assertFalse(SkyFarPlane.shouldUseDeferredPipeline(null, true));
+        } finally {
+            SkyFarPlane.setSkyPassActive(prevActive);
+        }
+    }
 }

@@ -26,8 +26,10 @@
         "SectionRenderDispatcherRtGeometryMixin",
         "SectionRenderDispatcherGpuTerrainMixin",
         "SectionRenderDispatcherGpuTerrainMixin$CompileTaskMixin",
+        "MinecraftFpsMixin",
         "MinecraftRenderFrameProfMixin",
         "MinecraftClientTickProfMixin",
+        "ClientTickSlicerMixin",
         "GameRendererProfMixin",
         "GuiRendererProfMixin",
         "LevelRendererProfMixin",
@@ -149,7 +151,14 @@
         "ExtraFogSkyTogglesMixin$WeatherEffectRendererMixin",
         "ExtraBiomeAndQolMixin$BiomeColorsMixin",
         "ExtraBiomeAndQolMixin$CameraInstantSneakMixin",
-        "ExtraBiomeAndQolMixin$GameRendererPostShaderMixin"
+        "ExtraBiomeAndQolMixin$GameRendererPostShaderMixin",
+        "DebugEntrySetCacheMixin",
+        "EntityNameTagMemoMixin",
+        "EntityRendererNameTagMemoMixin",
+        "NameTagWidthCacheMixin",
+        "MapColorTableMixin",
+        "ParticleGroupTickIteratorMixin",
+        "PrecipitationCacheMixin"
     ],
     "injectors": {
         "defaultRequire": 1

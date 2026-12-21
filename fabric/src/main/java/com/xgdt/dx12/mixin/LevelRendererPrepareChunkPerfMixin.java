@@ -124,6 +124,33 @@ public class LevelRendererPrepareChunkPerfMixin {
     @Unique
     private UberGpuBuffer<SectionMesh>[] dx12_cachedIndexBuffers;
 
+    @Unique
+    private int dx12_lastResidencyEpoch = -1;
+
+    @Unique
+    private int dx12_lastVisibleSize = -1;
+
+    @Unique
+    private boolean dx12_lastAllGpuResident;
+
+    @Unique
+    private SectionRenderDispatcher.RenderSection dx12_lastVisibleFirst;
+
+    @Unique
+    private SectionRenderDispatcher.RenderSection dx12_lastVisibleMid;
+
+    @Unique
+    private SectionRenderDispatcher.RenderSection dx12_lastVisibleLast;
+
+    @Unique
+    private long dx12_lastVisibleFirstNode;
+
+    @Unique
+    private long dx12_lastVisibleMidNode;
+
+    @Unique
+    private long dx12_lastVisibleLastNode;
+
     @Inject(method = "prepareChunkRenders", at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12_prepareChunkRendersFast(
             Matrix4fc modelViewMatrix, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
@@ -207,159 +234,220 @@ public class LevelRendererPrepareChunkPerfMixin {
                 }
                 final int fullGpuMask =
                         GpuTerrainManager.RESIDENT_OPAQUE | GpuTerrainManager.RESIDENT_TRANSLUCENT;
-                boolean dispatcherLocked = false;
-                try {
-                    final long now = Util.getMillis();
-                    for (int si = 0; si < sectionCount; si++) {
-                        final SectionRenderDispatcher.RenderSection section = visible.get(si);
-                        final int gpuMask = gpuActive ? gpuMgr.getSectionResidentMask(section.getSectionNode()) : 0;
-                        if (allKnownLayers && gpuMask == fullGpuMask) {
-                            continue;
-                        }
-                        if (!dispatcherLocked) {
-                            dispatcher.lock();
-                            dispatcherLocked = true;
-                        }
-                        final SectionMesh mesh = section.getSectionMesh();
-                        final BlockPos origin = section.getRenderOrigin();
-                        int sectionInfoIdx = -1;
+                final int residencyEpoch = gpuMgr.getResidencyEpoch();
+                final boolean canTrackCache = gpuActive && allKnownLayers && sectionCount > 0;
+                final SectionRenderDispatcher.RenderSection visFirst;
+                final SectionRenderDispatcher.RenderSection visMid;
+                final SectionRenderDispatcher.RenderSection visLast;
+                final long visFirstNode;
+                final long visMidNode;
+                final long visLastNode;
+                final boolean skipFullScan;
+                if (canTrackCache) {
+                    visFirst = visible.get(0);
+                    visMid = visible.get(sectionCount >>> 1);
+                    visLast = visible.get(sectionCount - 1);
+                    visFirstNode = visFirst.getSectionNode();
+                    visMidNode = visMid.getSectionNode();
+                    visLastNode = visLast.getSectionNode();
+                    skipFullScan = this.dx12_lastAllGpuResident
+                            && sectionCount == this.dx12_lastVisibleSize
+                            && residencyEpoch == this.dx12_lastResidencyEpoch
+                            && visFirst == this.dx12_lastVisibleFirst
+                            && visMid == this.dx12_lastVisibleMid
+                            && visLast == this.dx12_lastVisibleLast
+                            && visFirstNode == this.dx12_lastVisibleFirstNode
+                            && visMidNode == this.dx12_lastVisibleMidNode
+                            && visLastNode == this.dx12_lastVisibleLastNode;
+                } else {
+                    visFirst = null;
+                    visMid = null;
+                    visLast = null;
+                    visFirstNode = 0L;
+                    visMidNode = 0L;
+                    visLastNode = 0L;
+                    skipFullScan = false;
+                }
 
-                        for (int li = 0; li < layerCount; li++) {
-                            final ChunkSectionLayer layer = layers[li];
-                            if (gpuMask != 0 && (layer == DX12_SOLID_LAYER || layer == DX12_CUTOUT_LAYER
-                                    || (layer == DX12_TRANSLUCENT_LAYER
-                                            && (gpuMask & GpuTerrainManager.RESIDENT_TRANSLUCENT) != 0))) {
+                if (!skipFullScan) {
+                    boolean dispatcherLocked = false;
+                    try {
+                        final long now = Util.getMillis();
+                        for (int si = 0; si < sectionCount; si++) {
+                            final SectionRenderDispatcher.RenderSection section = visible.get(si);
+                            final int gpuMask = gpuActive ? gpuMgr.getSectionResidentMask(section.getSectionNode()) : 0;
+                            if (allKnownLayers && gpuMask == fullGpuMask) {
                                 continue;
                             }
-                            final SectionMesh.SectionDraw draw = mesh.getSectionDraw(layer);
-                            if (draw == null) {
-                                continue;
+                            if (!dispatcherLocked) {
+                                dispatcher.lock();
+                                dispatcherLocked = true;
                             }
-                            final boolean hasCustomIndex = draw.hasCustomIndexBuffer();
-                            final GpuBuffer vertexBuffer;
-                            final long vertexOffset;
-                            final GpuBuffer indexBuffer;
-                            final long indexOffset;
-                            if (cachedVBs != null) {
-                                final UberGpuBuffer<SectionMesh> vb = cachedVBs[li];
-                                final UberAllocCache.Holder allocHolder =
-                                        (li < UberAllocCache.LAYER_COUNT && mesh instanceof UberAllocCache.Holder h)
-                                                ? h
-                                                : null;
-                                TlsfAllocator.Allocation vAlloc;
-                                if (allocHolder != null) {
-                                    vAlloc = allocHolder.dx12_getAlloc(
-                                            li, ((UberAllocCache.BufferHandle) vb).dx12_getBufId());
-                                    if (vAlloc == null) {
-                                        vAlloc = vb.getAllocation(mesh);
-                                    }
-                                } else {
-                                    vAlloc = vb.getAllocation(mesh);
-                                }
-                                if (vAlloc == null) {
+                            final SectionMesh mesh = section.getSectionMesh();
+                            final BlockPos origin = section.getRenderOrigin();
+                            int sectionInfoIdx = -1;
+
+                            for (int li = 0; li < layerCount; li++) {
+                                final ChunkSectionLayer layer = layers[li];
+                                if (gpuMask != 0 && (layer == DX12_SOLID_LAYER || layer == DX12_CUTOUT_LAYER
+                                        || (layer == DX12_TRANSLUCENT_LAYER
+                                                && (gpuMask & GpuTerrainManager.RESIDENT_TRANSLUCENT) != 0))) {
                                     continue;
                                 }
-                                if (hasCustomIndex) {
-                                    final UberGpuBuffer<SectionMesh> ib = cachedIBs[li];
-                                    TlsfAllocator.Allocation iAlloc;
+                                final SectionMesh.SectionDraw draw = mesh.getSectionDraw(layer);
+                                if (draw == null) {
+                                    continue;
+                                }
+                                final boolean hasCustomIndex = draw.hasCustomIndexBuffer();
+                                final GpuBuffer vertexBuffer;
+                                final long vertexOffset;
+                                final GpuBuffer indexBuffer;
+                                final long indexOffset;
+                                if (cachedVBs != null) {
+                                    final UberGpuBuffer<SectionMesh> vb = cachedVBs[li];
+                                    final UberAllocCache.Holder allocHolder =
+                                            (li < UberAllocCache.LAYER_COUNT && mesh instanceof UberAllocCache.Holder h)
+                                                    ? h
+                                                    : null;
+                                    TlsfAllocator.Allocation vAlloc;
                                     if (allocHolder != null) {
-                                        final int ibSlot = li + UberAllocCache.IB_SLOT_OFFSET;
-                                        iAlloc = allocHolder.dx12_getAlloc(
-                                                ibSlot, ((UberAllocCache.BufferHandle) ib).dx12_getBufId());
-                                        if (iAlloc == null) {
-                                            iAlloc = ib.getAllocation(mesh);
+                                        vAlloc = allocHolder.dx12_getAlloc(
+                                                li, ((UberAllocCache.BufferHandle) vb).dx12_getBufId());
+                                        if (vAlloc == null) {
+                                            vAlloc = vb.getAllocation(mesh);
                                         }
                                     } else {
-                                        iAlloc = ib.getAllocation(mesh);
+                                        vAlloc = vb.getAllocation(mesh);
                                     }
-                                    if (iAlloc == null) {
+                                    if (vAlloc == null) {
                                         continue;
                                     }
-                                    indexBuffer = ib.getGpuBuffer(iAlloc);
-                                    if (indexBuffer == null) {
-                                        continue;
+                                    if (hasCustomIndex) {
+                                        final UberGpuBuffer<SectionMesh> ib = cachedIBs[li];
+                                        TlsfAllocator.Allocation iAlloc;
+                                        if (allocHolder != null) {
+                                            final int ibSlot = li + UberAllocCache.IB_SLOT_OFFSET;
+                                            iAlloc = allocHolder.dx12_getAlloc(
+                                                    ibSlot, ((UberAllocCache.BufferHandle) ib).dx12_getBufId());
+                                            if (iAlloc == null) {
+                                                iAlloc = ib.getAllocation(mesh);
+                                            }
+                                        } else {
+                                            iAlloc = ib.getAllocation(mesh);
+                                        }
+                                        if (iAlloc == null) {
+                                            continue;
+                                        }
+                                        indexBuffer = ib.getGpuBuffer(iAlloc);
+                                        if (indexBuffer == null) {
+                                            continue;
+                                        }
+                                        indexOffset = iAlloc.getOffsetFromHeap();
+                                    } else {
+                                        indexBuffer = null;
+                                        indexOffset = 0L;
                                     }
-                                    indexOffset = iAlloc.getOffsetFromHeap();
+                                    vertexBuffer = vb.getGpuBuffer(vAlloc);
+                                    vertexOffset = vAlloc.getOffsetFromHeap();
                                 } else {
-                                    indexBuffer = null;
-                                    indexOffset = 0L;
+                                    final SectionRenderDispatcher.RenderSectionBufferSlice slice =
+                                            dispatcher.getRenderSectionSlice(mesh, layer);
+                                    if (slice == null) {
+                                        continue;
+                                    }
+                                    if (hasCustomIndex && slice.indexBuffer() == null) {
+                                        continue;
+                                    }
+                                    vertexBuffer = slice.vertexBuffer();
+                                    vertexOffset = slice.vertexBufferOffset();
+                                    indexBuffer = hasCustomIndex ? slice.indexBuffer() : null;
+                                    indexOffset = hasCustomIndex ? slice.indexBufferOffset() : 0L;
                                 }
-                                vertexBuffer = vb.getGpuBuffer(vAlloc);
-                                vertexOffset = vAlloc.getOffsetFromHeap();
-                            } else {
-                                final SectionRenderDispatcher.RenderSectionBufferSlice slice =
-                                        dispatcher.getRenderSectionSlice(mesh, layer);
-                                if (slice == null) {
-                                    continue;
-                                }
-                                if (hasCustomIndex && slice.indexBuffer() == null) {
-                                    continue;
-                                }
-                                vertexBuffer = slice.vertexBuffer();
-                                vertexOffset = slice.vertexBufferOffset();
-                                indexBuffer = hasCustomIndex ? slice.indexBuffer() : null;
-                                indexOffset = hasCustomIndex ? slice.indexBufferOffset() : 0L;
-                            }
 
-                            if (sectionInfoIdx == -1) {
-                                sectionInfoIdx = sectionInfos.size();
-                                sectionInfos.add(new DynamicUniforms.ChunkSectionInfo(
-                                        modelViewMatrix,
-                                        origin.getX(),
-                                        origin.getY(),
-                                        origin.getZ(),
-                                        section.getVisibility(now),
-                                        atlasWidth,
-                                        atlasHeight));
-                            }
-
-                            final boolean isTranslucent = (layer == DX12_TRANSLUCENT_LAYER);
-                            int key = 173;
-                            if (!isTranslucent) {
-                                key = 31 * key + vertexBuffer.hashCode();
-                            }
-
-                            final int indexCount = draw.indexCount();
-                            int firstIndex = 0;
-                            final IndexType indexType;
-                            if (!hasCustomIndex) {
-                                if (indexCount > maxIndicesRequired) {
-                                    maxIndicesRequired = indexCount;
+                                if (sectionInfoIdx == -1) {
+                                    sectionInfoIdx = sectionInfos.size();
+                                    sectionInfos.add(new DynamicUniforms.ChunkSectionInfo(
+                                            modelViewMatrix,
+                                            origin.getX(),
+                                            origin.getY(),
+                                            origin.getZ(),
+                                            section.getVisibility(now),
+                                            atlasWidth,
+                                            atlasHeight));
                                 }
-                                indexType = null;
-                            } else {
-                                indexType = draw.indexType();
+
+                                final boolean isTranslucent = (layer == DX12_TRANSLUCENT_LAYER);
+                                int key = 173;
                                 if (!isTranslucent) {
-                                    key = 31 * key + indexBuffer.hashCode();
-                                    key = 31 * key + indexType.hashCode();
+                                    key = 31 * key + vertexBuffer.hashCode();
                                 }
-                                firstIndex = (int) (indexOffset / (long) indexType.bytes);
-                            }
 
-                            final int baseVertex = (int) (vertexOffset / (long) vertexStrides[li]);
-                            final Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>> bucketMap =
-                                    layerMaps[li];
-                            List<RenderPass.Draw<GpuBufferSlice[]>> bucket = bucketMap.get(key);
-                            if (bucket == null) {
-                                bucket = new ArrayList<>();
-                                bucketMap.put(key, bucket);
+                                final int indexCount = draw.indexCount();
+                                int firstIndex = 0;
+                                final IndexType indexType;
+                                if (!hasCustomIndex) {
+                                    if (indexCount > maxIndicesRequired) {
+                                        maxIndicesRequired = indexCount;
+                                    }
+                                    indexType = null;
+                                } else {
+                                    indexType = draw.indexType();
+                                    if (!isTranslucent) {
+                                        key = 31 * key + indexBuffer.hashCode();
+                                        key = 31 * key + indexType.hashCode();
+                                    }
+                                    firstIndex = (int) (indexOffset / (long) indexType.bytes);
+                                }
+
+                                final int baseVertex = (int) (vertexOffset / (long) vertexStrides[li]);
+                                final Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>> bucketMap =
+                                        layerMaps[li];
+                                List<RenderPass.Draw<GpuBufferSlice[]>> bucket = bucketMap.get(key);
+                                if (bucket == null) {
+                                    bucket = new ArrayList<>();
+                                    bucketMap.put(key, bucket);
+                                }
+                                bucket.add(new RenderPass.Draw<>(
+                                        0,
+                                        vertexBuffer,
+                                        indexBuffer,
+                                        indexType,
+                                        firstIndex,
+                                        indexCount,
+                                        baseVertex,
+                                        this.dx12_getUploader(sectionInfoIdx)));
                             }
-                            bucket.add(new RenderPass.Draw<>(
-                                    0,
-                                    vertexBuffer,
-                                    indexBuffer,
-                                    indexType,
-                                    firstIndex,
-                                    indexCount,
-                                    baseVertex,
-                                    this.dx12_getUploader(sectionInfoIdx)));
+                        }
+                    } finally {
+                        if (dispatcherLocked) {
+                            dispatcher.unlock();
                         }
                     }
-                } finally {
-                    if (dispatcherLocked) {
-                        dispatcher.unlock();
+
+                    if (canTrackCache) {
+                        this.dx12_lastResidencyEpoch = residencyEpoch;
+                        this.dx12_lastVisibleSize = sectionCount;
+                        this.dx12_lastAllGpuResident = !dispatcherLocked;
+                        this.dx12_lastVisibleFirst = visFirst;
+                        this.dx12_lastVisibleMid = visMid;
+                        this.dx12_lastVisibleLast = visLast;
+                        this.dx12_lastVisibleFirstNode = visFirstNode;
+                        this.dx12_lastVisibleMidNode = visMidNode;
+                        this.dx12_lastVisibleLastNode = visLastNode;
+                    } else {
+                        this.dx12_lastAllGpuResident = false;
+                        this.dx12_lastVisibleSize = -1;
+                        this.dx12_lastVisibleFirst = null;
+                        this.dx12_lastVisibleMid = null;
+                        this.dx12_lastVisibleLast = null;
                     }
                 }
+            } else {
+                this.dx12_lastAllGpuResident = false;
+                this.dx12_lastVisibleSize = -1;
+                this.dx12_lastVisibleFirst = null;
+                this.dx12_lastVisibleMid = null;
+                this.dx12_lastVisibleLast = null;
             }
 
             final int infoCount = sectionInfos.size();

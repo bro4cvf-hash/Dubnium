@@ -1,5 +1,7 @@
 package com.xgdt.dx12.mixin;
 
+import com.xgdt.dx12.dx12.PerfClock;
+import com.xgdt.dx12.gui.HudDirtyTracker;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.Arrays;
@@ -38,6 +40,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * active stratum (reusing primitive arrays, zero per-frame allocation) to skip all 4 lists in O(1)
  * when the query rectangle does not overlap the node's union bounds, hoists the query rect's 4 edge
  * ints once, and scans lists backwards with an indexed loop (zero iterator allocation).
+ *
+ * <p>Note on HUD dirty-retention: MC 26.2 {@link GuiRenderState#reset()} clears {@code strata} and
+ * {@code itemModelIdentities} externally every frame before {@code Gui.extractRenderState} runs, so
+ * dropping elements here would produce a blank or stale HUD. This mixin records a compact
+ * primitive signature via {@link HudDirtyTracker} without altering rendered output. To skip
+ * redundant HUD extraction safely, hook {@code net.minecraft.client.gui.Gui#extractRenderState}
+ * (plus retained-layer replay in {@code GuiRenderer}) to separate static HUD strata from dynamic
+ * crosshair/hit-flash/active {@code Screen} overlays.
  */
 @Mixin(value = GuiRenderState.class, remap = false)
 public abstract class GuiRenderStateFastMixin {
@@ -119,6 +129,9 @@ public abstract class GuiRenderStateFastMixin {
     private boolean dx12_unionValid;
 
     @Unique
+    private final HudDirtyTracker dx12_dirtyTracker = new HudDirtyTracker();
+
+    @Unique
     private void dx12_ensureCapacity(int required) {
         if (this.dx12_nodes == null) {
             int cap = Math.max(DX12_INITIAL_CAP, required);
@@ -167,8 +180,15 @@ public abstract class GuiRenderStateFastMixin {
         }
     }
 
+    @Inject(method = "reset()V", at = @At("HEAD"), remap = false)
+    private void dx12_onReset(CallbackInfo ci) {
+        this.dx12_dirtyTracker.finishFrame(PerfClock.tick, false);
+        this.dx12_unionValid = false;
+    }
+
     @Inject(method = "nextStratum()V", at = @At("RETURN"), remap = false)
     private void dx12_onNextStratum(CallbackInfo ci) {
+        this.dx12_dirtyTracker.recordStratum();
         if (!DX12_VH_OK || SharedConstants.DEBUG_RENDER_UI_LAYERING_RECTANGLES) {
             this.dx12_unionValid = false;
             return;
@@ -207,6 +227,11 @@ public abstract class GuiRenderStateFastMixin {
             at = @At("HEAD"),
             remap = false)
     private void dx12_onAddElementBounds(ScreenRectangle bounds, CallbackInfo ci) {
+        if (bounds != null) {
+            this.dx12_dirtyTracker.recordBounds(bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
+        } else {
+            this.dx12_dirtyTracker.recordNullElement();
+        }
         if (!this.dx12_unionValid) {
             return;
         }
@@ -222,8 +247,16 @@ public abstract class GuiRenderStateFastMixin {
             at = @At("HEAD"),
             remap = false)
     private void dx12_onAddBlit(BlitRenderState state, CallbackInfo ci) {
-        if (this.dx12_unionValid && state != null) {
-            dx12_expandUnion(state.bounds());
+        if (state != null) {
+            ScreenRectangle bounds = state.bounds();
+            if (bounds != null) {
+                this.dx12_dirtyTracker.recordBounds(bounds.left(), bounds.top(), bounds.right(), bounds.bottom());
+            } else {
+                this.dx12_dirtyTracker.recordNullElement();
+            }
+            if (this.dx12_unionValid) {
+                dx12_expandUnion(bounds);
+            }
         }
     }
 

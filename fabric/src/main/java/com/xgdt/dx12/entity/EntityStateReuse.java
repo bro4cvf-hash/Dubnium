@@ -4,13 +4,32 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.xgdt.dx12.dx12.PerfClock;
 import net.fabricmc.fabric.api.client.rendering.v1.FabricRenderState;
 import net.minecraft.client.renderer.entity.EntityRenderer;
+import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
 import net.minecraft.client.renderer.entity.state.ArmorStandRenderState;
+import net.minecraft.client.renderer.entity.state.AvatarRenderState;
+import net.minecraft.client.renderer.entity.state.BoatRenderState;
+import net.minecraft.client.renderer.entity.state.ChickenRenderState;
+import net.minecraft.client.renderer.entity.state.CowRenderState;
+import net.minecraft.client.renderer.entity.state.CreeperRenderState;
+import net.minecraft.client.renderer.entity.state.EndermanRenderState;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
+import net.minecraft.client.renderer.entity.state.ExperienceOrbRenderState;
+import net.minecraft.client.renderer.entity.state.HoldingEntityRenderState;
+import net.minecraft.client.renderer.entity.state.HumanoidRenderState;
+import net.minecraft.client.renderer.entity.state.IronGolemRenderState;
 import net.minecraft.client.renderer.entity.state.ItemEntityRenderState;
+import net.minecraft.client.renderer.entity.state.LivingEntityRenderState;
+import net.minecraft.client.renderer.entity.state.MinecartRenderState;
+import net.minecraft.client.renderer.entity.state.PigRenderState;
 import net.minecraft.client.renderer.entity.state.SheepRenderState;
+import net.minecraft.client.renderer.entity.state.SkeletonRenderState;
 import net.minecraft.client.renderer.entity.state.SlimeRenderState;
+import net.minecraft.client.renderer.entity.state.SquidRenderState;
 import net.minecraft.client.renderer.entity.state.VillagerRenderState;
+import net.minecraft.client.renderer.entity.state.WitchRenderState;
+import net.minecraft.client.renderer.entity.state.ZombieRenderState;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.item.ItemStack;
 
 /**
  * Wave 2E (Polydium MC 26.2 port): pass-scoped {@link EntityRenderState} reuse
@@ -71,7 +90,21 @@ public final class EntityStateReuse {
                 || cls == SheepRenderState.class
                 || cls == VillagerRenderState.class
                 || cls == ItemEntityRenderState.class
-                || cls == ArmorStandRenderState.class;
+                || cls == ArmorStandRenderState.class
+                || cls == ZombieRenderState.class
+                || cls == SkeletonRenderState.class
+                || cls == CreeperRenderState.class
+                || cls == AvatarRenderState.class
+                || cls == PigRenderState.class
+                || cls == CowRenderState.class
+                || cls == ChickenRenderState.class
+                || cls == BoatRenderState.class
+                || cls == MinecartRenderState.class
+                || cls == ExperienceOrbRenderState.class
+                || cls == EndermanRenderState.class
+                || cls == WitchRenderState.class
+                || cls == IronGolemRenderState.class
+                || cls == SquidRenderState.class;
     }
 
     /** Resets transient per-extraction fields before a reused state is handed out. */
@@ -80,6 +113,41 @@ public final class EntityStateReuse {
         state.nameTag = null;
         state.nameTagAttachment = null;
         state.scoreText = null;
+        state.leashStates = null;
+        state.shadowPieces.clear();
+        if (state instanceof LivingEntityRenderState living) {
+            living.headItem.clear();
+            living.wornHeadType = null;
+            living.wornHeadProfile = null;
+            living.bedOrientation = null;
+            if (living instanceof ArmedEntityRenderState armed) {
+                armed.rightHandItemState.clear();
+                armed.leftHandItemState.clear();
+                armed.rightHandItemStack = ItemStack.EMPTY;
+                armed.leftHandItemStack = ItemStack.EMPTY;
+                if (armed instanceof HumanoidRenderState hum) {
+                    hum.headEquipment = ItemStack.EMPTY;
+                    hum.chestEquipment = ItemStack.EMPTY;
+                    hum.legsEquipment = ItemStack.EMPTY;
+                    hum.feetEquipment = ItemStack.EMPTY;
+                    if (hum instanceof AvatarRenderState avatar) {
+                        avatar.parrotOnLeftShoulder = null;
+                        avatar.parrotOnRightShoulder = null;
+                        avatar.heldOnHead.clear();
+                    } else if (hum instanceof EndermanRenderState enderman) {
+                        enderman.carriedBlock.clear();
+                    }
+                }
+            } else if (living instanceof HoldingEntityRenderState hold) {
+                hold.heldItem.clear();
+            } else if (living instanceof PigRenderState pig) {
+                pig.saddle = ItemStack.EMPTY;
+            } else if (living instanceof IronGolemRenderState golem) {
+                golem.flowerBlock.clear();
+            }
+        } else if (state instanceof MinecartRenderState cart && cart.displayBlockModel != null) {
+            cart.displayBlockModel.clear();
+        }
         if (state instanceof FabricRenderState fabricState) {
             fabricState.clearExtraData();
         }

@@ -680,10 +680,11 @@ public final class Dx12Native {
     /**
      * 帧生成参数推送（自研帧间线性插值，非 NVIDIA DLSS-G）。
      *
-     * @param mode   0 = 关闭，1 = 开启（每个真实帧后额外 present 一帧插值帧）
+     * @param mode   0 = 关闭，1 = 开启（每个真实帧后额外 present 插值帧）
      * @param weight 0..1 插值权重（越大越靠近当前真实帧）
+     * @param frames 每个真实帧额外生成的帧数（1..5，即 2x..6x）
      */
-    public static native void dx12SetFrameGenParams(int mode, float weight);
+    public static native void dx12SetFrameGenParams(int mode, float weight, int frames);
 
     /**
      * NGX（DLSS）配置推送。设备创建后调用一次；两个 ID 都为空时原生侧只记日志，
@@ -715,6 +716,9 @@ public final class Dx12Native {
     /** 每帧开始：清空捕获状态并推进原生帧号。 */
     public static native void dx12DlssBeginFrame(boolean active,
         boolean notRenderingGameFrames);
+
+    /** 自研帧生成是否只在真实游戏世界帧启用（菜单/加载/切维度时关闭）。 */
+    public static native void dx12SetSoftwareFgActive(boolean active);
 
     /**
      * 世界渲染完成后捕获深度与相机矩阵，由原生 compute shader 生成运动矢量。
@@ -779,8 +783,17 @@ public final class Dx12Native {
     /** True when Reflex low-latency mode is currently enabled. */
     public static native boolean dx12ReflexIsActive();
 
+    /** 等待异步渲染线程完成当前帧的提交与 Present（窗口 resize 前防止旧 swapchain 在飞）。 */
+    public static native void dx12WaitForPendingPresents();
+
     /** Present the current back buffer (vsync follows the configured mode). */
     public static native void dx12PresentSurface(long surface);
+
+    /**
+     * 填充 {@code out[0] = 实际上屏总帧数}、{@code out[1] = 其中生成帧数}。
+     * 供 F3 / Sodium 的帧率统计把帧生成插值帧计入。
+     */
+    public static native void dx12GetFrameGenStats(long[] out);
 
     /** 返回当前 acquire 的 back buffer 原始资源指针，用于 blit/readback（不依赖缓存）。 */
     public static native long dx12GetBackBufferHandle(long surface);

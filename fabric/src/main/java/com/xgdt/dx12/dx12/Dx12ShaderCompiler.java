@@ -167,6 +167,16 @@ public class Dx12ShaderCompiler implements AutoCloseable {
         Dx12IntermediaryShaderModule vertex, Dx12IntermediaryShaderModule fragment,
         boolean flipY)
         throws ShaderCompileException {
+        return this.compile(pipeline, vertex, fragment, flipY, false);
+    }
+
+    /**
+     * 组装一条管线的着色器，支持为延迟天空 pass 注入 reverse-Z 远平面深度钳制。
+     */
+    public Dx12CompiledShader compile(RenderPipeline pipeline,
+        Dx12IntermediaryShaderModule vertex, Dx12IntermediaryShaderModule fragment,
+        boolean flipY, boolean deferredSky)
+        throws ShaderCompileException {
         List<Dx12BindGroupEntry> entries = new ArrayList<>();
         addToBindGroup(entries, vertex, pipeline);
         addToBindGroup(entries, fragment, pipeline);
@@ -229,6 +239,22 @@ public class Dx12ShaderCompiler implements AutoCloseable {
                 } else {
                     System.err.println("[dx12-java] [P28] WARN: no gl_Position assignment found in " + pipelineLocation
                         + " vertex HLSL, Y-flip NOT injected");
+                    System.err.flush();
+                }
+            }
+        }
+        if (deferredSky) {
+            String before = vertexHlsl;
+            boolean zZeroToOne = SkyFarPlane.isZeroToOneDepth();
+            vertexHlsl = SkyFarPlane.patchVertexShader(vertexHlsl, zZeroToOne);
+            if (Dx12Native.LOG_VERBOSE) {
+                if (!before.equals(vertexHlsl)) {
+                    System.err.println("[dx12-java] [SKY] patched far-plane clamp (zZeroToOne="
+                        + zZeroToOne + ") into " + pipelineLocation);
+                    System.err.flush();
+                } else {
+                    System.err.println("[dx12-java] [SKY] WARN: no gl_Position assignment found in "
+                        + pipelineLocation + " vertex HLSL, far-plane clamp NOT injected");
                     System.err.flush();
                 }
             }

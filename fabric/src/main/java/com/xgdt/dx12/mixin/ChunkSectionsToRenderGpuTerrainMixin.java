@@ -160,10 +160,11 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             // Note: MC 26.2 stores computed fog params inside GameRenderer.fogRenderer's GPU
             // MappableRingBuffer (no CPU-side getter on FogRenderer/GameRenderer). Leave fog
             // disabled (0.0f) here to avoid redundant FogRenderer.setupFog() CPU recomputation.
+            // Coalesce shared draw-heap bind and pending entity/item uploads outside the RP.
+            // Skip redundant terrain flush (already flushed in beginPrepareFrame()) and pass
+            // depth=0/maxSections=0 so flushAndCull() sets frame uniforms before Hi-Z and cull.
             Dx12StickyPass.flushIfOpen(encoder);
-            // Coalesce shared draw-heap bind and pending terrain/entity/item uploads outside the RP.
-            // Pass depth=0/maxSections=0 so flushAndCull() sets frame uniforms before Hi-Z and cull.
-            Dx12FrameGraph.runPrologueIfNeeded(encoder, 0L, 0, 0, 0);
+            Dx12FrameGraph.runPrologueIfNeeded(encoder, 0L, 0, 0, 0, false);
             boolean culled = mgr.flushAndCull(
                     cmdCtx,
                     DX12_VIEW_PROJ,

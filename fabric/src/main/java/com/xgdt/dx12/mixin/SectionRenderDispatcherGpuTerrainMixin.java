@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexSorting;
+import com.xgdt.dx12.terrain.DirectTerrainMesher;
 import com.xgdt.dx12.terrain.GpuTerrainConfig;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import java.nio.ByteBuffer;
@@ -50,9 +51,19 @@ public abstract class SectionRenderDispatcherGpuTerrainMixin {
                 RenderSectionRegion region,
                 VertexSorting vertexSorting,
                 SectionBufferBuilderPack buffers) {
+            GpuTerrainManager mgr = GpuTerrainManager.getInstance();
+            // Fast path: 1-pass direct meshing skips BufferBuilder, MeshData, and
+            // GpuTerrainVertexPacker completely while preserving visibilitySet & blockEntities.
+            if (DirectTerrainMesher.isEnabled()) {
+                SectionCompiler.Results directResults =
+                        DirectTerrainMesher.tryCompileDirect(compiler, sectionPos, region, mgr);
+                if (directResults != null) {
+                    return directResults;
+                }
+            }
+
             SectionCompiler.Results results = compiler.compile(sectionPos, region, vertexSorting, buffers);
             try {
-                GpuTerrainManager mgr = GpuTerrainManager.getInstance();
                 long node = sectionPos.asLong();
                 if (results.renderedLayers.isEmpty()) {
                     mgr.removeSection(node);

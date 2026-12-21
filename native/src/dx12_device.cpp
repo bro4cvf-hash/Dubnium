@@ -1504,6 +1504,74 @@ bool ensureDevice(std::string& errorOut) {
         return false;
     }
 
+    // Dedicated D3D12 COPY command queue (default OFF — opt-in via DX12_COPY_QUEUE=1).
+    // Measured on RTX 5060 (dx12_bench 12. terrain_upload_16sec): inline DIRECT copies
+    // avg 132.0 us (p99 216.5 us) vs cross-queue COPY+fence ping-pong 626.6 us (p99 1415.2 us)
+    // due to WDDM cross-engine Wait/Signal bubble on small per-frame chunk uploads.
+    {
+        const char* cqEnv = std::getenv("DX12_COPY_QUEUE");
+        const bool wantCopyQueue = (cqEnv && cqEnv[0] == '1' && cqEnv[1] == '\0');
+        gCtx.copyQueueEnabled = false;
+        if (wantCopyQueue) {
+            bool ok = true;
+            D3D12_COMMAND_QUEUE_DESC cqd{};
+            cqd.Type = D3D12_COMMAND_LIST_TYPE_COPY;
+            cqd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+            cqd.Flags = D3D12_COMMAND_QUEUE_FLAG_NONE;
+            if (FAILED(device->CreateCommandQueue(&cqd, IID_PPV_ARGS(&gCtx.copyQueue)))) {
+                ok = false;
+            }
+            if (ok && gCtx.copyQueue) {
+                gCtx.copyQueue->SetName(L"dx12mc_copy_queue");
+            }
+            for (UINT i = 0; ok && i < DeviceContext::kCopyQueueRingSize; ++i) {
+                if (FAILED(device->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COPY,
+                        IID_PPV_ARGS(&gCtx.copyAllocators[i])))) {
+                    ok = false;
+                }
+                gCtx.copySlotFence[i] = 0;
+            }
+            if (ok && FAILED(device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COPY,
+                    gCtx.copyAllocators[0].Get(), nullptr, IID_PPV_ARGS(&gCtx.copyCmdList)))) {
+                ok = false;
+            }
+            if (ok && gCtx.copyCmdList) {
+                gCtx.copyCmdList->SetName(L"dx12mc_copy_cmdlist");
+                gCtx.copyCmdList->Close();
+            }
+            if (ok && FAILED(device->CreateFence(0, D3D12_FENCE_FLAG_NONE,
+                    IID_PPV_ARGS(&gCtx.copyFence)))) {
+                ok = false;
+            }
+            if (ok) {
+                gCtx.copyFenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+                if (!gCtx.copyFenceEvent) ok = false;
+            }
+            if (ok) {
+                gCtx.copyQueueEnabled = true;
+                gCtx.copyNextSlot = 0;
+                gCtx.copyFenceValue.store(0, std::memory_order_release);
+                dbgLog("device: dedicated COPY queue enabled (ring=%u)",
+                    DeviceContext::kCopyQueueRingSize);
+            } else {
+                if (gCtx.copyFenceEvent) {
+                    CloseHandle(gCtx.copyFenceEvent);
+                    gCtx.copyFenceEvent = nullptr;
+                }
+                gCtx.copyFence.Reset();
+                gCtx.copyCmdList.Reset();
+                for (UINT i = 0; i < DeviceContext::kCopyQueueRingSize; ++i) {
+                    gCtx.copyAllocators[i].Reset();
+                    gCtx.copySlotFence[i] = 0;
+                }
+                gCtx.copyQueue.Reset();
+                dbgLog("device: dedicated COPY queue init failed; falling back to DIRECT queue");
+            }
+        } else {
+            dbgLog("device: dedicated COPY queue disabled via DX12_COPY_QUEUE=0");
+        }
+    }
+
     // 描述符堆
     if (!createHeap(device.Get(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
             kSrvHeapSize, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, gCtx.srvHeap) ||
@@ -1585,6 +1653,15 @@ void destroyDevice() {
             }
         }
     }
+    // Drain dedicated COPY queue before releasing resources / resetting device.
+    {
+        std::string copyErr;
+        waitCopyQueueIdle(copyErr);
+    }
+    if (gCtx.copyFenceEvent) {
+        CloseHandle(gCtx.copyFenceEvent);
+        gCtx.copyFenceEvent = nullptr;
+    }
     // 帧生成：历史纹理 / SRV 堆 / 独立 CommandContext 必须在设备销毁前释放，
     // 否则 D3D12 调试层会报 live object。
     destroyFrameGenResources();
@@ -1645,6 +1722,112 @@ uintptr_t getDeviceHandle() {
 
 uintptr_t getQueueHandle() {
     return reinterpret_cast<uintptr_t>(gCtx.queue.Get());
+}
+
+bool isCopyQueueEnabled() {
+    return gCtx.copyQueueEnabled && gCtx.copyQueue && gCtx.copyCmdList && gCtx.copyFence;
+}
+
+UINT64 completedCopyFenceValue() {
+    if (!gCtx.copyFence) return 0;
+    return gCtx.copyFence->GetCompletedValue();
+}
+
+void directQueueWaitForCopy(UINT64 copyFenceVal) {
+    if (copyFenceVal == 0 || !gCtx.queue || !gCtx.copyFence) return;
+    UINT64 done = gCtx.copyFence->GetCompletedValue();
+    if (done == UINT64_MAX || done >= copyFenceVal) return;
+    gCtx.queue->Wait(gCtx.copyFence.Get(), copyFenceVal);
+}
+
+bool waitCopyQueueIdle(std::string& err) {
+    std::lock_guard<std::mutex> lock(gCtx.copyQueueMutex);
+    if (!gCtx.copyQueueEnabled || !gCtx.copyQueue || !gCtx.copyFence) return true;
+    UINT64 target = gCtx.copyFenceValue.load(std::memory_order_acquire);
+    if (target == 0) return true;
+    UINT64 done = gCtx.copyFence->GetCompletedValue();
+    if (done == UINT64_MAX) {
+        err = "waitCopyQueueIdle: device removed";
+        return false;
+    }
+    if (done >= target) return true;
+    HANDLE evt = gCtx.copyFenceEvent ? gCtx.copyFenceEvent : CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    bool ownEvt = (evt != gCtx.copyFenceEvent);
+    if (!evt) {
+        err = "waitCopyQueueIdle: CreateEvent failed";
+        return false;
+    }
+    bool ok = true;
+    while (gCtx.copyFence->GetCompletedValue() < target) {
+        if (FAILED(gCtx.copyFence->SetEventOnCompletion(target, evt))) {
+            ok = false;
+            break;
+        }
+        if (WaitForSingleObject(evt, 5000) != WAIT_OBJECT_0) {
+            err = "waitCopyQueueIdle: timed out";
+            dbgLog("waitCopyQueueIdle: TIMEOUT (copy queue stalled)");
+            ok = false;
+            break;
+        }
+    }
+    if (ownEvt) CloseHandle(evt);
+    return ok;
+}
+
+UINT64 submitCopyQueueBatch(const CopyBufferRegionOp* ops, size_t count) {
+    if (!ops || count == 0) return 0;
+    std::lock_guard<std::mutex> lock(gCtx.copyQueueMutex);
+    if (!gCtx.copyQueueEnabled || !gCtx.copyQueue || !gCtx.copyCmdList || !gCtx.copyFence) {
+        return 0;
+    }
+
+    const UINT slot = gCtx.copyNextSlot % DeviceContext::kCopyQueueRingSize;
+    const UINT64 prevSlotFence = gCtx.copySlotFence[slot];
+    if (prevSlotFence > 0) {
+        UINT64 done = gCtx.copyFence->GetCompletedValue();
+        if (done == UINT64_MAX) return 0;
+        if (done < prevSlotFence) {
+            if (FAILED(gCtx.copyFence->SetEventOnCompletion(prevSlotFence, gCtx.copyFenceEvent))) {
+                return 0;
+            }
+            if (WaitForSingleObject(gCtx.copyFenceEvent, 5000) != WAIT_OBJECT_0) {
+                dbgLog("submitCopyQueueBatch: TIMEOUT waiting for copy allocator slot %u", slot);
+                return 0;
+            }
+        }
+    }
+
+    ID3D12CommandAllocator* alloc = gCtx.copyAllocators[slot].Get();
+    if (!alloc || FAILED(alloc->Reset())) return 0;
+    if (FAILED(gCtx.copyCmdList->Reset(alloc, nullptr))) return 0;
+
+    size_t recorded = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const CopyBufferRegionOp& op = ops[i];
+        if (!op.src || !op.dst || op.size == 0) continue;
+        gCtx.copyCmdList->CopyBufferRegion(op.dst, op.dstOffset, op.src, op.srcOffset, op.size);
+        ++recorded;
+    }
+    if (FAILED(gCtx.copyCmdList->Close()) || recorded == 0) return 0;
+
+    // GPU-side wait so COPY never overwrites a buffer still being read by an in-flight DIRECT list.
+    const UINT64 prevDirectFence = gCtx.queueFenceValue.load(std::memory_order_acquire);
+    if (prevDirectFence > 0 && gCtx.queueFence) {
+        const UINT64 directDone = gCtx.queueFence->GetCompletedValue();
+        if (directDone != UINT64_MAX && directDone < prevDirectFence) {
+            gCtx.copyQueue->Wait(gCtx.queueFence.Get(), prevDirectFence);
+        }
+    }
+
+    ID3D12CommandList* lists[] = { gCtx.copyCmdList.Get() };
+    gCtx.copyQueue->ExecuteCommandLists(1, lists);
+    const UINT64 fv = gCtx.copyFenceValue.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (FAILED(gCtx.copyQueue->Signal(gCtx.copyFence.Get(), fv))) {
+        return 0;
+    }
+    gCtx.copySlotFence[slot] = fv;
+    gCtx.copyNextSlot = (slot + 1) % DeviceContext::kCopyQueueRingSize;
+    return fv;
 }
 
 uintptr_t createHiddenWindow(int width, int height) {
@@ -2252,12 +2435,12 @@ UINT blockSizeFor(DXGI_FORMAT f) {
         case DXGI_FORMAT_R32G32_TYPELESS:
         case DXGI_FORMAT_R32G32_FLOAT:
         case DXGI_FORMAT_R32G32_UINT:
-        case DXGI_FORMAT_R32G32_SINT:
-        case DXGI_FORMAT_D32_FLOAT: return 8;
+        case DXGI_FORMAT_R32G32_SINT: return 8;
+        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return 8;
         case DXGI_FORMAT_R32_FLOAT:
         case DXGI_FORMAT_R32_UINT:
         case DXGI_FORMAT_R32_SINT:
-        case DXGI_FORMAT_D32_FLOAT_S8X24_UINT: return 4;
+        case DXGI_FORMAT_D32_FLOAT: return 4;
         case DXGI_FORMAT_R8G8B8A8_TYPELESS:
         case DXGI_FORMAT_R8G8B8A8_UNORM:
         case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
@@ -2476,37 +2659,52 @@ bool deviceWaitIdle(std::string& err) {
                expected, fv, std::memory_order_release, std::memory_order_relaxed)) {
     }
     dbgLogDebug("deviceWaitIdle: done (waited for fv=%llu)", (unsigned long long)fv);
+    if (gCtx.copyQueueEnabled) {
+        std::string copyErr;
+        waitCopyQueueIdle(copyErr);
+    }
     return true;
 }
 
-CommandContext* createCommandEncoder(std::string& err) {
+CommandContext* createCommandEncoderWithRing(UINT ringSlots, std::string& err) {
     if (!ensureDevice(err)) return nullptr;
     DBG_LOG_DEBUG("createCommandEncoder: enter");
+    if (ringSlots < 1) ringSlots = 1;
+    if (ringSlots > kMaxCommandRing) ringSlots = kMaxCommandRing;
     auto ctx = std::make_unique<CommandContext>();
-    for (UINT i = 0; i < kCommandRingSize; ++i) {
+    ctx->ringSize = ringSlots;
+    for (UINT i = 0; i < ringSlots; ++i) {
         if (FAILED(gCtx.device->CreateCommandAllocator(
                 D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&ctx->allocators[i])))) {
             err = "createCommandEncoder: CreateCommandAllocator failed"; return nullptr;
         }
     }
-    // P55：创建 kCommandRingSize 条 command list，与 allocator 一一对应（多帧飞行）。
-    for (UINT i = 0; i < kCommandRingSize; ++i) {
+    // P55：创建 ringSlots 条 command list，与 allocator 一一对应（多帧飞行）。
+    for (UINT i = 0; i < ringSlots; ++i) {
         if (FAILED(gCtx.device->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ctx->allocators[i].Get(), nullptr, IID_PPV_ARGS(&ctx->commandLists[i])))) {
             err = "createCommandEncoder: CreateCommandList failed"; return nullptr;
         }
         // 初始 closed 状态；beginCommandList 时 Reset。
         ctx->commandLists[i]->Close();
+        if (FAILED(ctx->commandLists[i].As(&ctx->commandLists6[i]))) {
+            ctx->commandLists6[i].Reset();
+        }
     }
     ctx->currentListSlot = 0;
     ctx->commandList = ctx->commandLists[0].Get();
+    ctx->commandList6 = ctx->commandLists6[0].Get();
     if (FAILED(gCtx.device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&ctx->fence)))) {
         err = "createCommandEncoder: CreateFence failed"; return nullptr;
     }
     ctx->fenceEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     if (!ctx->fenceEvent) { err = "createCommandEncoder: CreateEvent failed"; return nullptr; }
-    dbgLogInfo("createCommandEncoder: done ctx=%p", (void*)ctx.get());
+    dbgLogInfo("createCommandEncoder: done ctx=%p ring=%u", (void*)ctx.get(), ringSlots);
     return ctx.release();
+}
+
+CommandContext* createCommandEncoder(std::string& err) {
+    return createCommandEncoderWithRing(kCommandRingSize, err);
 }
 
 void destroyCommandEncoder(CommandContext* ctx) {
@@ -2534,7 +2732,8 @@ void destroyCommandEncoder(CommandContext* ctx) {
         dbgLog("destroyCommandEncoder: openList now=%d", gOpenListCount.load(std::memory_order_acquire));
         if (gOpenListCount.load(std::memory_order_acquire) == 0) flushPendingDeletes(/*force=*/false, /*timeBudgeted=*/true);
     }
-    for (UINT i = 0; i < kCommandRingSize; ++i) {
+    const UINT cleanupRing = std::min<UINT>(ctx->ringSize, kCommandRingSize);
+    for (UINT i = 0; i < cleanupRing; ++i) {
         if (ctx->indirectRing[i] && ctx->indirectRingPtr[i]) {
             ctx->indirectRing[i]->Unmap(0, nullptr);
             ctx->indirectRingPtr[i] = nullptr;
@@ -2589,9 +2788,10 @@ bool beginCommandList(CommandContext* ctx, std::string& err) {
     // CPU 29% 却只跑到 ~680 FPS）。现在 list 与 allocator 一一对应同一槽位，
     // 录制帧 N 时用的是帧 N-3 的槽位，只需等该槽位**上一次**提交的 per-list
     // fence（slotFence[slot]）完成，即可与最近两帧的 GPU 执行重叠。
-    UINT slot = (UINT)(ctx->fenceValue % kCommandRingSize);
+    UINT slot = (UINT)(ctx->fenceValue % (UINT64)ctx->ringSize);
     ctx->currentListSlot = slot;
     ctx->commandList = ctx->commandLists[slot].Get();
+    ctx->commandList6 = ctx->commandLists6[slot].Get();
     // P55：DX12_CMD_RING=0 回退为旧的串行行为（等最近一次提交的 per-list fence，
     // 即帧 N-1），便于 AB 对比/出问题快速回退。默认开启三路 ring。
     static const bool sCmdRing = [] {
@@ -2641,31 +2841,52 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     hr = ctx->commandList->Reset(ctx->currentAllocator().Get(), nullptr);
     if (FAILED(hr)) {
         const HRESULT firstResetHr = hr;
-        dbgLog("beginCommandListWithWait: list Reset failed (%s) fence=%llu slot=%u wait=%llu openLists=%d — attempting recovery",
+        dbgLog("beginCommandListWithWait: list Reset failed (%s) fence=%llu slot=%u wait=%llu openLists=%d — attempting recovery (%s)",
             hrText(firstResetHr).c_str(),
             (unsigned long long)ctx->fenceValue,
             (unsigned)ctx->currentListSlot,
             (unsigned long long)waitForValue,
-            gOpenListCount.load(std::memory_order_relaxed));
+            gOpenListCount.load(std::memory_order_relaxed),
+            deviceStatusText().c_str());
         // Recovery 1: if the list was somehow left in the recording state, close it and retry Reset.
         ctx->commandList->Close();
         hr = ctx->commandList->Reset(ctx->currentAllocator().Get(), nullptr);
         if (FAILED(hr)) {
-            // Recovery 2: recreate the slot's command list (e.g. poisoned after a failed Close()).
-            // CreateCommandList returns the new list already in the recording state on currentAllocator().
+            // Recovery 2: recreate the slot's command list AND allocator after draining its fence
+            // so a poisoned NVIDIA driver allocator cannot cause SetDescriptorHeaps / DispatchMesh AV.
+            std::string drainErr;
+            if (ctx->slotQueueFence[ctx->currentListSlot] > 0) {
+                waitForQueueFenceValue(ctx->slotQueueFence[ctx->currentListSlot], 5'000'000'000ULL, drainErr);
+            }
+            ctx->commandLists[ctx->currentListSlot].Reset();
+            ctx->commandLists6[ctx->currentListSlot].Reset();
+            ctx->commandList = nullptr;
+            ctx->commandList6 = nullptr;
+            ComPtr<ID3D12CommandAllocator> newAlloc;
+            const HRESULT allocHr = gCtx.device->CreateCommandAllocator(
+                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&newAlloc));
+            if (SUCCEEDED(allocHr) && newAlloc) {
+                ctx->allocators[ctx->currentListSlot] = std::move(newAlloc);
+            }
             ComPtr<ID3D12GraphicsCommandList> replacement;
             const HRESULT createHr = gCtx.device->CreateCommandList(
                 0, D3D12_COMMAND_LIST_TYPE_DIRECT,
                 ctx->currentAllocator().Get(), nullptr,
                 IID_PPV_ARGS(&replacement));
             if (SUCCEEDED(createHr) && replacement) {
-                dbgLog("beginCommandListWithWait: recreated command list slot=%u fence=%llu (reset=%s, retry=%s)",
+                dbgLog("beginCommandListWithWait: recreated command list+alloc slot=%u fence=%llu (reset=%s, retry=%s, allocHr=%s)",
                     (unsigned)ctx->currentListSlot,
                     (unsigned long long)ctx->fenceValue,
                     hrText(firstResetHr).c_str(),
-                    hrText(hr).c_str());
+                    hrText(hr).c_str(),
+                    hrText(allocHr).c_str());
                 ctx->commandLists[ctx->currentListSlot] = std::move(replacement);
                 ctx->commandList = ctx->commandLists[ctx->currentListSlot].Get();
+                ctx->commandLists6[ctx->currentListSlot].Reset();
+                if (FAILED(ctx->commandLists[ctx->currentListSlot].As(&ctx->commandLists6[ctx->currentListSlot]))) {
+                    ctx->commandLists6[ctx->currentListSlot].Reset();
+                }
+                ctx->commandList6 = ctx->commandLists6[ctx->currentListSlot].Get();
                 hr = S_OK;
             } else {
                 err = "beginCommandListWithWait: list Reset " + hrText(firstResetHr)
@@ -2688,6 +2909,10 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     const int openLists = gOpenListCount.fetch_add(1, std::memory_order_acq_rel) + 1;  // 延迟销毁：登记打开计数，submit 完成前不释放资源
     dbgLogDebug("beginCommandListWithWait: post-increment openList=%d ctx=%p",
         openLists, (void*)ctx);
+    ctx->cmdTraceCursor = 0;
+    std::memset(ctx->cmdTrace, 0, sizeof(ctx->cmdTrace));
+    ctx->copyB2TTraceCursor = 0;
+    traceCmd(ctx, "beginList", ctx->fenceValue, ctx->currentListSlot, openLists);
     // resourceState and stateCache are guaranteed empty/zeroed on createCommandEncoder
     // and cleared in endCommandList when closing the list.
     ctx->indirectRingCursor = 0;
@@ -2718,10 +2943,61 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
     return true;
 }
 
+static inline void recordCopyB2TTrace(CommandContext* ctx, int heapType,
+    long long srcOffset, UINT srcRowBytes, UINT dxgiFormat, UINT64 dstWidth, UINT dstHeight,
+    int mip, int layer, int copyW, int copyH, char mode) {
+    if (!ctx) return;
+    CommandContext::CopyB2TRecord& r = ctx->copyB2TTrace[ctx->copyB2TTraceCursor++ & (CommandContext::kCopyB2TTraceSize - 1u)];
+    r.heapType = heapType;
+    r.srcOffset = srcOffset;
+    r.srcRowBytes = srcRowBytes;
+    r.dxgiFormat = dxgiFormat;
+    r.dstWidth = dstWidth;
+    r.dstHeight = dstHeight;
+    r.mip = mip;
+    r.layer = layer;
+    r.copyW = copyW;
+    r.copyH = copyH;
+    r.mode = mode;
+}
+
+static void dumpCopyB2TTrace(const CommandContext* ctx) {
+    if (!ctx) return;
+    const UINT total = ctx->copyB2TTraceCursor;
+    const UINT count = total < CommandContext::kCopyB2TTraceSize ? total : CommandContext::kCopyB2TTraceSize;
+    if (count == 0) return;
+    const UINT start = total - count;
+    std::string out;
+    char buf[160];
+    UINT shown = 0;
+    for (UINT i = 0; i < count; ++i) {
+        const auto& r = ctx->copyB2TTrace[(start + i) & (CommandContext::kCopyB2TTraceSize - 1u)];
+        snprintf(buf, sizeof(buf),
+            " [%c heap=%d off=%lld srb=%u fmt=%u dst=%llux%u mip=%d lyr=%d sz=%dx%d]",
+            r.mode ? r.mode : '?', r.heapType, r.srcOffset, r.srcRowBytes,
+            r.dxgiFormat, (unsigned long long)r.dstWidth, r.dstHeight,
+            r.mip, r.layer, r.copyW, r.copyH);
+        out += buf;
+        ++shown;
+    }
+    if (shown > 0) {
+        dbgLog("endCommandList: recentCopyB2T(%u):%s", shown, out.c_str());
+    }
+}
+
 bool endCommandList(CommandContext* ctx, std::string& err) {
     if (!ctx) { err = "endCommandList: null ctx"; return false; }
     if (!ctx->listOpen) return true;  // 幂等
     if (!flushPendingEndRenderPass(ctx, err)) return false;
+    const size_t resStateCount = ctx->resourceState.size();
+    struct EndBarrierLog {
+        ID3D12Resource* res;
+        D3D12_RESOURCE_STATES before;
+        D3D12_RESOURCE_STATES after;
+    };
+    static constexpr UINT kEndBarrierLogCap = 64;
+    EndBarrierLog endBarrierLog[kEndBarrierLogCap];
+    UINT endBarrierTotal = 0;
     if (!ctx->resourceState.empty()) {
         // Wave 2B: single pass over resourceState, batching all end-of-list transitions
         // into ResourceBarrier calls (max 64 per flush).
@@ -2758,6 +3034,8 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
             b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
             b.Transition.StateBefore = cur;
             b.Transition.StateAfter = target;
+            endBarrierLog[endBarrierTotal & (kEndBarrierLogCap - 1u)] = { res, cur, target };
+            ++endBarrierTotal;
         }
         if (barrierCount > 0) {
             ctx->commandList->ResourceBarrier(barrierCount, barriers);
@@ -2769,6 +3047,36 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
     std::memset(ctx->stateCache, 0, sizeof(ctx->stateCache));
     HRESULT hr = ctx->commandList->Close();
     if (FAILED(hr)) {
+        const UINT total = ctx->cmdTraceCursor;
+        const UINT count = total < CommandContext::kCmdTraceSize ? total : CommandContext::kCmdTraceSize;
+        const UINT start = total - count;
+        std::string traceStr;
+        char tbuf[96];
+        for (UINT i = 0; i < count; ++i) {
+            const auto& e = ctx->cmdTrace[(start + i) & (CommandContext::kCmdTraceSize - 1u)];
+            if (!e.op) continue;
+            snprintf(tbuf, sizeof(tbuf), " [%u]%s(0x%llx,%u,%u)", i, e.op, (unsigned long long)e.a, e.b, e.c);
+            traceStr += tbuf;
+        }
+        dbgLog("endCommandList: Close %s FAILED resStates=%zu totalOps=%u trace:%s",
+            hrText(hr).c_str(), resStateCount, total, traceStr.c_str());
+        // Failure-only diagnostic: dump flushed end-of-list barriers (last up to 64).
+        if (endBarrierTotal > 0) {
+            const UINT bCount = endBarrierTotal < kEndBarrierLogCap ? endBarrierTotal : kEndBarrierLogCap;
+            const UINT bStart = endBarrierTotal - bCount;
+            std::string bStr;
+            char bbuf[80];
+            for (UINT i = 0; i < bCount; ++i) {
+                const auto& eb = endBarrierLog[(bStart + i) & (kEndBarrierLogCap - 1u)];
+                snprintf(bbuf, sizeof(bbuf), " (%p:0x%x->0x%x)",
+                    (void*)eb.res, (unsigned)eb.before, (unsigned)eb.after);
+                bStr += bbuf;
+            }
+            dbgLog("endCommandList: flushedEndBarriers=%u (shown=%u):%s",
+                endBarrierTotal, bCount, bStr.c_str());
+        }
+        // Failure-only diagnostic: dump last up to 8 copyB2T calls on this ctx.
+        dumpCopyB2TTrace(ctx);
         // P6 诊断：Close 返回 E_INVALIDARG 通常是 debug layer / runtime 的验证错误
         // （UPLOAD heap 非法 transition、未绑定/越界描述符、root 参数未设置、
         // PSO 与 root signature 不匹配等）。附加 InfoQueue 最近消息定位具体非法调用。
@@ -3280,12 +3588,44 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
     int dstX, int dstY, int w, int h, std::string& err) {
     if (!ctx || !ctx->listOpen) { err = "copyBufferToTexture: no open command list"; return false; }
     if (!flushPendingEndRenderPass(ctx, err)) return false;
-    if (!srcBuf || srcBuf->kind != Dx12Object::Kind::Buffer ||
-        !dstTex || dstTex->kind != Dx12Object::Kind::Texture) {
+    if (!srcBuf || srcBuf->kind != Dx12Object::Kind::Buffer || !srcBuf->resource ||
+        !dstTex || dstTex->kind != Dx12Object::Kind::Texture || !dstTex->resource) {
         err = "copyBufferToTexture: invalid handle"; return false;
+    }
+    if (srcBuf->heapType == D3D12_HEAP_TYPE_READBACK) {
+        dbgLog("copyBufferToTexture: REJECT readback srcBuf=%p dstTex=%p mip=%d layer=%d dst=(%d,%d) size=(%d,%d)",
+            (void*)srcBuf, (void*)dstTex, mip, layer, dstX, dstY, w, h);
+        err = "copyBufferToTexture: cannot copy from READBACK heap"; return false;
     }
     if (w <= 0 || h <= 0 || srcWidth <= 0 || srcHeight <= 0) {
         err = "copyBufferToTexture: non-positive size"; return false;
+    }
+    const D3D12_RESOURCE_DESC srcDesc = srcBuf->resource->GetDesc();
+    const D3D12_RESOURCE_DESC dstDesc = dstTex->resource->GetDesc();
+    const bool isVolume = dstDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+    if (mip < 0 || mip >= (int)dstDesc.MipLevels) {
+        dbgLog("copyBufferToTexture: REJECT mip=%d out of range [0,%u) dstTex=%p dim=%d",
+            mip, (UINT)dstDesc.MipLevels, (void*)dstTex, (int)dstDesc.Dimension);
+        err = "copyBufferToTexture: mip out of range"; return false;
+    }
+    const UINT64 mipW = std::max<UINT64>(1ull, dstDesc.Width >> mip);
+    const UINT64 mipH = std::max<UINT64>(1ull, (UINT64)dstDesc.Height >> mip);
+    const UINT mipD = isVolume ? std::max<UINT>(1u, (UINT)dstDesc.DepthOrArraySize >> mip) : 1u;
+    const UINT subresource = isVolume
+        ? (UINT)mip
+        : (UINT)(mip + layer * (int)dstDesc.MipLevels);
+    const UINT dstZ = isVolume ? (UINT)std::max(0, layer) : 0u;
+    const UINT totalSubresources = (UINT)dstDesc.MipLevels * (UINT)dstDesc.DepthOrArraySize;
+    if (layer < 0 ||
+        (isVolume ? (dstZ >= mipD) : (subresource >= totalSubresources)) ||
+        dstX < 0 || dstY < 0 ||
+        (UINT64)dstX + (UINT64)w > mipW ||
+        (UINT64)dstY + (UINT64)h > mipH) {
+        dbgLog("copyBufferToTexture: REJECT dst bounds dstTex=%p dim=%d mip=%d/%u layer=%d subres=%u/%u dst=(%d,%d,%u) size=(%d,%d) mipDim=(%llu,%llu,%u)",
+            (void*)dstTex, (int)dstDesc.Dimension, mip, (UINT)dstDesc.MipLevels, layer,
+            subresource, totalSubresources, dstX, dstY, dstZ, w, h,
+            (unsigned long long)mipW, (unsigned long long)mipH, mipD);
+        err = "copyBufferToTexture: destination region out of bounds"; return false;
     }
     UINT block = blockSizeFor(dstTex->dxgiFormat);
     UINT rowBytes = (UINT)w * block;
@@ -3300,23 +3640,33 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
         && (srcRowBytes % kPitchAlign) == 0
         && srcWidth == w;
 
+    const UINT64 requiredBytes = (srcOffset >= 0)
+        ? ((UINT64)srcOffset + (UINT64)(h - 1) * (UINT64)srcRowBytes + (UINT64)rowBytes)
+        : 0ULL;
+    const bool usesUploadScratch = !aligned && srcBuf->heapType == D3D12_HEAP_TYPE_UPLOAD;
+    if (!usesUploadScratch && (srcOffset < 0 || requiredBytes > srcDesc.Width)) {
+        static std::atomic<uint32_t> sRejectLogCount{ 0 };
+        if (sRejectLogCount.fetch_add(1, std::memory_order_relaxed) < 32u) {
+            dbgLog("copyBufferToTexture: REJECT src bounds srcBuf=%p dstTex=%p aligned=%d srcOff=%lld srcW=%d srcH=%d w=%d h=%d block=%u rowBytes=%u srcRowBytes=%u required=%llu srcWidth=%llu",
+                (void*)srcBuf, (void*)dstTex, (int)aligned, (long long)srcOffset,
+                srcWidth, srcHeight, w, h, block, rowBytes, srcRowBytes,
+                (unsigned long long)requiredBytes, (unsigned long long)srcDesc.Width);
+        }
+        err = "copyBufferToTexture: source buffer range out of bounds"; return false;
+    }
+
     transitionBufferTo(ctx, srcBuf, D3D12_RESOURCE_STATE_COPY_SOURCE);
     transitionTextureTo(ctx, dstTex, D3D12_RESOURCE_STATE_COPY_DEST);
 
-    // 3D 体积纹理的 subresource 只有 mip 一维，切片序号必须作为 dstZ 传入；
-    // 2D 数组纹理才把 layer 编进 subresource。
-    const bool isVolume =
-        dstTex->resource->GetDesc().Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
-    UINT subresource = isVolume
-        ? (UINT)mip
-        : (UINT)(mip + layer * dstTex->resource->GetDesc().MipLevels);
-    UINT dstZ = isVolume ? (UINT)std::max(0, layer) : 0u;
     if (dstTex->usage & 16) {  // CUBEMAP_COMPATIBLE：确认 6 个面是否逐一上传
         DBG_LOG_DEBUG("copyBufferToTexture: CUBE dst=%p mip=%d layer=%d subres=%u srcOff=%lld srcW=%d srcH=%d w=%d h=%d rowBytes=%u aligned=%d",
             (void*)dstTex, mip, layer, subresource, (long long)srcOffset,
             srcWidth, srcHeight, w, h, srcRowBytes, (int)aligned);
     }
     if (aligned) {
+        recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
+            (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
+            mip, layer, w, h, 'a');
         D3D12_TEXTURE_COPY_LOCATION src{};
         src.pResource = srcBuf->resource.Get();
         src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
@@ -3331,7 +3681,11 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         dst.SubresourceIndex = subresource;
         ctx->commandList->CopyTextureRegion(&dst, dstX, dstY, dstZ, &src, nullptr);
+        traceCmd(ctx, "copyB2T_a", (uint64_t)dstTex, (uint32_t)w, (uint32_t)h);
     } else if (srcBuf->heapType == D3D12_HEAP_TYPE_UPLOAD && srcBuf->resource) {
+        recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
+            (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
+            mip, layer, w, h, 's');
         // D3D12 requires PlacedFootprint.Offset % 512 == 0 and RowPitch % 256 == 0 even when Height == 1.
         // Repack unaligned CPU-packed uploads (e.g. 16x16 / 18x18 / 32x32 sprites) into the
         // per-slot persistent UPLOAD slab so every CopyTextureRegion is 100% spec-compliant.
@@ -3441,7 +3795,25 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
         dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         dst.SubresourceIndex = subresource;
         ctx->commandList->CopyTextureRegion(&dst, dstX, dstY, dstZ, &src, nullptr);
+        traceCmd(ctx, "copyB2T_s", (uint64_t)dstTex, (uint32_t)w, (uint32_t)h);
     } else {
+        // D3D12 requires PlacedFootprint.Offset % 512 == 0 on every CopyTextureRegion.
+        if (srcOffset < 0 ||
+            ((UINT64)srcOffset % kPlaceAlign) != 0 ||
+            (h > 1 && ((UINT64)srcRowBytes % kPlaceAlign) != 0)) {
+            static std::atomic<uint32_t> sUnalignedNonUploadLogs{ 0 };
+            if (sUnalignedNonUploadLogs.fetch_add(1, std::memory_order_relaxed) < 32u) {
+                dbgLog("copyBufferToTexture: REJECT unaligned non-UPLOAD heap=%d srcOff=%lld srcRowBytes=%u fmt=%u dst=%llux%u mip=%d layer=%d size=%dx%d",
+                    (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
+                    (UINT)dstTex->dxgiFormat, (unsigned long long)dstDesc.Width, (UINT)dstDesc.Height,
+                    mip, layer, w, h);
+            }
+            err = "copyBufferToTexture: unaligned non-UPLOAD source offset/stride (requires 512B alignment)";
+            return false;
+        }
+        recordCopyB2TTrace(ctx, (int)srcBuf->heapType, (long long)srcOffset, srcRowBytes,
+            (UINT)dstTex->dxgiFormat, (UINT64)dstDesc.Width, (UINT)dstDesc.Height,
+            mip, layer, w, h, 'r');
         for (int row = 0; row < h; ++row) {
             D3D12_TEXTURE_COPY_LOCATION src{};
             src.pResource = srcBuf->resource.Get();
@@ -3458,6 +3830,7 @@ bool copyBufferToTexture(CommandContext* ctx, Dx12Object* srcBuf, long long srcO
             dst.SubresourceIndex = subresource;
             ctx->commandList->CopyTextureRegion(&dst, dstX, dstY + row, dstZ, &src, nullptr);
         }
+        traceCmd(ctx, "copyB2T_r", (uint64_t)dstTex, (uint32_t)w, (uint32_t)h);
     }
     // Leave dstTex in COPY_DEST; subsequent draws transition it to PSR and endCommandList
     // transitions all tracked resources back to COMMON.
@@ -3556,6 +3929,7 @@ bool copyTextureToTexture(CommandContext* ctx, Dx12Object* srcTex, Dx12Object* d
     dst.SubresourceIndex = dstSub;
     D3D12_BOX srcBox{ (UINT)srcX, (UINT)srcY, 0, (UINT)(srcX + w), (UINT)(srcY + h), 1 };
     ctx->commandList->CopyTextureRegion(&dst, dstX, dstY, 0, &src, &srcBox);
+    traceCmd(ctx, "copyT2T", (uint64_t)dstTex, (uint32_t)w, (uint32_t)h);
     // P11：src/dst 显式回切 COMMON（显式进入的 COPY_SOURCE/COPY_DEST 不会随
     // 命令列表完成 decay；回切后下一 command list 的 Before=COMMON 假设才成立）。
     transitionTextureTo(ctx, srcTex, D3D12_RESOURCE_STATE_COMMON);
@@ -3614,18 +3988,8 @@ bool beginRenderPass(CommandContext* ctx, Dx12Object* const* colorViews,
         }
         if (coalesced) {
             if (areaChanged) {
-                D3D12_VIEWPORT vp{ (FLOAT)x, (FLOAT)y, (FLOAT)w, (FLOAT)h, 0.0f, 1.0f };
-                if (!ctx->viewportCacheValid
-                    || ctx->viewportCache.TopLeftX != vp.TopLeftX
-                    || ctx->viewportCache.TopLeftY != vp.TopLeftY
-                    || ctx->viewportCache.Width != vp.Width
-                    || ctx->viewportCache.Height != vp.Height
-                    || ctx->viewportCache.MinDepth != vp.MinDepth
-                    || ctx->viewportCache.MaxDepth != vp.MaxDepth) {
-                    ctx->commandList->RSSetViewports(1, &vp);
-                    ctx->viewportCache = vp;
-                    ctx->viewportCacheValid = true;
-                }
+                // Coalesced pass shares identical attachments/mips, so keep the
+                // full-target mip-slice viewport and only update the scissor rect.
                 D3D12_RECT scissor{ x, y, x + w, y + h };
                 if (!ctx->scissorCacheValid
                     || ctx->scissorCache.left != scissor.left
@@ -3749,7 +4113,30 @@ bool beginRenderPass(CommandContext* ctx, Dx12Object* const* colorViews,
             ctx->omTargetsCacheValid = false;
         }
     }
-    D3D12_VIEWPORT vp{ (FLOAT)x, (FLOAT)y, (FLOAT)w, (FLOAT)h, 0.0f, 1.0f };
+    // viewport 始终覆盖整张附件纹理的真实 mip slice；RenderArea 只作为裁剪区域。
+    // 之前把 viewport 设为 RenderArea 子矩形，GuiItemAtlas 的槽位 pass 会把按整张
+    // 图集投影的物品再压进 32x32 子区域 → 物品图标空白；用 mip0 尺寸则会让 mip1+
+    // 渲染到错误子区域导致贴图串图。
+    UINT targetW = 0, targetH = 0;
+    for (int i = 0; i < colorCount; ++i) {
+        if (colorViews[i] && colorViews[i]->resource) {
+            auto rd = colorViews[i]->resource->GetDesc();
+            int mip = colorMips ? colorMips[i] : 0;
+            if (mip < 0) mip = 0;
+            targetW = std::max(1u, (UINT)rd.Width >> mip);
+            targetH = std::max(1u, (UINT)rd.Height >> mip);
+            break;
+        }
+    }
+    if ((targetW == 0 || targetH == 0) && depthView && depthView->resource) {
+        auto rd = depthView->resource->GetDesc();
+        int mip = depthMip < 0 ? 0 : depthMip;
+        targetW = std::max(1u, (UINT)rd.Width >> mip);
+        targetH = std::max(1u, (UINT)rd.Height >> mip);
+    }
+    if (targetW == 0) targetW = (UINT)std::max(1, w);
+    if (targetH == 0) targetH = (UINT)std::max(1, h);
+    D3D12_VIEWPORT vp{ 0.0f, 0.0f, (FLOAT)targetW, (FLOAT)targetH, 0.0f, 1.0f };
     if (!ctx->viewportCacheValid
         || ctx->viewportCache.TopLeftX != vp.TopLeftX
         || ctx->viewportCache.TopLeftY != vp.TopLeftY
@@ -3772,6 +4159,7 @@ bool beginRenderPass(CommandContext* ctx, Dx12Object* const* colorViews,
         ctx->scissorCacheValid = true;
     }
     ctx->inRenderPass = 1;
+    traceCmd(ctx, "beginPass", (uint64_t)(colorCount > 0 ? colorViews[0] : nullptr), (uint32_t)((colorCount << 8) | (hasDsv ? 1 : 0)), (uint32_t)((w << 16) | (h & 0xFFFF)));
     // Wave 11A: record attachment/area metadata for lazy endRenderPass coalescing.
     {
         std::lock_guard<std::mutex> lk(gLazyPassMu);
@@ -3868,6 +4256,7 @@ static bool endRenderPassNow(CommandContext* ctx, std::string& err) {
     ctx->activeColorTargetsTouched.clear();
     ctx->activeDepthTarget = nullptr;
     ctx->inRenderPass = 0;
+    traceCmd(ctx, "endPass", 0, endBarrierCount, 0);
     return true;
 }
 
@@ -4981,6 +5370,7 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
         pipeline->constCount > 0 ? 1 : 0, gpu);
     ctx->commandList->Dispatch(
         (UINT)std::max(0, groupX), (UINT)std::max(0, groupY), (UINT)std::max(0, groupZ));
+    traceCmd(ctx, "dispatch", (uint64_t)pipeline, (uint32_t)groupX, (uint32_t)groupY);
 
     // UAV 写完之后立刻可能被当作顶点/索引缓冲读取（同一个命令列表内），
     // 显式插批量 UAV barrier 保证写入对后续读取可见。
@@ -5048,6 +5438,7 @@ bool setPipeline(CommandContext* ctx, Dx12Pipeline* pipeline, bool hasDepth, std
         ctx->commandList->SetGraphicsRootSignature(pipeline->rootSignature.Get());
     }
     ctx->commandList->SetPipelineState(pso);
+    traceCmd(ctx, "setPipe", (uint64_t)pipeline, (uint32_t)hasDepth, (uint32_t)pipeline->topology);
     ctx->currentPipeline = pipeline;
     ctx->cachedPso = pso;
     // P6 纯色黑屏修复：D3D12 命令列表初始 topology 是 UNDEFINED，必须显式
@@ -5624,6 +6015,7 @@ bool drawIndexedInstanced(CommandContext* ctx, UINT indexCount, UINT instanceCou
     }
 #endif
     ctx->colorTargetsWritten = true;
+    traceCmd(ctx, "drawIdx", (uint64_t)ctx->currentPipeline, indexCount, instanceCount);
     ctx->commandList->DrawIndexedInstanced(indexCount, instanceCount,
         startIndexLocation, baseVertexLocation, startInstanceLocation);
 #ifdef DIAG_READBACK_COLOR_TEX
@@ -5825,6 +6217,7 @@ bool drawIndexedIndirectBatch(CommandContext* ctx,
         args[i].BaseVertexLocation = static_cast<INT>(baseVertices[i]);
         args[i].StartInstanceLocation = startInst;
     }
+    traceCmd(ctx, "indBatch", (uint64_t)ctx->currentPipeline, count, instCount);
     ctx->commandList->ExecuteIndirect(
         gCtx.cmdSigIndexed.Get(),
         count,
@@ -6891,20 +7284,67 @@ bool blitBindRawTextureSRV(CommandContext* ctx, ID3D12Resource* res,
 //   3. present 新 backbuffer
 namespace {
 
-// 插值 PS：t0 = 上一真实帧，t1 = 当前真实帧；b0.x = 向当前帧靠拢的比例。
+// 自研帧生成 PS：在上一真实帧 hist0 与当前真实帧 hist1 之间按运动矢量
+// 重投影采样。静态 UI（两帧同位像素一致）稳定混合不参与扭曲；运动区域先用
+// 当前帧 MV 分别向历史/当前方向采样，再对遮挡/不连续像素回退到最近真实帧，
+// 避免简单屏幕空间 cross-fade 造成的拖影与闪动。
 static const char kFrameGenPS[] =
     "struct VS_OUT { float4 pos : SV_Position; float2 tc : TEXCOORD0; };\n"
-    "Texture2D<float4> prevTex : register(t0, space0);\n"
-    "Texture2D<float4> curTex : register(t1, space0);\n"
+    "Texture2D<float4> hist0 : register(t0, space0);\n"
+    "Texture2D<float4> hist1 : register(t1, space0);\n"
+    "Texture2D<float2> motionTex : register(t2, space0);\n"
     "SamplerState fgSampler : register(s0, space0);\n"
     "cbuffer FrameGenParams : register(b0, space0) {\n"
     "    float weight;\n"
-    "    float3 pad;\n"
+    "    float hist0IsPrev;\n"
+    "    float hasMotion;\n"
+    "    float pad0;\n"
+    "    float2 outSize;\n"
+    "    float2 mvSize;\n"
     "};\n"
     "float4 main(VS_OUT IN) : SV_Target {\n"
-    "    float4 a = prevTex.Sample(fgSampler, IN.tc);\n"
-    "    float4 b = curTex.Sample(fgSampler, IN.tc);\n"
-    "    return float4(lerp(a.rgb, b.rgb, weight), 1.0f);\n"
+    "    float2 uv = IN.tc;\n"
+    "    float4 c0 = hist0.Sample(fgSampler, uv);\n"
+    "    float4 c1 = hist1.Sample(fgSampler, uv);\n"
+    "    float4 prevCol = hist0IsPrev > 0.5f ? c0 : c1;\n"
+    "    float4 curCol = hist0IsPrev > 0.5f ? c1 : c0;\n"
+    "    float3 sameDV = abs(c0.rgb - c1.rgb);\n"
+    "    float sameDiff = max(sameDV.r, max(sameDV.g, sameDV.b));\n"
+    "    float3 baseBlend = lerp(prevCol.rgb, curCol.rgb, weight);\n"
+    "    // HUD/GUI/静态贴图：两帧几乎一致，按权重稳定混合，不能直接返回 c0\n"
+    "    // （hist0 在奇偶帧分别是 prev/cur，会交替闪 1 个色阶）。\n"
+    "    if (sameDiff < 0.012f) return float4(baseBlend, 1.0f);\n"
+    "    // 统一 tie：t=0.5 永远取当前真实帧，避免奇偶帧在 prev/cur 间抖动。\n"
+    "    float3 nearest = weight < 0.5f ? prevCol.rgb : curCol.rgb;\n"
+    "    if (hasMotion < 0.5f) {\n"
+    "        float3 d = abs(prevCol.rgb - curCol.rgb);\n"
+    "        float diff = max(d.r, max(d.g, d.b));\n"
+    "        float keep = saturate((diff - 0.05f) / 0.16f);\n"
+    "        return float4(lerp(baseBlend, nearest, keep), 1.0f);\n"
+    "    }\n"
+    "    float2 mv = motionTex.Sample(fgSampler, uv).xy;\n"
+    "    float2 invMv = 1.0f / max(mvSize, float2(1.0f, 1.0f));\n"
+    "    float2 mvUV = mv * invMv;\n"
+    "    // 无效/过大运动矢量（切镜头、NaN、越界）直接回退真实帧。\n"
+    "    if (!(mv.x == mv.x) || !(mv.y == mv.y) || dot(mvUV, mvUV) > 0.36f) {\n"
+    "        return float4(nearest, 1.0f);\n"
+    "    }\n"
+    "    float2 uvPrev = uv + weight * mvUV;\n"
+    "    float2 uvCur = uv + (weight - 1.0f) * mvUV;\n"
+    "    float4 pWarp = hist0IsPrev > 0.5f ? hist0.Sample(fgSampler, uvPrev)\n"
+    "                                     : hist1.Sample(fgSampler, uvPrev);\n"
+    "    float4 cWarp = hist0IsPrev > 0.5f ? hist1.Sample(fgSampler, uvCur)\n"
+    "                                     : hist0.Sample(fgSampler, uvCur);\n"
+    "    float3 wd = abs(pWarp.rgb - cWarp.rgb);\n"
+    "    float warpDiff = max(wd.r, max(wd.g, wd.b));\n"
+    "    // 运动补偿只有确实比同位采样更一致时才采用（UI/手部/动画贴图走同位路径）。\n"
+    "    float useWarp = step(warpDiff + 0.015f, sameDiff);\n"
+    "    float reject = saturate((warpDiff - 0.06f) / 0.18f);\n"
+    "    float3 warped = lerp(pWarp.rgb, cWarp.rgb, weight);\n"
+    "    float3 motionResult = lerp(warped, nearest, reject);\n"
+    "    float sameKeep = saturate((sameDiff - 0.05f) / 0.16f);\n"
+    "    float3 sameResult = lerp(baseBlend, nearest, sameKeep);\n"
+    "    return float4(lerp(sameResult, motionResult, useWarp), 1.0f);\n"
     "}\n";
 
 struct FrameGenResources {
@@ -6912,23 +7352,26 @@ struct FrameGenResources {
     UINT width = 0;
     UINT height = 0;
     DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    ComPtr<ID3D12Resource> histTex[2];                 // 历史真实帧（backbuffer 尺寸）
-    ComPtr<ID3D12DescriptorHeap> srvHeap;              // 2 个 SRV 槽位（shader visible）
-    D3D12_CPU_DESCRIPTOR_HANDLE srvCpu[2]{};
-    D3D12_GPU_DESCRIPTOR_HANDLE srvGpu[2]{};
-    int writeIndex = 0;                                // 下一帧写入的 hist 下标
-    int filledIndex = 0;                               // 本帧已捕获的 hist 下标（= 当前真实帧）
-    bool haveHistory = false;                          // 是否已有一帧可供插值
-    UINT64 realFrameCounter = 0;                       // 真实帧序号（每帧递增）
-    UINT64 histFrameCounter = 0;                       // 最后一次成功捕获时的帧序号
+    ComPtr<ID3D12Resource> histTex[2];                             // 历史真实帧（backbuffer 尺寸）
+    ComPtr<ID3D12Resource> dummyMv;                                // 1x1 R16G16 dummy（无 MV 时绑定）
+    ComPtr<ID3D12DescriptorHeap> srvHeap;                          // 2 + kCommandRingSize SRV 槽位
+    D3D12_CPU_DESCRIPTOR_HANDLE srvCpu[2 + kCommandRingSize]{};    // 0/1=hist0/1, 2..=各槽位 MV
+    D3D12_GPU_DESCRIPTOR_HANDLE srvGpu[2 + kCommandRingSize]{};
+    ID3D12Resource* boundMvRes[kCommandRingSize]{};                // 各槽位当前绑定的 MV 资源
+    int writeIndex = 0;                                            // 下一帧写入的 hist 下标
+    int filledIndex = 0;                                           // 本帧已捕获的 hist 下标（= 当前真实帧）
+    bool haveHistory = false;                                      // 是否已有一帧可供插值
+    UINT64 realFrameCounter = 0;                                   // 真实帧序号（每帧递增）
+    UINT64 histFrameCounter = 0;                                   // 最后一次成功捕获时的帧序号
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12PipelineState> pso;
-    CommandContext* ctx = nullptr;                     // 帧生成专用命令上下文
+    CommandContext* ctx = nullptr;                                 // 帧生成专用命令上下文
 };
 
 static FrameGenResources gFrameGen;
 static int gFrameGenMode = 0;
 static float gFrameGenWeight = 0.5f;
+static int gFrameGenFrames = 1;
 
 // 释放历史纹理与 SRV 堆（先等 GPU 完成上一笔帧生成提交，避免 use-after-free）。
 void fgReleaseHistory() {
@@ -6941,7 +7384,9 @@ void fgReleaseHistory() {
     }
     gFrameGen.histTex[0].Reset();
     gFrameGen.histTex[1].Reset();
+    gFrameGen.dummyMv.Reset();
     gFrameGen.srvHeap.Reset();
+    for (auto& r : gFrameGen.boundMvRes) r = nullptr;
     gFrameGen.width = 0;
     gFrameGen.height = 0;
     gFrameGen.ready = false;
@@ -6950,11 +7395,11 @@ void fgReleaseHistory() {
     gFrameGen.filledIndex = 0;
 }
 
-// 根签名：table(SRV t0,t1) + b0(4 x 32bit) + static sampler s0。
+// 根签名：table(hist t0,t1) + table(motion t2) + b0(8 x 32bit) + static sampler s0。
 bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
     D3D12_DESCRIPTOR_RANGE srvRange{};
     srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-    srvRange.NumDescriptors = 2;                       // t0 = prev, t1 = cur
+    srvRange.NumDescriptors = 2;                       // t0/t1 = hist0/hist1
     srvRange.BaseShaderRegister = 0;
     srvRange.RegisterSpace = 0;
     srvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
@@ -6963,15 +7408,29 @@ bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
     table.NumDescriptorRanges = 1;
     table.pDescriptorRanges = &srvRange;
 
-    D3D12_ROOT_PARAMETER params[2] = {};
+    D3D12_DESCRIPTOR_RANGE mvRange{};
+    mvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
+    mvRange.NumDescriptors = 1;                        // t2 = 当前帧运动矢量
+    mvRange.BaseShaderRegister = 2;
+    mvRange.RegisterSpace = 0;
+    mvRange.OffsetInDescriptorsFromTableStart = D3D12_DESCRIPTOR_RANGE_OFFSET_APPEND;
+
+    D3D12_ROOT_DESCRIPTOR_TABLE mvTable{};
+    mvTable.NumDescriptorRanges = 1;
+    mvTable.pDescriptorRanges = &mvRange;
+
+    D3D12_ROOT_PARAMETER params[3] = {};
     params[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     params[0].DescriptorTable = table;
     params[0].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    params[1].Constants.ShaderRegister = 0;
-    params[1].Constants.RegisterSpace = 0;
-    params[1].Constants.Num32BitValues = 4;
+    params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    params[1].DescriptorTable = mvTable;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[2].Constants.ShaderRegister = 0;
+    params[2].Constants.RegisterSpace = 0;
+    params[2].Constants.Num32BitValues = 8;
+    params[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_STATIC_SAMPLER_DESC staticSam{};
     staticSam.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -6989,7 +7448,7 @@ bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
     staticSam.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
 
     D3D12_ROOT_SIGNATURE_DESC rsDesc{};
-    rsDesc.NumParameters = 2;
+    rsDesc.NumParameters = 3;
     rsDesc.pParameters = params;
     rsDesc.NumStaticSamplers = 1;
     rsDesc.pStaticSamplers = &staticSam;
@@ -7075,7 +7534,7 @@ bool fgCreatePipeline(DXGI_FORMAT rtFormat, std::string& err) {
     psoDesc.BlendState = blendDesc;
     psoDesc.RasterizerState = rasterDesc;
     psoDesc.DepthStencilState = dsDesc;
-    static const char kFgRsId[] = "dx12_framegen_v1";
+    static const char kFgRsId[] = "dx12_framegen_v2";
     const psocache::Key128 fgKey = psocache::computeGraphicsPsoKey(
         psoDesc, kFgRsId, sizeof(kFgRsId) - 1, 0u);
     hr = psocache::getOrCreateGraphicsPso(
@@ -7118,9 +7577,31 @@ bool fgEnsure(Dx12Surface* s, std::string& err) {
         }
     }
 
+    {
+        D3D12_HEAP_PROPERTIES hp{};
+        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
+        D3D12_RESOURCE_DESC rd{};
+        rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+        rd.Width = 1;
+        rd.Height = 1;
+        rd.DepthOrArraySize = 1;
+        rd.MipLevels = 1;
+        rd.Format = DXGI_FORMAT_R16G16_FLOAT;
+        rd.SampleDesc.Count = 1;
+        rd.Flags = D3D12_RESOURCE_FLAG_NONE;
+        HRESULT hr = gCtx.device->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE,
+            &rd, D3D12_RESOURCE_STATE_COMMON, nullptr,
+            IID_PPV_ARGS(&gFrameGen.dummyMv));
+        if (FAILED(hr)) {
+            err = "frameGen: create dummy motion texture hr=0x" + hrText(hr);
+            fgReleaseHistory();
+            return false;
+        }
+    }
+
     D3D12_DESCRIPTOR_HEAP_DESC hd{};
     hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-    hd.NumDescriptors = 2;
+    hd.NumDescriptors = 2 + kCommandRingSize;  // hist0, hist1, per-slot MV
     hd.Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE;
     HRESULT hr = gCtx.device->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&gFrameGen.srvHeap));
     if (FAILED(hr)) {
@@ -7130,15 +7611,17 @@ bool fgEnsure(Dx12Surface* s, std::string& err) {
     }
     const UINT inc = gCtx.device->GetDescriptorHandleIncrementSize(
         D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    gFrameGen.srvCpu[0] = gFrameGen.srvHeap->GetCPUDescriptorHandleForHeapStart();
-    gFrameGen.srvCpu[1] = gFrameGen.srvCpu[0];
-    gFrameGen.srvCpu[1].ptr += inc;
-    gFrameGen.srvGpu[0] = gFrameGen.srvHeap->GetGPUDescriptorHandleForHeapStart();
-    gFrameGen.srvGpu[1] = gFrameGen.srvGpu[0];
-    gFrameGen.srvGpu[1].ptr += inc;
+    D3D12_CPU_DESCRIPTOR_HANDLE cpu0 = gFrameGen.srvHeap->GetCPUDescriptorHandleForHeapStart();
+    D3D12_GPU_DESCRIPTOR_HANDLE gpu0 = gFrameGen.srvHeap->GetGPUDescriptorHandleForHeapStart();
+    for (UINT i = 0; i < 2 + kCommandRingSize; ++i) {
+        gFrameGen.srvCpu[i] = cpu0;
+        gFrameGen.srvCpu[i].ptr += (SIZE_T)i * inc;
+        gFrameGen.srvGpu[i] = gpu0;
+        gFrameGen.srvGpu[i].ptr += (UINT64)i * inc;
+    }
 
-    // SRV 固定绑定 hist0→t0 / hist1→t1；插值方向由 weight 取 1-w 翻转，
-    // 避免每帧改写描述符（描述符可能仍被 GPU 在飞）。
+    // 颜色 SRV 固定绑定 hist0→t0 / hist1→t1；运动矢量 SRV 按当前命令槽位取用，
+    // 避免运行中覆盖 GPU 仍在读取的描述符。
     D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
     sd.Format = s->format;
     sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -7147,11 +7630,23 @@ bool fgEnsure(Dx12Surface* s, std::string& err) {
     gCtx.device->CreateShaderResourceView(gFrameGen.histTex[0].Get(), &sd, gFrameGen.srvCpu[0]);
     gCtx.device->CreateShaderResourceView(gFrameGen.histTex[1].Get(), &sd, gFrameGen.srvCpu[1]);
 
+    D3D12_SHADER_RESOURCE_VIEW_DESC mvSd{};
+    mvSd.Format = DXGI_FORMAT_R16G16_FLOAT;
+    mvSd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    mvSd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    mvSd.Texture2D.MipLevels = 1;
+    for (UINT i = 0; i < kCommandRingSize; ++i) {
+        gCtx.device->CreateShaderResourceView(gFrameGen.dummyMv.Get(), &mvSd,
+            gFrameGen.srvCpu[2 + i]);
+        gFrameGen.boundMvRes[i] = gFrameGen.dummyMv.Get();
+    }
+
     if (!gFrameGen.pso) {
         if (!fgCreatePipeline(s->format, err)) { fgReleaseHistory(); return false; }
     }
     if (!gFrameGen.ctx) {
-        gFrameGen.ctx = createCommandEncoder(err);
+        // 每真实帧最多 1 次捕获 + 5 张生成帧 + 1 张真实帧，用 16 路 ring 避免阻塞。
+        gFrameGen.ctx = createCommandEncoderWithRing(kMaxCommandRing, err);
         if (!gFrameGen.ctx) { fgReleaseHistory(); return false; }
     }
 
@@ -7206,9 +7701,27 @@ bool fgCapture(Dx12Surface* s, bool& canInterp, std::string& err, int imageIndex
     return true;
 }
 
-// 用新 acquire 的 backbuffer 绘制 prev/cur 的线性混合帧。
-// 调用方负责在返回成功后调 presentSurface 并自行处理 present fence。
-bool fgDraw(Dx12Surface* s, int& presentedIdx, std::string& err) {
+bool fgUpdateMotionSrv(int slot, ID3D12Resource* mv, std::string& err) {
+    if (!gFrameGen.ready || slot < 0 || slot >= (int)kCommandRingSize) return false;
+    ID3D12Resource* res = (mv && mv != gFrameGen.dummyMv.Get())
+        ? mv : gFrameGen.dummyMv.Get();
+    if (!res) { err = "frameGen: no motion resource"; return false; }
+    if (gFrameGen.boundMvRes[slot] == res) return true;
+    D3D12_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format = DXGI_FORMAT_R16G16_FLOAT;
+    sd.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    sd.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    sd.Texture2D.MipLevels = 1;
+    gCtx.device->CreateShaderResourceView(res, &sd, gFrameGen.srvCpu[2 + slot]);
+    gFrameGen.boundMvRes[slot] = res;
+    return true;
+}
+
+// 用新 acquire 的 backbuffer 绘制 prev/cur 之间 phase=logicalT(0..1) 的帧。
+// motion 非空时使用该槽位捕获的当前帧深度/MV 做运动补偿重投影；否则回退到
+// 静态/屏幕空间混合。调用方负责在返回成功后 present 并处理 present fence。
+bool fgDraw(Dx12Surface* s, float logicalT, const NgxDlssFrameMotion* motion,
+    int motionSlot, int& presentedIdx, std::string& err) {
     presentedIdx = -1;
     CommandContext* ctx = gFrameGen.ctx;
     if (!ctx || !gFrameGen.ready) { err = "frameGen: not ready"; return false; }
@@ -7230,26 +7743,43 @@ bool fgDraw(Dx12Surface* s, int& presentedIdx, std::string& err) {
     const UINT w = s->width;
     const UINT h = s->height;
 
+    const bool hasMotion = motion && motion->valid && motion->mv
+        && motion->renderW > 0 && motion->renderH > 0
+        && motionSlot >= 0 && motionSlot < (int)kCommandRingSize;
+    if (hasMotion && !fgUpdateMotionSrv(motionSlot, motion->mv, err)) return false;
+    ID3D12Resource* mvRes = hasMotion ? motion->mv : nullptr;
+
     if (!beginCommandList(ctx, err)) return false;
     ID3D12GraphicsCommandList* cmd = ctx->commandList;
 
     transitionTo(ctx, dst, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_RENDER_TARGET);
     transitionTo(ctx, prev, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     transitionTo(ctx, cur, D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (mvRes) {
+        transitionTo(ctx, mvRes, D3D12_RESOURCE_STATE_COMMON,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
 
-    // 帧生成使用独立描述符堆（2 个 SRV 槽位），块结束前不切回 drawHeap：
-    // 本 list 只用这张堆，主渲染 list 下次 beginCommandList 会自行重置。
+    // 帧生成使用独立描述符堆，块结束前不切回 drawHeap。
     ID3D12DescriptorHeap* heaps[] = { gFrameGen.srvHeap.Get() };
     cmd->SetDescriptorHeaps(1, heaps);
     cmd->SetGraphicsRootSignature(gFrameGen.rootSig.Get());
     cmd->SetPipelineState(gFrameGen.pso.Get());
     cmd->SetGraphicsRootDescriptorTable(0, gFrameGen.srvGpu[0]);
-    // t0 固定 = hist0、t1 固定 = hist1；写入 hist0 时插值方向相反，
-    // 用 1-weight 表达「从 hist1 走向 hist0」，避免每帧改写描述符。
-    const float weight = (gFrameGen.filledIndex == 1)
-        ? gFrameGenWeight : (1.0f - gFrameGenWeight);
-    const float params[4] = { weight, 0.0f, 0.0f, 0.0f };
-    cmd->SetGraphicsRoot32BitConstants(1, 4, params, 0);
+    cmd->SetGraphicsRootDescriptorTable(1,
+        gFrameGen.srvGpu[2 + (hasMotion ? motionSlot : 0)]);
+    // cbuffer: weight, hist0IsPrev, hasMotion, pad, outSize, mvSize
+    const float t = std::max(0.0f, std::min(1.0f, logicalT));
+    const float params[8] = {
+        t,
+        (gFrameGen.filledIndex == 1) ? 1.0f : 0.0f,
+        hasMotion ? 1.0f : 0.0f,
+        0.0f,
+        (float)w, (float)h,
+        hasMotion ? (float)motion->renderW : 1.0f,
+        hasMotion ? (float)motion->renderH : 1.0f
+    };
+    cmd->SetGraphicsRoot32BitConstants(2, 8, params, 0);
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv = s->rtvHandles[(size_t)idx];
     cmd->OMSetRenderTargets(1, &rtv, FALSE, nullptr);
@@ -7263,6 +7793,10 @@ bool fgDraw(Dx12Surface* s, int& presentedIdx, std::string& err) {
     cmd->DrawIndexedInstanced(6, 1, 0, 0, 0);
 
     transitionTo(ctx, dst, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COMMON);
+    if (mvRes) {
+        transitionTo(ctx, mvRes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_COMMON);
+    }
 
     if (submitCommandList(ctx, err) == 0) return false;
     presentedIdx = idx;
@@ -7271,14 +7805,71 @@ bool fgDraw(Dx12Surface* s, int& presentedIdx, std::string& err) {
 
 }  // namespace
 
-void setFrameGenParams(int mode, float weight) {
+void setFrameGenParams(int mode, float weight, int frames) {
     gFrameGenMode = mode == 1 ? 1 : 0;
     gFrameGenWeight = weight < 0.0f ? 0.0f : (weight > 1.0f ? 1.0f : weight);
+    gFrameGenFrames = std::max(1, std::min(5, frames));
 }
 
-void getFrameGenParams(int& mode, float& weight) {
+void getFrameGenParams(int& mode, float& weight, int& frames) {
     mode = gFrameGenMode;
     weight = gFrameGenWeight;
+    frames = gFrameGenFrames;
+}
+
+// Present 节拍：把一帧生成的 N 张图按真实帧周期均匀铺开。实测周期用 EMA
+// 平滑；周期异常（加载/暂停/切场景）时忽略并重置。只影响呈现时刻，不改
+// F3/Sodium 的生成帧计数。
+namespace {
+std::chrono::steady_clock::time_point gPaceLastStart{};
+bool gPaceHaveLast = false;
+uint64_t gPaceEmaNs = 0;
+uint64_t gPaceStartNs = 0;
+uint64_t gPaceSlotNs = 0;
+
+inline uint64_t steadyNowNs() {
+    return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+}  // namespace
+
+void beginFrameGenPacing(int totalPresents) {
+    uint64_t now = steadyNowNs();
+    if (gPaceHaveLast) {
+        uint64_t dt = now - gPaceStartNs;
+        // 只接受正常游戏帧间隔；周期上限压在 40ms（6x 时最长铺开 33ms），
+        // 远低于主线程 100ms waitForPendingPresents 超时阈值。
+        if (dt > 500'000ULL && dt < 50'000'000ULL) {
+            gPaceEmaNs = gPaceEmaNs == 0
+                ? dt
+                : (gPaceEmaNs * 7ULL + dt * 3ULL) / 10ULL;
+            if (gPaceEmaNs > 40'000'000ULL) gPaceEmaNs = 40'000'000ULL;
+        } else if (dt >= 50'000'000ULL) {
+            gPaceEmaNs = 0;
+        }
+    }
+    gPaceLastStart = std::chrono::steady_clock::now();
+    gPaceHaveLast = true;
+    gPaceStartNs = now;
+    int slots = std::max(1, totalPresents);
+    gPaceSlotNs = gPaceEmaNs > 0 ? gPaceEmaNs / (uint64_t)slots : 0;
+}
+
+void paceFrameGenPresent(int index) {
+    if (index <= 0 || gPaceSlotNs == 0) return;
+    uint64_t target = gPaceStartNs + (uint64_t)index * gPaceSlotNs;
+    for (;;) {
+        if (!gRenderRunning) return;
+        uint64_t now = steadyNowNs();
+        if (now >= target) return;
+        uint64_t rem = target - now;
+        if (rem > 2'000'000ULL) {
+            std::this_thread::sleep_for(std::chrono::microseconds((rem - 1'000'000ULL) / 1000ULL));
+        } else if (rem > 120'000ULL) {
+            std::this_thread::yield();
+        }
+        // 最后 ~120us 自旋，保持亚毫秒级均匀间隔。
+    }
 }
 
 void destroyFrameGenResources() {
@@ -7367,35 +7958,35 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         // 步骤 1：等待主线程请求开始新帧（先短自旋原子标志，再 500ms 超时等待）
         for (;;) {
             if (!gRenderRunning) return 0;
-            bool wokeBySpin = false;
+            bool wokeByFlag = false;
             if (gBeginFrameFlag.exchange(false, std::memory_order_acq_rel)) {
-                ResetEvent(gEvtBeginFrame);
-                wokeBySpin = true;
+                wokeByFlag = true;
             } else if (kRenderWakeSpinBudgetUs > 0) {
                 const LONGLONG deadline = qpcNow() + usToQpcTicks(kRenderWakeSpinBudgetUs);
                 for (unsigned iter = 1;; ++iter) {
                     cpuSpinPause();
                     if (gBeginFrameFlag.exchange(false, std::memory_order_acq_rel)) {
-                        ResetEvent(gEvtBeginFrame);
-                        wokeBySpin = true;
+                        wokeByFlag = true;
                         break;
                     }
                     if (!gRenderRunning.load(std::memory_order_acquire)) return 0;
                     if ((iter & 63u) == 0u && qpcNow() >= deadline) break;
                 }
             }
-            if (wokeBySpin) break;
+            if (wokeByFlag) break;
             DWORD r = WaitForSingleObject(gEvtBeginFrame, 500);
             if (r == WAIT_OBJECT_0) {
-                gBeginFrameFlag.store(false, std::memory_order_release);
-                break;
+                // Only proceed when gBeginFrameFlag was actually armed; stale auto-reset pulses are consumed safely.
+                if (gBeginFrameFlag.exchange(false, std::memory_order_acq_rel)) {
+                    break;
+                }
+                continue;
             }
             if (r == WAIT_TIMEOUT && !gRenderRunning) return 0;
         }
         if (!gRenderRunning) return 0;
-        if (!gAsyncRenderCtx) continue;
-
-        CommandContext* ctx = gAsyncRenderCtx;
+        CommandContext* ctx = gAsyncRenderCtx.load(std::memory_order_acquire);
+        if (!ctx) continue;
         std::string err;
 
         // P33 fix（帧序倒置修复）：命令录制发生在主线程调用 submit() **之前**，
@@ -7493,6 +8084,10 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
         const double tProfSubmit1 = sProf ? nowMs() : 0.0;
         if (value == 0) {
             dbgLog("renderThread: submitCommandList FAILED: %s", submitErr.c_str());
+            // Restore cached backbuffer index so the next frame doesn't stall waiting for a skipped Present().
+            if (s && bbIdx >= 0) {
+                s->cachedNextBackBufferIndex.store(bbIdx, std::memory_order_release);
+            }
             // P41 fix：不清除 surface（submit 失败不代表 surface 无效）
             if (gAsyncRenderCtx == ctx) gAsyncRenderCtx = nullptr;
             gSubmitDoneReady.store(true, std::memory_order_release);
@@ -7502,6 +8097,9 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
 
         // 全局 queue fence（submitCommandList 已推进 gCtx.queueFenceValue 并返回 qv）
         ctx->lastSubmitQueueFence = value;
+        // 本帧的主命令槽位；Java 下一帧可能很快开始改写 ctx->currentListSlot，
+        // 之后读取本帧运动矢量必须用这里捕获的值。
+        const int submitSlot = (int)ctx->currentListSlot;
         reflexRecordSubmitFence(reflexSubmittedFrameId(), value);
 
         // per-backbuffer fence
@@ -7550,16 +8148,20 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
             }
         }
 
-        // ---- 图形增强：帧生成（自研帧间线性插值，非 NVIDIA DLSS-G）----
+        // ---- 图形增强：帧生成（自研运动补偿插值，非 NVIDIA DLSS-G）----
         // 捕获必须在本帧 present **之前**：Present 之后 backbuffer 归 DXGI 所有，
         // 再 CopyResource 读取属于未定义行为。
         bool fgWillDraw = false;
+        int fgFrames = 1;
+        float fgWeight = 0.5f;
+        NgxDlssFrameMotion fgMotion{};
+        bool hasFgMotion = false;
         {
             int fgMode = 0;
-            float fgWeight = 0.5f;
-            getFrameGenParams(fgMode, fgWeight);
+            getFrameGenParams(fgMode, fgWeight, fgFrames);
             ++gFrameGen.realFrameCounter;
-            if (fgMode == 1 && s && !dlssHandledPresent && !ngxDlssIsFgActive()) {
+            if (fgMode == 1 && s && !dlssHandledPresent && !ngxDlssIsFgActive()
+                && ngxDlssIsSoftwareFgActive()) {
                 std::string fgErr;
                 if (!fgEnsure(s, fgErr)) {
                     static bool fgLogged = false;
@@ -7571,15 +8173,68 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
                         static bool fgLoggedCap = false;
                         if (!fgLoggedCap) { fgLoggedCap = true; dbgLog("frameGen: capture FAILED: %s", fgErr.c_str()); }
                     }
+                    hasFgMotion = ngxDlssGetSoftwareFgMotion(submitSlot, fgMotion);
                 }
             }
         }
 
+        // ---- 图形增强：帧生成（先 present prev→cur 插值帧，最后 present 真实帧）----
+        // 必须保持真实帧顺序与节奏：先呈现生成帧，再把当前真实帧呈现为本段最后一帧。
+        // 本段必须在 ++gPresentedFrames 之前完成，避免主线程提前 acquire 同一 back buffer。
+        std::vector<int> fgPresented;
+        bool fgHandledPresent = false;
+        if (fgWillDraw && !dlssHandledPresent) {
+            Dx12Surface* fgSurface = getActiveSurface();
+            const int count = std::max(1, std::min(5, fgFrames));
+            bool anyPresented = false;
+            bool genOk = true;
+            beginFrameGenPacing(count + 1);
+            // 多张生成帧始终在 prev -> cur 之间等间距相位，不受 strength 滑块
+            // 中心偏移影响（100% 会把多帧挤到 t=1 造成重复/抖动）。
+            (void)fgWeight;
+            for (int i = 1; i <= count; ++i) {
+                const float t = (float)i / (float)(count + 1);
+                paceFrameGenPresent(i - 1);
+                int fgIdx = -1;
+                std::string fgErr;
+                if (!fgDraw(fgSurface, t, hasFgMotion ? &fgMotion : nullptr,
+                        submitSlot, fgIdx, fgErr)) {
+                    static bool fgLoggedDraw = false;
+                    if (!fgLoggedDraw) { fgLoggedDraw = true; dbgLog("frameGen: draw FAILED: %s", fgErr.c_str()); }
+                    genOk = false;
+                    break;
+                }
+                presentSurfaceInterpolated(fgSurface);
+                if (fgIdx >= 0) fgPresented.push_back(fgIdx);
+                anyPresented = true;
+            }
+            if (genOk) {
+                // 真实帧已经由 fgCapture 保存在 hist[filledIndex]；这里以 weight=1
+                // 精确复现当前真实帧，按正常 Present（遵循 vsync）呈现，不丢真实帧。
+                paceFrameGenPresent(count);
+                int realIdx = -1;
+                std::string fgErr;
+                if (fgDraw(fgSurface, 1.0f, nullptr, submitSlot, realIdx, fgErr)) {
+                    presentSurface(fgSurface, realIdx);
+                    if (realIdx >= 0) fgPresented.push_back(realIdx);
+                    fgHandledPresent = true;
+                } else {
+                    static bool fgLoggedReal = false;
+                    if (!fgLoggedReal) { fgLoggedReal = true; dbgLog("frameGen: real draw FAILED: %s", fgErr.c_str()); }
+                    fgHandledPresent = anyPresented;
+                }
+            } else {
+                // 生成帧失败：若尚未呈现任何帧，当前 backbuffer 仍是真实帧，回退普通 Present。
+                fgHandledPresent = anyPresented;
+            }
+        }
+
         // present（presentSurface 返回 void）
-        // DLSS-G 已经完成生成帧 + 真实帧的 Present 时跳过普通 present。
-        dbgLogDebug("renderThread: about to presentSurface qf=%llu bbIdx=%d dlss=%d",
-            (unsigned long long)gCtx.queueFenceValue, bbIdx, (int)dlssHandledPresent);
-        if (!dlssHandledPresent) {
+        // DLSS-G / 自研帧生成已接管 Present 时跳过普通 present。
+        dbgLogDebug("renderThread: about to presentSurface qf=%llu bbIdx=%d dlss=%d fg=%d",
+            (unsigned long long)gCtx.queueFenceValue, bbIdx,
+            (int)dlssHandledPresent, (int)fgHandledPresent);
+        if (!dlssHandledPresent && !fgHandledPresent) {
             const double tPresentStart = nowMs();
             presentSurface(getActiveSurface(), bbIdx);
             const double presentElapsedMs = nowMs() - tPresentStart;
@@ -7667,26 +8322,13 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
                 sProfWaitCmdMs = sProfSubmitMs = sProfPresentMs = sProfTotalMs = sProfBeginWaitMs = 0.0;
             }
         }
-        // ---- 图形增强：帧生成（绘制并 present 插值帧）----
-        // 必须在 ++gPresentedFrames 之前完成：该计数器一旦递增就会放行主线程的
-        // acquireSurface，与本处并发的 acquireSurfaceForFrameGen 抢同一个 back buffer。
-        if (fgWillDraw && !dlssHandledPresent) {
-            int fgIdx = -1;
-            std::string fgErr;
-            if (fgDraw(getActiveSurface(), fgIdx, fgErr)) {
-                presentSurfaceInterpolated(getActiveSurface());
-                if (s && fgIdx >= 0 && fgIdx < (int)kSurfaceBufferCount) {
-                    UINT64 pv2 = ++gCtx.queueFenceValue;
-                    gCtx.queue->Signal(gCtx.queueFence.Get(), pv2);
-                    s->surfacePresentFences[(size_t)fgIdx].store(pv2, std::memory_order_release);
-                }
-            } else {
-                static bool fgLoggedDraw = false;
-                if (!fgLoggedDraw) { fgLoggedDraw = true; dbgLog("frameGen: draw FAILED: %s", fgErr.c_str()); }
-            }
-        }
-
         // P48：Present 完成，放行主线程的 back buffer acquire。
+        // If DLSS-G presented directly without going through presentSurfaceInternal,
+        // refresh the single-owner cached backbuffer index before releasing waiters.
+        if (dlssHandledPresent && s && s->swapChain) {
+            s->cachedNextBackBufferIndex.store(
+                static_cast<int>(s->swapChain->GetCurrentBackBufferIndex()), std::memory_order_release);
+        }
         {
             std::lock_guard<std::mutex> lk(gPresentMtx);
             ++gPresentedFrames;
@@ -7705,6 +8347,16 @@ static DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
                     if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
                         s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
                     }
+                }
+            }
+        } else if (s && !fgPresented.empty()) {
+            UINT64 pv = signalQueueFence();
+            if (bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
+                s->surfacePresentFences[(size_t)bbIdx].store(pv, std::memory_order_release);
+            }
+            for (int idx : fgPresented) {
+                if (idx >= 0 && idx < (int)kSurfaceBufferCount) {
+                    s->surfacePresentFences[(size_t)idx].store(pv, std::memory_order_release);
                 }
             }
         } else if (s && bbIdx >= 0 && bbIdx < (int)kSurfaceBufferCount) {
@@ -7833,14 +8485,15 @@ UINT64 signalQueueFence() {
 // 用于 destroySurface 场景：确保渲染线程不再并发操作 swapchain 后再调用 deviceWaitIdle。
 void waitForRenderThreadSubmit() {
     if (!gRenderRunning || !gRenderThread.joinable()) return;
-    // 若渲染线程正在 WaitForSingleObject(gEvtBeginFrame)，SetEvent 会唤醒它；
-    // 若渲染线程已完成帧循环等待 gEvtSubmitDone，SetEvent 无效（不影响）。
-    gBeginFrameFlag.store(true, std::memory_order_release);
-    SetEvent(gEvtBeginFrame);
-    // 等待本帧提交完成（10s 超时，避免永久阻塞）。
-    DWORD r = WaitForSingleObject(gEvtSubmitDone, 10000);
-    if (r != WAIT_OBJECT_0) {
-        dbgLog("waitForRenderThreadSubmit: timeout (render thread may be stuck)");
+    // Only wait for submitDone if a frame is actually in flight on the render thread.
+    // Unconditionally setting gBeginFrameFlag/gEvtBeginFrame while idle armed a spurious
+    // wakeup that raced with asyncRenderBeginFrame and caused an AB-BA 5s deadlock.
+    if (gAsyncRenderCtx.load(std::memory_order_acquire) != nullptr) {
+        // 等待本帧提交完成（10s 超时，避免永久阻塞）。
+        DWORD r = WaitForSingleObject(gEvtSubmitDone, 10000);
+        if (r != WAIT_OBJECT_0) {
+            dbgLog("waitForRenderThreadSubmit: timeout (render thread may be stuck)");
+        }
     }
     // P48：submitDone 现在在 Present **之前**置位，这里再等 Present 真正完成，
     // 保证后续 destroySurface 的 swapchain 操作（ResizeBuffers/Release）不与
@@ -7942,20 +8595,23 @@ bool asyncRenderBeginFrame(CommandContext* ctx, std::string& err) {
         gAsyncOwnsPresent = false;
         return false;
     }
-    if (gAsyncRenderCtx != nullptr) { err = "asyncRenderBeginFrame: previous frame not complete"; return false; }
-    gAsyncRenderCtx = ctx;
+    if (gAsyncRenderCtx.load(std::memory_order_acquire) != nullptr) { err = "asyncRenderBeginFrame: previous frame not complete"; return false; }
     // P33 fix：新一帧开始，撤销上一帧的 Present 所有权标记。本帧稍后由渲染线程
     // present 后重新置 true；若本帧走 SYNC fallback（不经过本函数），标记保持
     // false，Java 侧 present() 会正常执行真正的 Present。
     gAsyncOwnsPresent = false;
-    // Reset events for this frame (atomic mirrors cleared before SetEvent(gEvtBeginFrame))
+    // Reset events & atomic mirrors BEFORE publishing gAsyncRenderCtx and signaling gEvtBeginFrame.
+    // Otherwise a concurrent wake on renderThreadFunc can observe gAsyncRenderCtx != nullptr,
+    // set gRecordingReadyFlag/gEvtRecordingReady, and wait on gEvtCommandsReady right before
+    // we reset those events (AB-BA 5s deadlock).
     gRecordingReadyFlag.store(false, std::memory_order_release);
     gSubmitDoneReady.store(false, std::memory_order_release);
     gCommandsReadyFlag.store(false, std::memory_order_release);
     ResetEvent(gEvtRecordingReady);
     ResetEvent(gEvtCommandsReady);
     ResetEvent(gEvtSubmitDone);
-    // Signal start
+    // Publish ctx, then signal start
+    gAsyncRenderCtx.store(ctx, std::memory_order_release);
     gBeginFrameFlag.store(true, std::memory_order_release);
     SetEvent(gEvtBeginFrame);
     dbgLogDebug("asyncRenderBeginFrame: signaled beginFrame ctx=%p prevFence=%llu",
