@@ -4,7 +4,6 @@ import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuUiTextNative;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import org.joml.Matrix4f;
 import org.joml.Matrix4fc;
 
@@ -43,43 +42,7 @@ public final class GpuUiTextManager {
         return INSTANCE;
     }
 
-    private static final class GlyphBucket {
-        long fontTexViewHandle;
-        boolean seeThrough;
-        final ByteBuffer staging;
-        final int capacity;
-        int count;
-
-        GlyphBucket(long fontTexViewHandle, boolean seeThrough, int maxGlyphs) {
-            this.fontTexViewHandle = fontTexViewHandle;
-            this.seeThrough = seeThrough;
-            this.capacity = maxGlyphs;
-            this.staging = ByteBuffer.allocateDirect(maxGlyphs * GLYPH_INSTANCE_BYTES)
-                .order(ByteOrder.LITTLE_ENDIAN);
-        }
-
-        void resetKey(long fontTexViewHandle, boolean seeThrough) {
-            this.fontTexViewHandle = fontTexViewHandle;
-            this.seeThrough = seeThrough;
-            clear();
-        }
-
-        void clear() {
-            this.count = 0;
-            this.staging.clear();
-        }
-    }
-
-    private final GlyphBucket[] glyphBuckets = new GlyphBucket[MAX_GLYPH_BUCKETS];
-    private int glyphBucketCount = 0;
-    private int activeGlyphBuckets = 0;
-
-    private ByteBuffer uiQuadStaging;
-    private int uiQuadCapacity = 0;
-    private int uiQuadCount = 0;
-
-    private final ByteBuffer frameUniforms =
-        ByteBuffer.allocateDirect(FRAME_UNIFORMS_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    private final GpuUiTextBuffers buffers = new GpuUiTextBuffers();
 
     private boolean initAttempted = false;
     private boolean initialized = false;
@@ -123,8 +86,8 @@ public final class GpuUiTextManager {
     }
 
     public void beginFrame() {
-        clearGlyphBuckets();
-        clearUiQuads();
+        this.buffers.clearGlyphBuckets();
+        this.buffers.clearUiQuads();
         refreshFrameConfig();
         this.inFrame = true;
         if (this.initialized && Dx12GpuUiTextNative.isAvailable()) {
@@ -179,18 +142,8 @@ public final class GpuUiTextManager {
         if (fontTexViewHandle == 0L || !allowed || (!this.initialized && !ensureInitialized())) {
             return false;
         }
-        GlyphBucket bucket = getOrCreateGlyphBucket(fontTexViewHandle, seeThrough);
-        if (bucket == null || bucket.count >= bucket.capacity) {
-            return false;
-        }
-
-        ByteBuffer buf = bucket.staging;
-        buf.putFloat(ox).putFloat(oy).putFloat(oz).putInt(light);
-        buf.putFloat(rx).putFloat(ry).putFloat(rz).putInt(flags);
-        buf.putFloat(ux).putFloat(uy).putFloat(uz).putInt(color);
-        buf.putFloat(u0).putFloat(v0).putFloat(u1).putFloat(v1);
-        bucket.count++;
-        return true;
+        return this.buffers.appendGlyph(fontTexViewHandle, seeThrough, ox, oy, oz, light,
+            rx, ry, rz, flags, ux, uy, uz, color, u0, v0, u1, v1);
     }
 
     /**
@@ -240,17 +193,8 @@ public final class GpuUiTextManager {
         if (!allowed || (!this.initialized && !ensureInitialized())) {
             return false;
         }
-        ByteBuffer buf = ensureUiQuadBuffer();
-        if (this.uiQuadCount >= this.uiQuadCapacity) {
-            return false;
-        }
-
-        buf.putFloat(x0).putFloat(y0).putFloat(x1).putFloat(y1);
-        buf.putFloat(u0).putFloat(v0).putFloat(u1).putFloat(v1);
-        buf.putInt((int) scMinX).putInt((int) scMinY).putInt((int) scMaxX).putInt((int) scMaxY);
-        buf.putInt(color).putInt(texSlot).putInt(flags).putInt(colorBottom);
-        this.uiQuadCount++;
-        return true;
+        return this.buffers.appendUiQuad(x0, y0, x1, y1, u0, v0, u1, v1,
+            scMinX, scMinY, scMaxX, scMaxY, color, texSlot, flags, colorBottom);
     }
 
     /**
@@ -268,28 +212,9 @@ public final class GpuUiTextManager {
         if (!this.initialized || cmdCtx == 0L || viewProj == null || !Dx12GpuUiTextNative.isAvailable()) {
             return false;
         }
-        float w = Math.max(1, screenW);
-        float h = Math.max(1, screenH);
         int frameFlags = FRAME_FLAG_REVERSE_Z | (flipY ? FRAME_FLAG_FLIP_Y : 0);
-
-        ByteBuffer u = this.frameUniforms;
-        u.clear();
-        // viewProj[16] (64B @0)
-        u.putFloat(viewProj.m00()).putFloat(viewProj.m01()).putFloat(viewProj.m02()).putFloat(viewProj.m03());
-        u.putFloat(viewProj.m10()).putFloat(viewProj.m11()).putFloat(viewProj.m12()).putFloat(viewProj.m13());
-        u.putFloat(viewProj.m20()).putFloat(viewProj.m21()).putFloat(viewProj.m22()).putFloat(viewProj.m23());
-        u.putFloat(viewProj.m30()).putFloat(viewProj.m31()).putFloat(viewProj.m32()).putFloat(viewProj.m33());
-        // screenW, screenH, invScreenW, invScreenH (16B @64)
-        u.putFloat(w).putFloat(h).putFloat(1.0f / w).putFloat(1.0f / h);
-        // flags (4B @80)
-        u.putInt(frameFlags);
-        // _pad[3] (12B @84) + _reserved[40] (160B @96)
-        for (int i = 0; i < 43; i++) {
-            u.putInt(0);
-        }
-        u.flip();
-
-        return Dx12GpuUiTextNative.setFrameUniforms(cmdCtx, u, 0);
+        this.buffers.writeFrameUniforms(viewProj, screenW, screenH, frameFlags);
+        return Dx12GpuUiTextNative.setFrameUniforms(cmdCtx, this.buffers.frameUniforms, 0);
     }
 
     /**
@@ -300,49 +225,15 @@ public final class GpuUiTextManager {
                                int width, int height) {
         int total = getGlyphCount();
         if (total <= 0) {
-            clearGlyphBuckets();
+            this.buffers.clearGlyphBuckets();
             return;
         }
         if (!this.initialized || cmdCtx == 0L || !Dx12GpuUiTextNative.isAvailable()) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_WORLD_TEXT, 0, total, 0L);
-            clearGlyphBuckets();
+            this.buffers.clearGlyphBuckets();
             return;
         }
-
-        int gpuFlushed = 0;
-        int fallbackFlushed = 0;
-        long bytesUploaded = 0L;
-
-        for (int i = 0; i < this.activeGlyphBuckets; i++) {
-            GlyphBucket bucket = this.glyphBuckets[i];
-            int count = bucket.count;
-            if (count <= 0) {
-                continue;
-            }
-            boolean ok = Dx12GpuUiTextNative.renderGlyphs(
-                cmdCtx,
-                bucket.staging,
-                0,
-                count,
-                bucket.fontTexViewHandle,
-                lightmapHandle,
-                bucket.seeThrough,
-                hasDepth,
-                flipY,
-                width,
-                height
-            );
-            if (ok) {
-                gpuFlushed += count;
-                bytesUploaded += (long) count * GLYPH_INSTANCE_BYTES;
-            } else {
-                fallbackFlushed += count;
-            }
-            bucket.clear();
-        }
-        this.activeGlyphBuckets = 0;
-
-        Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_WORLD_TEXT, gpuFlushed, fallbackFlushed, bytesUploaded);
+        this.buffers.flushWorldText(cmdCtx, lightmapHandle, hasDepth, flipY, width, height);
     }
 
     /**
@@ -353,15 +244,16 @@ public final class GpuUiTextManager {
         if (count <= 0) {
             return true;
         }
-        if (startIdx < 0 || startIdx + count > this.uiQuadCount
-                || !this.initialized || cmdCtx == 0L || this.uiQuadStaging == null
+        ByteBuffer staging = this.buffers.getUiQuadStaging();
+        if (startIdx < 0 || startIdx + count > this.buffers.getUiQuadCount()
+                || !this.initialized || cmdCtx == 0L || staging == null
                 || !Dx12GpuUiTextNative.isAvailable()) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_HUD, 0, count, 0L);
             return false;
         }
 
         int srcOffset = startIdx * UI_QUAD_INSTANCE_BYTES;
-        boolean ok = Dx12GpuUiTextNative.renderUiQuads(cmdCtx, this.uiQuadStaging, srcOffset, count, width, height, hasDepth);
+        boolean ok = Dx12GpuUiTextNative.renderUiQuads(cmdCtx, staging, srcOffset, count, width, height, hasDepth);
         if (ok) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_HUD, count, 0, (long) count * UI_QUAD_INSTANCE_BYTES);
         } else {
@@ -383,39 +275,35 @@ public final class GpuUiTextManager {
      * records {@link Dx12RenderProf#WAVE_HUD}, and clears the quad staging buffer.
      */
     public void flushUiQuads(long cmdCtx, int width, int height, boolean hasDepth) {
-        int count = this.uiQuadCount;
+        int count = this.buffers.getUiQuadCount();
         if (count <= 0) {
-            clearUiQuads();
+            this.buffers.clearUiQuads();
             this.inFrame = false;
             this.frameConfigValid = false;
             return;
         }
         flushUiQuadRange(cmdCtx, 0, count, width, height, hasDepth);
-        clearUiQuads();
+        this.buffers.clearUiQuads();
         this.inFrame = false;
         this.frameConfigValid = false;
     }
 
     public void clearUiQuadsOnly() {
-        clearUiQuads();
+        this.buffers.clearUiQuads();
         refreshFrameConfig();
     }
 
     public int getGlyphCount() {
-        int total = 0;
-        for (int i = 0; i < this.activeGlyphBuckets; i++) {
-            total += this.glyphBuckets[i].count;
-        }
-        return total;
+        return this.buffers.getGlyphCount();
     }
 
     public int getUiQuadCount() {
-        return this.uiQuadCount;
+        return this.buffers.getUiQuadCount();
     }
 
     public void clearAll() {
-        clearGlyphBuckets();
-        clearUiQuads();
+        this.buffers.clearGlyphBuckets();
+        this.buffers.clearUiQuads();
         this.inFrame = false;
         this.frameConfigValid = false;
     }
@@ -436,51 +324,6 @@ public final class GpuUiTextManager {
     public static void shutdownIfInitialized() {
         if (INSTANCE.initialized) {
             INSTANCE.shutdown();
-        }
-    }
-
-    private GlyphBucket getOrCreateGlyphBucket(long fontTexViewHandle, boolean seeThrough) {
-        for (int i = 0; i < this.activeGlyphBuckets; i++) {
-            GlyphBucket bucket = this.glyphBuckets[i];
-            if (bucket.fontTexViewHandle == fontTexViewHandle && bucket.seeThrough == seeThrough) {
-                return bucket;
-            }
-        }
-        if (this.activeGlyphBuckets >= MAX_GLYPH_BUCKETS) {
-            return null;
-        }
-        int idx = this.activeGlyphBuckets++;
-        GlyphBucket bucket = this.glyphBuckets[idx];
-        if (bucket == null) {
-            bucket = new GlyphBucket(fontTexViewHandle, seeThrough, GpuUiTextConfig.MAX_GLYPHS);
-            this.glyphBuckets[idx] = bucket;
-            this.glyphBucketCount++;
-        } else {
-            bucket.resetKey(fontTexViewHandle, seeThrough);
-        }
-        return bucket;
-    }
-
-    private ByteBuffer ensureUiQuadBuffer() {
-        if (this.uiQuadStaging == null) {
-            this.uiQuadCapacity = GpuUiTextConfig.MAX_UI_QUADS;
-            this.uiQuadStaging = ByteBuffer.allocateDirect(this.uiQuadCapacity * UI_QUAD_INSTANCE_BYTES)
-                .order(ByteOrder.LITTLE_ENDIAN);
-        }
-        return this.uiQuadStaging;
-    }
-
-    private void clearGlyphBuckets() {
-        for (int i = 0; i < this.activeGlyphBuckets; i++) {
-            this.glyphBuckets[i].clear();
-        }
-        this.activeGlyphBuckets = 0;
-    }
-
-    private void clearUiQuads() {
-        this.uiQuadCount = 0;
-        if (this.uiQuadStaging != null) {
-            this.uiQuadStaging.clear();
         }
     }
 }

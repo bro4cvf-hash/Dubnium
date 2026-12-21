@@ -61,6 +61,13 @@ public final class EntityStateReuse {
         void dx12_setReusedStatePass(long pass);
     }
 
+    /** Duck interface implemented on {@link EntityRenderState} by {@code EntityStateReuseMixin$EntityRenderStateIdMixin}. */
+    public interface EntityIdHolder {
+        int dx12_getDepthBiasBucket();
+
+        void dx12_setDepthBiasBucket(int bucket);
+    }
+
     private static long currentPass;
     private static long lastObservedFrame = Long.MIN_VALUE;
 

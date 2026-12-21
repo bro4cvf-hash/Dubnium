@@ -1,15 +1,10 @@
 package com.xgdt.dx12.item;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuItemsNative;
-import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
-import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.util.List;
 import net.minecraft.client.renderer.item.ItemStackRenderState;
-import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureManager;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.resources.Identifier;
@@ -51,40 +46,8 @@ public final class GpuItemManager {
         return INSTANCE;
     }
 
-    private static final class AtlasBucket {
-        final Identifier atlasLocation;
-        final int capacity;
-        final ByteBuffer[] passBuffers = new ByteBuffer[PASS_COUNT];
-        final int[] passCounts = new int[PASS_COUNT];
-
-        AtlasBucket(Identifier atlasLocation, int maxInstances) {
-            this.atlasLocation = atlasLocation;
-            this.capacity = maxInstances;
-            int bytes = maxInstances * INSTANCE_BYTES;
-            for (int p = 0; p < PASS_COUNT; p++) {
-                this.passBuffers[p] = ByteBuffer.allocateDirect(bytes).order(ByteOrder.LITTLE_ENDIAN);
-            }
-        }
-
-        void clearPass(int pass) {
-            this.passCounts[pass] = 0;
-            this.passBuffers[pass].clear();
-        }
-
-        void clearAll() {
-            for (int p = 0; p < PASS_COUNT; p++) {
-                this.passCounts[p] = 0;
-                this.passBuffers[p].clear();
-            }
-        }
-    }
-
-    private final AtlasBucket[] buckets = new AtlasBucket[MAX_ATLASES];
-    private int bucketCount = 0;
+    private final GpuItemBuffers buffers = new GpuItemBuffers();
     private final GpuItemGeometryCache geometryCache = new GpuItemGeometryCache();
-
-    private final ByteBuffer frameUniforms =
-        ByteBuffer.allocateDirect(FRAME_UNIFORMS_BYTES).order(ByteOrder.LITTLE_ENDIAN);
 
     private boolean initAttempted = false;
     private boolean initialized = false;
@@ -172,7 +135,7 @@ public final class GpuItemManager {
     }
 
     public void beginFrame() {
-        clearBuckets();
+        this.buffers.clearBuckets();
         this.inFrame = true;
         if (this.initialized && Dx12GpuItemsNative.isAvailable()) {
             Dx12GpuItemsNative.beginFrame();
@@ -263,30 +226,8 @@ public final class GpuItemManager {
         if (!GpuItemConfig.shouldUseGpuItems() || !ensureInitialized()) {
             return false;
         }
-        AtlasBucket bucket = getOrCreateBucket(atlasLocation);
-        if (bucket == null || bucket.passCounts[pass] >= bucket.capacity) {
-            return false;
-        }
-
-        ByteBuffer dst = bucket.passBuffers[pass];
-        if (dst.remaining() < INSTANCE_BYTES) {
-            return false;
-        }
-
-        // Convert JOML column-major Matrix4fc to row-major 4x3 affine matrix (48B @0)
-        dst.putFloat(pose.m00()).putFloat(pose.m10()).putFloat(pose.m20()).putFloat(pose.m30());
-        dst.putFloat(pose.m01()).putFloat(pose.m11()).putFloat(pose.m21()).putFloat(pose.m31());
-        dst.putFloat(pose.m02()).putFloat(pose.m12()).putFloat(pose.m22()).putFloat(pose.m32());
-        dst.putInt(tintColor);                               // 4B @48
-        dst.putInt(packLightOverlay(lightCoords, overlayCoords)); // 4B @52
-        dst.putInt(flags);                                   // 4B @56
-        dst.putInt(baseIndex);                               // 4B @60
-        dst.putInt(indexCount);                              // 4B @64
-        dst.putInt(baseVertex);                              // 4B @68
-        dst.putInt(0);                                       // _pad[0] @72
-        dst.putInt(0);                                       // _pad[1] @76
-        bucket.passCounts[pass]++;
-        return true;
+        return this.buffers.writeInstance(pose, atlasLocation, pass, baseVertex, baseIndex, indexCount,
+            tintColor, lightCoords, overlayCoords, flags);
     }
 
     /**
@@ -305,8 +246,10 @@ public final class GpuItemManager {
         }
         // MC 26.2 + DirectXmod renders the world with Reverse-Z (near=1.0, far=0.0).
         int frameFlags = FRAME_FLAG_REVERSE_Z | (flipY ? FRAME_FLAG_FLIP_Y : 0);
-        writeFrameUniforms(viewProj, frameFlags);
-        return Dx12GpuItemsNative.setFrameUniforms(cmdCtx, this.frameUniforms, 0);
+        this.buffers.writeFrameUniforms(viewProj, frameFlags, this.l0x, this.l0y, this.l0z,
+            this.l1x, this.l1y, this.l1z, this.alphaCutoff, this.glintTransformExplicit,
+            this.glintOffsetX, this.glintOffsetY, this.glintScaleX, this.glintScaleY);
+        return Dx12GpuItemsNative.setFrameUniforms(cmdCtx, this.buffers.frameUniforms, 0);
     }
 
     /**
@@ -316,59 +259,15 @@ public final class GpuItemManager {
     public void renderCapturedPass(long cmdCtx, int pass, TextureManager texMgr,
                                    long lightmapViewHandle, boolean hasDepth, boolean flipY,
                                    int width, int height) {
-        if (pass < 0 || pass >= PASS_COUNT) {
-            return;
-        }
-        int total = getPassCount(pass);
-        if (total <= 0) {
-            return;
-        }
+        if (pass < 0 || pass >= PASS_COUNT) return;
+        int total = this.buffers.getPassCount(pass);
+        if (total <= 0) return;
         if (!this.initialized || cmdCtx == 0L || texMgr == null || !Dx12GpuItemsNative.isAvailable()) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ITEMS, 0, total, 0L);
-            clearPass(pass);
+            this.buffers.clearPass(pass);
             return;
         }
-
-        int gpuFlushed = 0;
-        int fallbackFlushed = 0;
-        long bytesUploaded = 0L;
-
-        for (int i = 0; i < this.bucketCount; i++) {
-            AtlasBucket bucket = this.buckets[i];
-            int count = bucket.passCounts[pass];
-            if (count <= 0) {
-                continue;
-            }
-            long atlasViewHandle = resolveTextureViewHandle(texMgr, bucket.atlasLocation);
-            if (atlasViewHandle == 0L) {
-                fallbackFlushed += count;
-                bucket.clearPass(pass);
-                continue;
-            }
-
-            boolean ok = Dx12GpuItemsNative.renderPass(
-                cmdCtx,
-                pass,
-                bucket.passBuffers[pass],
-                0,
-                count,
-                atlasViewHandle,
-                lightmapViewHandle,
-                hasDepth,
-                flipY,
-                width,
-                height
-            );
-            if (ok) {
-                gpuFlushed += count;
-                bytesUploaded += (long) count * INSTANCE_BYTES;
-            } else {
-                fallbackFlushed += count;
-            }
-            bucket.clearPass(pass);
-        }
-
-        Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ITEMS, gpuFlushed, fallbackFlushed, bytesUploaded);
+        this.buffers.flushPass(cmdCtx, pass, texMgr, lightmapViewHandle, hasDepth, flipY, width, height);
     }
 
     /**
@@ -381,7 +280,7 @@ public final class GpuItemManager {
         if (pass < 0 || pass >= PASS_COUNT || atlasLocation == null) {
             return;
         }
-        AtlasBucket bucket = findBucket(atlasLocation);
+        GpuItemBuffers.AtlasBucket bucket = this.buffers.findBucket(atlasLocation);
         if (bucket == null) {
             return;
         }
@@ -396,18 +295,8 @@ public final class GpuItemManager {
         }
 
         boolean ok = Dx12GpuItemsNative.renderPass(
-            cmdCtx,
-            pass,
-            bucket.passBuffers[pass],
-            0,
-            count,
-            atlasViewHandle,
-            lightmapViewHandle,
-            hasDepth,
-            flipY,
-            width,
-            height
-        );
+            cmdCtx, pass, bucket.passBuffers[pass], 0, count,
+            atlasViewHandle, lightmapViewHandle, hasDepth, flipY, width, height);
         if (ok) {
             Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_ITEMS, count, 0, (long) count * INSTANCE_BYTES);
         } else {
@@ -416,13 +305,13 @@ public final class GpuItemManager {
         bucket.clearPass(pass);
     }
 
-    public int getSolidCount() { return getPassCount(PASS_OPAQUE); }
-    public int getCutoutCount() { return getPassCount(PASS_CUTOUT); }
-    public int getTranslucentCount() { return getPassCount(PASS_TRANSLUCENT); }
-    public int getGlintCount() { return getPassCount(PASS_GLINT); }
+    public int getSolidCount() { return this.buffers.getPassCount(PASS_OPAQUE); }
+    public int getCutoutCount() { return this.buffers.getPassCount(PASS_CUTOUT); }
+    public int getTranslucentCount() { return this.buffers.getPassCount(PASS_TRANSLUCENT); }
+    public int getGlintCount() { return this.buffers.getPassCount(PASS_GLINT); }
 
     public void clearAll() {
-        clearBuckets();
+        this.buffers.clearBuckets();
         this.dirtyUploads = false;
         this.inFrame = false;
     }
@@ -444,107 +333,5 @@ public final class GpuItemManager {
         if (INSTANCE.initialized) {
             INSTANCE.shutdown();
         }
-    }
-
-    private int getPassCount(int pass) {
-        int total = 0;
-        for (int i = 0; i < this.bucketCount; i++) {
-            total += this.buckets[i].passCounts[pass];
-        }
-        return total;
-    }
-
-    private void clearPass(int pass) {
-        for (int i = 0; i < this.bucketCount; i++) {
-            this.buckets[i].clearPass(pass);
-        }
-    }
-
-    private void clearBuckets() {
-        for (int i = 0; i < this.bucketCount; i++) {
-            this.buckets[i].clearAll();
-        }
-    }
-
-    private AtlasBucket findBucket(Identifier atlasLocation) {
-        for (int i = 0; i < this.bucketCount; i++) {
-            AtlasBucket b = this.buckets[i];
-            if (b.atlasLocation == atlasLocation || b.atlasLocation.equals(atlasLocation)) {
-                return b;
-            }
-        }
-        return null;
-    }
-
-    private AtlasBucket getOrCreateBucket(Identifier atlasLocation) {
-        AtlasBucket existing = findBucket(atlasLocation);
-        if (existing != null) {
-            return existing;
-        }
-        if (this.bucketCount >= MAX_ATLASES) {
-            return null;
-        }
-        AtlasBucket created = new AtlasBucket(atlasLocation, GpuItemConfig.MAX_INSTANCES);
-        this.buckets[this.bucketCount++] = created;
-        return created;
-    }
-
-    private static long resolveTextureViewHandle(TextureManager texMgr, Identifier location) {
-        if (location == null) {
-            return 0L;
-        }
-        AbstractTexture texture = texMgr.getTexture(location);
-        if (texture == null) {
-            return 0L;
-        }
-        GpuTextureView view = texture.getTextureView();
-        if (!(view instanceof Dx12GpuTextureView dx12View)) {
-            return 0L;
-        }
-        return dx12View.handle();
-    }
-
-    private void writeFrameUniforms(Matrix4fc viewProj, int frameFlags) {
-        ByteBuffer u = this.frameUniforms;
-        u.clear();
-        // viewProj[16] (64B @0)
-        u.putFloat(viewProj.m00()).putFloat(viewProj.m01()).putFloat(viewProj.m02()).putFloat(viewProj.m03());
-        u.putFloat(viewProj.m10()).putFloat(viewProj.m11()).putFloat(viewProj.m12()).putFloat(viewProj.m13());
-        u.putFloat(viewProj.m20()).putFloat(viewProj.m21()).putFloat(viewProj.m22()).putFloat(viewProj.m23());
-        u.putFloat(viewProj.m30()).putFloat(viewProj.m31()).putFloat(viewProj.m32()).putFloat(viewProj.m33());
-        // lightDir0[4] (16B @64)
-        u.putFloat(this.l0x).putFloat(this.l0y).putFloat(this.l0z).putFloat(0.0f);
-        // lightDir1[4] (16B @80)
-        u.putFloat(this.l1x).putFloat(this.l1y).putFloat(this.l1z).putFloat(0.0f);
-        // glintTransform[4] (16B @96)
-        float gox, goy, gsx, gsy;
-        if (this.glintTransformExplicit) {
-            gox = this.glintOffsetX;
-            goy = this.glintOffsetY;
-            gsx = this.glintScaleX;
-            gsy = this.glintScaleY;
-        } else {
-            double t = (System.nanoTime() * 1.0e-9) % 1000.0;
-            gox = (float) ((t * 0.125) % 1.0);
-            goy = (float) ((t * 0.0625) % 1.0);
-            gsx = 1.0f;
-            gsy = 1.0f;
-        }
-        u.putFloat(gox).putFloat(goy).putFloat(gsx).putFloat(gsy);
-        // alphaCutoff (4B @112), flags (4B @116), _pad[2] (8B @120)
-        u.putFloat(this.alphaCutoff).putInt(frameFlags).putInt(0).putInt(0);
-        // _reserved[32] (128B @128)
-        for (int i = 0; i < 32; i++) {
-            u.putInt(0);
-        }
-        u.flip();
-    }
-
-    private static int packLightOverlay(int lightCoords, int overlayCoords) {
-        int lmU = lightCoords & 0xFF;
-        int lmV = (lightCoords >>> 16) & 0xFF;
-        int ovU = overlayCoords & 0xFF;
-        int ovV = (overlayCoords >>> 16) & 0xFF;
-        return lmU | (lmV << 8) | (ovU << 16) | (ovV << 24);
     }
 }

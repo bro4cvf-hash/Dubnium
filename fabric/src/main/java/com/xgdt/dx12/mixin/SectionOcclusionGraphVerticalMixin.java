@@ -17,16 +17,16 @@ import org.spongepowered.asm.mixin.injection.Redirect;
  *
  * <p>这里不再无条件放大到 256 个 section，而是根据相机所在 section Y 与
  * {@link ViewArea#minSectionY()} / {@link ViewArea#maxSectionY()} 的最大距离加上少量余量
- * 动态计算垂直可达范围，并钳制在 {@code [viewDistance, 256]} 内。
+ * 动态计算垂直可达范围，并钳制在 {@code [viewDistance, 48]} 内。
  */
 @Mixin(SectionOcclusionGraph.class)
 public class SectionOcclusionGraphVerticalMixin {
 
     @Unique
-    private static final int DX12_MAX_VERTICAL_REACH = 256;
+    private static final int DX12_MAX_VERTICAL_REACH = 48;
 
     @Unique
-    private static final int DX12_VERTICAL_MARGIN = 4;
+    private static final int DX12_VERTICAL_MARGIN = 2;
 
     @Redirect(
         method = "getRelativeFrom",

@@ -27,6 +27,13 @@ int readI32(const uint8_t*& p) {
     return v;
 }
 
+float readF32(const uint8_t*& p) {
+    float v;
+    std::memcpy(&v, p, sizeof(v));  // little-endian
+    p += sizeof(v);
+    return v;
+}
+
 uint8_t readU8(const uint8_t*& p) {
     return *p++;
 }
@@ -93,7 +100,9 @@ JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPip
         d.depthFormat = readI32(p);
         d.depthWrite = readU8(p) != 0;
         d.depthCompareOp = readU8(p);
-        remaining -= 6;
+        d.depthBiasScaleFactor = readF32(p);
+        d.depthBiasConstant = readF32(p);
+        remaining -= 14;
     }
     d.topology = readI32(p); remaining -= 4;
     d.cullEnabled = readU8(p) != 0; remaining -= 1;

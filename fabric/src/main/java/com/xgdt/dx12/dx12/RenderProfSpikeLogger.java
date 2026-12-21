@@ -1,0 +1,174 @@
+package com.xgdt.dx12.dx12;
+
+/**
+ * Zero-allocation spike recorder and background MIN_PRIORITY report/spike logger thread
+ * extracted from {@link Dx12RenderProf}.
+ */
+final class RenderProfSpikeLogger {
+    static final long SPIKE_THRESHOLD_NS = resolveSpikeThresholdNs();
+    static final long SPIKE_MAX_NS = 80_000_000L; // ignore pauses/loads >= 80ms
+    static final int SPIKE_RING_SIZE = 32;
+
+    static volatile int spikeWriteSeq;
+    static volatile boolean spikeThreadStarted;
+    static volatile long lastRecordingReadyNs;
+    static volatile long lastWaitSubmitNs;
+
+    private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeRecReady = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeWaitSub = new long[SPIKE_RING_SIZE];
+    private static final long[][] spikeStages = new long[SPIKE_RING_SIZE][Dx12RenderProf.N];
+
+    private RenderProfSpikeLogger() {}
+
+    private static long resolveSpikeThresholdNs() {
+        String s = System.getProperty("dx12.spikeMs", System.getenv("DX12_SPIKE_MS"));
+        if (s == null || s.isBlank()) {
+            return 0L; // opt-in only via -Ddx12.spikeMs or DX12_SPIKE_MS
+        }
+        try {
+            double ms = Double.parseDouble(s.trim());
+            return ms > 0.0 ? (long) (ms * 1_000_000.0) : 0L;
+        } catch (NumberFormatException ignored) {
+            return 0L;
+        }
+    }
+
+    static void recordFrame(long dtNs, long[] cur) {
+        if (!spikeThreadStarted) {
+            startSpikeThread();
+        }
+        long rdy = lastRecordingReadyNs;
+        long wsub = lastWaitSubmitNs;
+        lastRecordingReadyNs = 0L;
+        lastWaitSubmitNs = 0L;
+        if (dtNs >= SPIKE_THRESHOLD_NS && dtNs < SPIKE_MAX_NS) {
+            int idx = spikeWriteSeq & (SPIKE_RING_SIZE - 1);
+            spikeInterval[idx] = dtNs;
+            spikeOutside[idx] = dtNs - cur[Dx12RenderProf.FRAME];
+            spikeRecReady[idx] = rdy;
+            spikeWaitSub[idx] = wsub;
+            System.arraycopy(cur, 0, spikeStages[idx], 0, Dx12RenderProf.N);
+            spikeWriteSeq = spikeWriteSeq + 1;
+        }
+        java.util.Arrays.fill(cur, 0L);
+    }
+
+    static void startSpikeThread() {
+        spikeThreadStarted = true;
+        Thread t = new Thread(() -> {
+            int readSeq = spikeWriteSeq;
+            int readReportSeq = Dx12RenderProf.reportWriteSeq;
+            long prevGcCount = -1L;
+            long prevGcTimeMs = -1L;
+            long[] localAcc = new long[Dx12RenderProf.N];
+            long[] localGpu = new long[Dx12RenderProf.WAVE_COUNT];
+            long[] localFallback = new long[Dx12RenderProf.WAVE_COUNT];
+            long[] localBytes = new long[Dx12RenderProf.WAVE_COUNT];
+            while (true) {
+                try {
+                    Thread.sleep(500L);
+                } catch (InterruptedException ignored) {
+                    return;
+                }
+                int rSeq = Dx12RenderProf.reportWriteSeq;
+                if (rSeq != readReportSeq) {
+                    readReportSeq = rSeq;
+                    System.arraycopy(Dx12RenderProf.snapAcc, 0, localAcc, 0, Dx12RenderProf.N);
+                    System.arraycopy(Dx12RenderProf.snapGpu, 0, localGpu, 0, Dx12RenderProf.WAVE_COUNT);
+                    System.arraycopy(Dx12RenderProf.snapFallback, 0, localFallback, 0, Dx12RenderProf.WAVE_COUNT);
+                    System.arraycopy(Dx12RenderProf.snapBytes, 0, localBytes, 0, Dx12RenderProf.WAVE_COUNT);
+                    long localIntervalNs = Dx12RenderProf.snapIntervalNs;
+                    int n = Dx12RenderProf.snapFrames;
+                    if (n > 0) {
+                        RenderProfReport.printSummary(n, localIntervalNs, localAcc, localGpu, localFallback, localBytes);
+                    }
+                }
+                int w = spikeWriteSeq;
+                if (w == readSeq) {
+                    continue;
+                }
+                int total = w - readSeq;
+                if (total > SPIKE_RING_SIZE) {
+                    readSeq = w - SPIKE_RING_SIZE;
+                }
+                // Pick the single worst spike in this 500ms window to keep logs crisp.
+                int bestSeq = readSeq;
+                long bestDt = -1L;
+                for (int s = readSeq; s < w; s++) {
+                    long d = spikeInterval[s & (SPIKE_RING_SIZE - 1)];
+                    if (d > bestDt) {
+                        bestDt = d;
+                        bestSeq = s;
+                    }
+                }
+                int idx = bestSeq & (SPIKE_RING_SIZE - 1);
+                long[] st = spikeStages[idx];
+                long gcCnt = 0L;
+                long gcMs = 0L;
+                for (java.lang.management.GarbageCollectorMXBean gc
+                        : java.lang.management.ManagementFactory.getGarbageCollectorMXBeans()) {
+                    long c = gc.getCollectionCount();
+                    long tm = gc.getCollectionTime();
+                    if (c > 0L) gcCnt += c;
+                    if (tm > 0L) gcMs += tm;
+                }
+                long dGcC = prevGcCount < 0L ? 0L : gcCnt - prevGcCount;
+                long dGcMs = prevGcTimeMs < 0L ? 0L : gcMs - prevGcTimeMs;
+                prevGcCount = gcCnt;
+                prevGcTimeMs = gcMs;
+                printSpike(total, idx, st, dGcC, dGcMs);
+                readSeq = w;
+            }
+        }, "dx12-spike-logger");
+        t.setDaemon(true);
+        t.setPriority(Thread.MIN_PRIORITY);
+        t.start();
+    }
+
+    private static void printSpike(int total, int idx, long[] st, long dGcC, long dGcMs) {
+        System.err.println("[dx12-spike] n=" + total
+            + " dt=" + RenderProfReport.ms(spikeInterval[idx]) + "ms"
+            + " out=" + RenderProfReport.ms(spikeOutside[idx]) + "ms"
+            + " frm=" + RenderProfReport.ms(st[Dx12RenderProf.FRAME]) + "ms"
+            + " ext=" + RenderProfReport.ms(st[Dx12RenderProf.EXTRACT]) + "ms"
+            + " rnd=" + RenderProfReport.ms(st[Dx12RenderProf.RENDER]) + "ms"
+            + " wrd=" + RenderProfReport.ms(st[Dx12RenderProf.WORLD]) + "ms"
+            + " gui=" + RenderProfReport.ms(st[Dx12RenderProf.GUI]) + "ms"
+            + " acq=" + RenderProfReport.ms(st[Dx12RenderProf.ACQUIRE]) + "ms"
+            + " blit=" + RenderProfReport.ms(st[Dx12RenderProf.BLIT]) + "ms"
+            + " prs=" + RenderProfReport.ms(st[Dx12RenderProf.PRESENT]) + "ms"
+            + " waitSub=" + RenderProfReport.ms(spikeWaitSub[idx]) + "ms"
+            + " recRdy=" + RenderProfReport.ms(spikeRecReady[idx]) + "ms"
+            + " upT=" + RenderProfReport.ms(st[Dx12RenderProf.UPLOAD_TERRAIN]) + "ms"
+            + " prepC=" + RenderProfReport.ms(st[Dx12RenderProf.PREPARE_CHUNKS]) + "ms"
+            + " occ=" + RenderProfReport.ms(st[Dx12RenderProf.OCCLUSION]) + "ms"
+            + " fg=" + RenderProfReport.ms(st[Dx12RenderProf.EXECUTE_FRAMEGRAPH]) + "ms"
+            + " feat=" + RenderProfReport.ms(st[Dx12RenderProf.EXEC_FEATURES]) + "ms"
+            + " anim=" + RenderProfReport.ms(st[Dx12RenderProf.ANIM_TEXTURES]) + "ms"
+            + " bCmd=" + RenderProfReport.ms(st[Dx12RenderProf.BEGIN_CMD]) + "ms"
+            + " aJoin=" + RenderProfReport.ms(st[Dx12RenderProf.ASYNC_JOIN]) + "ms"
+            + " pso=" + RenderProfReport.ms(st[Dx12RenderProf.PSO_COMPILE]) + "ms"
+            + " tick=" + RenderProfReport.ms(st[Dx12RenderProf.CLIENT_TICK]) + "ms"
+            + " extGui=" + RenderProfReport.ms(st[Dx12RenderProf.EXT_GUI]) + "ms"
+            + " extLm=" + RenderProfReport.ms(st[Dx12RenderProf.EXT_LIGHTMAP]) + "ms"
+            + " tEnt=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_ENTITIES]) + "ms"
+            + (st[Dx12RenderProf.TICK_BLOCK_ENTITIES] != 0L ? " tBe=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_BLOCK_ENTITIES]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_ANIMATE] != 0L ? " tAnim=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_ANIMATE]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_PACKETS] != 0L ? " tPkt=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_PACKETS]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_TASKS] >= 5_000L ? " tTask=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_TASKS]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_CHUNKS] >= 5_000L ? " tChk=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_CHUNKS]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_PICK] >= 5_000L ? " tPick=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_PICK]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_SOUND] >= 5_000L ? " tSnd=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_SOUND]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_GAME_RENDERER] >= 5_000L ? " tGr=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_GAME_RENDERER]) + "ms" : "")
+            + (st[Dx12RenderProf.TICK_GUI] >= 5_000L ? " tGui=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_GUI]) + "ms" : "")
+            + (st[Dx12RenderProf.SLICER_DRAIN] >= 5_000L ? " tDrn=" + RenderProfReport.ms(st[Dx12RenderProf.SLICER_DRAIN]) + "ms" : "")
+            + (st[Dx12RenderProf.DRN_ENT] >= 5_000L ? " dEnt=" + RenderProfReport.ms(st[Dx12RenderProf.DRN_ENT]) + "ms" : "")
+            + (st[Dx12RenderProf.DRN_BE] >= 5_000L ? " dBe=" + RenderProfReport.ms(st[Dx12RenderProf.DRN_BE]) + "ms" : "")
+            + (st[Dx12RenderProf.DRN_ANIM] >= 5_000L ? " dAnim=" + RenderProfReport.ms(st[Dx12RenderProf.DRN_ANIM]) + "ms" : "")
+            + (st[Dx12RenderProf.DRN_PT] >= 5_000L ? " dPt=" + RenderProfReport.ms(st[Dx12RenderProf.DRN_PT]) + "ms" : "")
+            + " tPt=" + RenderProfReport.ms(st[Dx12RenderProf.TICK_PARTICLES]) + "ms"
+            + " gc500=" + dGcC + "/" + dGcMs + "ms");
+    }
+}

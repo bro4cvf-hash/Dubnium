@@ -26,12 +26,13 @@ bool init(ID3D12Device* device);
 void shutdown();
 bool isAvailable();
 
-// Returns the SRV table layout expected at root slot 2 (5 contiguous SRVs: t0..t4).
+// Returns the SRV table layout expected at root slot 2 (6 contiguous SRVs: t0..t5).
 //   t0: StructuredBuffer<GpuSectionDesc>   gSections
 //   t1: StructuredBuffer<uint4>            gVertexArena (16-byte GpuPackedVertex16)
 //   t2: Texture2D<float>                   gHiZ
 //   t3: Texture2D                          gAtlas
 //   t4: Texture2D                          gLightmap
+//   t5: StructuredBuffer<uint>             gPrevVis (two-phase Hi-Z visibility bits)
 ID3D12RootSignature* getRootSignature();
 
 // Dispatch one terrain pass (pass: 0=solid, 1=cutout) using AS+MS DispatchMesh.
@@ -45,7 +46,10 @@ void dispatchPass(
     bool hasDepth,
     bool reverseZ,
     bool flipY = false,
-    bool bindSharedState = true);
+    bool bindSharedState = true,
+    int phase = 0,
+    bool recordVis = false,
+    D3D12_GPU_DESCRIPTOR_HANDLE uavTableGpu = {});
 
 const std::string& getLastError();
 

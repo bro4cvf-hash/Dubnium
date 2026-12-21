@@ -154,7 +154,7 @@ bool createPipelines(ID3D12Device2* dev2) {
                     streamDesc.SizeInBytes = sizeof(stream);
                     streamDesc.pPipelineStateSubobjectStream = &stream;
 
-                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_univ_rs_v2";
+                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_univ_rs_v3";
                     const uint32_t variantTag = static_cast<uint32_t>(
                         (pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 psoKey = psocache::computePipelineStreamKey(
@@ -267,7 +267,10 @@ void dispatchPass(
     bool hasDepth,
     bool reverseZ,
     bool flipY,
-    bool bindSharedState)
+    bool bindSharedState,
+    int phase,
+    bool recordVis,
+    D3D12_GPU_DESCRIPTOR_HANDLE uavTableGpu)
 {
     if (!cmdList6 || sectionCount == 0u) return;
     if (!gState.available.load(std::memory_order_acquire)) return;
@@ -290,11 +293,16 @@ void dispatchPass(
     if (bindSharedState) {
         cmdList6->SetGraphicsRootSignature(rs);
         cmdList6->SetGraphicsRootConstantBufferView(1, frameCbv);    // Root 1 = b0 FrameCB
-        cmdList6->SetGraphicsRootDescriptorTable(2, srvTableGpu);   // Root 2 = t0..t4 SRV table
+        cmdList6->SetGraphicsRootDescriptorTable(2, srvTableGpu);   // Root 2 = t0..t5 SRV table
+    }
+    if (phase != 0 || recordVis) {
+        cmdList6->SetGraphicsRootDescriptorTable(3, uavTableGpu);   // Root 3 = u0 gCurVis UAV
     }
     cmdList6->SetPipelineState(pso);
-    UINT passFlag = static_cast<UINT>(p);
-    cmdList6->SetGraphicsRoot32BitConstant(0, passFlag, 0);        // Root 0 = b1 passFlag
+    UINT rootConst = static_cast<UINT>(p & 3)
+        | (static_cast<UINT>(phase & 3) << 2)
+        | (recordVis ? 16u : 0u);
+    cmdList6->SetGraphicsRoot32BitConstant(0, rootConst, 0);       // Root 0 = b1 passRaw
 
     // 32 sections per AS group (1 full warp) -> zero cross-section truncation.
     uint32_t groupCount = (sectionCount + 31u) / 32u;

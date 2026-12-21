@@ -1,7 +1,7 @@
 package com.xgdt.dx12.item;
 
+import com.xgdt.dx12.dx12.Dx12ShaderCompiler;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
-import java.util.Map;
 
 /**
  * Runtime configuration and gating for the GPU-driven instanced item renderer.
@@ -16,7 +16,7 @@ public final class GpuItemConfig {
     public static final int MAX_INSTANCES =
         Math.max(256, Integer.getInteger("dx12.gpuItemsMaxInstances", 32768));
 
-    private static final boolean HAS_DIAG_OVERRIDE = detectDiagOverride();
+    private static final boolean HAS_DIAG_OVERRIDE = Dx12ShaderCompiler.hasAnyDiagOverride();
 
     private GpuItemConfig() {}
 
@@ -29,15 +29,5 @@ public final class GpuItemConfig {
         } catch (Throwable ignored) {
             return true;
         }
-    }
-
-    private static boolean detectDiagOverride() {
-        for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && key.startsWith("DX12_DIAG_") && "1".equals(entry.getValue())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

@@ -32,7 +32,7 @@ import java.util.function.Predicate;
 public final class ParticleTickSlicer {
 
     public static final boolean ENABLED =
-        ClientTickSlicer.resolveEnabled(System.getProperty("dx12.particleTickSlicer"));
+        ClientTickSlicer.resolveEnabled(System.getProperty("dx12.particleTickSlicer"), false);
     public static final int DEFAULT_SLICES =
         ClientTickSlicer.resolveSlices(System.getProperty("dx12.particleTickSlices"), 8);
 

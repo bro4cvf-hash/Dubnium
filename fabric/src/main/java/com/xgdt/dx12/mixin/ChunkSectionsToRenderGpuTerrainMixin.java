@@ -178,7 +178,26 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             if (culled) {
                 // ChunkSectionsToRender.renderGroup runs after skyPass so color/depth are already cleared (LOAD=0).
                 // Keep flushAndCull above OUTSIDE the render pass (uploads/Hi-Z/cull compute need non-RP state).
-                if (Dx12StickyPass.ensure(encoder, colorHandle, depthHandle, rt.width, rt.height)) {
+                if (mgr.needsTwoPhaseHiZ()) {
+                    try {
+                        if (!Dx12StickyPass.ensure(encoder, colorHandle, depthHandle, rt.width, rt.height)) {
+                            return;
+                        }
+                        mgr.renderPhase1Solid(cmdCtx,
+                                atlasHandle, lightmapHandle, samplerHandle,
+                                true, false, rt.width, rt.height);
+                        Dx12StickyPass.flushIfOpen(encoder);
+                        mgr.buildHiZAfterPhase1(cmdCtx, depthHandle, rt.width, rt.height);
+                        if (Dx12StickyPass.ensure(encoder, colorHandle, depthHandle, rt.width, rt.height)) {
+                            mgr.renderPhase2SolidAndCutout(cmdCtx,
+                                    atlasHandle, lightmapHandle, samplerHandle,
+                                    true, false, rt.width, rt.height);
+                        }
+                    } catch (Throwable t) {
+                        Dx12StickyPass.flushIfOpen(encoder);
+                        throw t;
+                    }
+                } else if (Dx12StickyPass.ensure(encoder, colorHandle, depthHandle, rt.width, rt.height)) {
                     try {
                         mgr.renderSolidAndCutout(cmdCtx,
                                 atlasHandle, lightmapHandle, samplerHandle,

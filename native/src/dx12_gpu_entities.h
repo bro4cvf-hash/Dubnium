@@ -66,7 +66,7 @@ struct GpuEntityPartInstance {
     float uvV0;                    // sprite UV remap min V
     float uvU1;                    // sprite UV remap max U
     float uvV1;                    // sprite UV remap max V
-    uint32_t _pad;
+    uint32_t entityBiasBucket;     // 0 = none (block entities), 1..127 = per-entity clip-Z tie-breaker
 };
 static_assert(sizeof(GpuEntityPartInstance) == 96, "GpuEntityPartInstance must be 96 bytes");
 
@@ -110,7 +110,7 @@ static_assert(sizeof(GpuEntityDrawCmd) == 24, "GpuEntityDrawCmd must be 24 bytes
 // Render pass modes for renderParts()
 static constexpr int kPassOpaque        = 0;  // opaque/cutout, backface cull enabled, depth write ON
 static constexpr int kPassNoCull        = 1;  // opaque/cutout, CULL_MODE_NONE, depth write ON
-static constexpr int kPassTranslucent   = 2;  // alpha blend, CULL_MODE_NONE, depth write OFF
+static constexpr int kPassTranslucent   = 2;  // alpha blend + cutout discard (0.1f), CULL_MODE_NONE, depth write ON (matches MC 26.2 ENTITY_TRANSLUCENT)
 static constexpr int kPassGlintAdditive = 3;  // additive glint overlay, CULL_MODE_NONE, depth EQUAL, depth write OFF
 static constexpr int kPassDecal         = 4;  // alpha-blended decal, CULL_MODE_BACK, depth bias, depth write OFF
 

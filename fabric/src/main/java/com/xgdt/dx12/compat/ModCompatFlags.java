@@ -17,6 +17,8 @@ public final class ModCompatFlags {
     public static final String MOD_XAERO_MINIMAP = "xaerominimap";
     public static final String MOD_XAERO_WORLD_MAP = "xaeroworldmap";
     public static final String MOD_SKIN_LAYERS_3D = "skinlayers3d";
+    public static final String MOD_MORE_CULLING = "moreculling";
+    public static final String MOD_BETTER_BIOME_BLEND = "betterbiomeblend";
 
     private static final ConcurrentHashMap<String, Boolean> CACHE = new ConcurrentHashMap<>();
 
@@ -64,6 +66,14 @@ public final class ModCompatFlags {
 
     public static boolean isSkinLayers3dLoaded() {
         return isModLoaded(MOD_SKIN_LAYERS_3D);
+    }
+
+    public static boolean isMoreCullingLoaded() {
+        return isModLoaded(MOD_MORE_CULLING);
+    }
+
+    public static boolean isBetterBiomeBlendLoaded() {
+        return isModLoaded(MOD_BETTER_BIOME_BLEND);
     }
 
     public static void resetForTest() {

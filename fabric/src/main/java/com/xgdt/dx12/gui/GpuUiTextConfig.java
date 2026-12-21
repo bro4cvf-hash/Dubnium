@@ -1,7 +1,7 @@
 package com.xgdt.dx12.gui;
 
+import com.xgdt.dx12.dx12.Dx12ShaderCompiler;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
-import java.util.Map;
 
 /**
  * Runtime configuration and gating for the GPU-driven world text and 2D HUD quad renderer.
@@ -18,7 +18,7 @@ public final class GpuUiTextConfig {
     public static final int MAX_UI_QUADS =
         Math.max(1024, Integer.getInteger("dx12.gpuMaxUiQuads", 32768));
 
-    private static final boolean HAS_DIAG_OVERRIDE = detectDiagOverride();
+    private static final boolean HAS_DIAG_OVERRIDE = Dx12ShaderCompiler.hasAnyDiagOverride();
 
     private GpuUiTextConfig() {}
 
@@ -47,15 +47,5 @@ public final class GpuUiTextConfig {
         } catch (Throwable ignored) {
             return true;
         }
-    }
-
-    private static boolean detectDiagOverride() {
-        for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && key.startsWith("DX12_DIAG_") && "1".equals(entry.getValue())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

@@ -13,4 +13,11 @@ import org.spongepowered.asm.mixin.gen.Invoker;
 public interface FrustumAccessor {
     @Invoker("calculateFrustum")
     void dx12$calculateFrustum(Matrix4fc modelView, Matrix4f projection);
+
+    /**
+     * Zero-allocation AABB frustum test. Returns {@code -2} (INSIDE) or {@code -1} (INTERSECT)
+     * when visible, and {@code >= 0} (clipping plane index) when outside.
+     */
+    @Invoker("cubeInFrustum")
+    int dx12$cubeInFrustum(double minX, double minY, double minZ, double maxX, double maxY, double maxZ);
 }

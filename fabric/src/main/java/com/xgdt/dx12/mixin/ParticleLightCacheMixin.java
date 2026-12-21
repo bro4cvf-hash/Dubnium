@@ -87,11 +87,17 @@ public abstract class ParticleLightCacheMixin {
         int light = this.level.hasChunkAt(pos)
             ? LightCoordsUtil.getLightCoords(this.level, pos)
             : DX12_DEFAULT_FULL_LIGHT;
-        this.dx12$lightTick = tick;
-        this.dx12$lightX = bx;
-        this.dx12$lightY = by;
-        this.dx12$lightZ = bz;
-        this.dx12$light = light;
+        if (light != 0) {
+            this.dx12$lightTick = tick;
+            this.dx12$lightX = bx;
+            this.dx12$lightY = by;
+            this.dx12$lightZ = bz;
+            this.dx12$light = light;
+        } else {
+            // Never cache 0 light (e.g. TerrainParticle spawned inside a just-broken block cell
+            // before light propagation finishes); re-query on the next frame.
+            this.dx12$lightTick = -1L;
+        }
         cir.setReturnValue(light);
     }
 }

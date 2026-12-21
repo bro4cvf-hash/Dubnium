@@ -40,6 +40,9 @@ public final class Dx12GpuTerrainNative {
     public static native void renderPass(long cmdCtx, int pass, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);
     public static native void renderSolidAndCutout(long cmdCtx, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);
     public static native void renderTranslucent(long cmdCtx, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);
+    public static native boolean isTwoPhaseHiZSupported();
+    public static native void renderPhase1Solid(long cmdCtx, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);
+    public static native void renderPhase2SolidAndCutout(long cmdCtx, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);
 
     public static native int getArenaUsedVertices();
     public static native int getArenaCapacityVertices();

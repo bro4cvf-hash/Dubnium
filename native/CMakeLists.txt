@@ -30,45 +30,157 @@ include_directories("${CMAKE_SOURCE_DIR}/third_party/xess/include")
 
 add_library(dx12_mc SHARED
     src/dx12_descriptor_allocator.cpp
-    src/dx12_device.cpp
+    src/dx12_dev_state.cpp
+    src/dx12_dev_destroyer.cpp
+    src/dx12_dev_buffer_pool.cpp
+    src/dx12_dev_flush.cpp
+    src/dx12_dev_logging.cpp
+    src/dx12_dev_init.cpp
+    src/dx12_dev_destroy.cpp
+    src/dx12_dev_queries.cpp
+    src/dx12_dev_resources.cpp
+    src/dx12_dev_resources_view.cpp
+    src/dx12_dev_barriers.cpp
+    src/dx12_dev_cmd_begin.cpp
+    src/dx12_dev_cmd_submit.cpp
+    src/dx12_dev_cmd_fence.cpp
+    src/dx12_dev_cmd_copy.cpp
+    src/dx12_dev_views_clear.cpp
+    src/dx12_dev_tex_copy.cpp
+    src/dx12_dev_tex_copy_extra.cpp
+    src/dx12_dev_renderpass.cpp
+    src/dx12_dev_renderpass_end.cpp
+    src/dx12_dev_pso_convert.cpp
+    src/dx12_dev_pso_gfx_rs.cpp
+    src/dx12_dev_pso_gfx_layout.cpp
+    src/dx12_dev_pso_gfx.cpp
+    src/dx12_dev_compute.cpp
+    src/dx12_dev_draw_state.cpp
+    src/dx12_dev_descriptors_push_a.cpp
+    src/dx12_dev_descriptors_push_b.cpp
+    src/dx12_dev_draw_heap.cpp
+    src/dx12_dev_draw_indirect.cpp
+    src/dx12_dev_debug_readback_tex.cpp
+    src/dx12_dev_debug_readback_buf.cpp
+    src/dx12_dev_blit.cpp
+    src/dx12_dev_blit_bind.cpp
+    src/dx12_dev_framegen.cpp
+    src/dx12_dev_framegen_draw.cpp
+    src/dx12_dev_render_thread_ring.cpp
+    src/dx12_dev_render_thread_finish.cpp
+    src/dx12_dev_render_thread.cpp
+    src/dx12_dev_async_api.cpp
     src/ngx_dlss.cpp
     src/ngx_dlss_render.cpp
+    src/ngx_dlss_render_resources.cpp
+    src/ngx_dlss_render_features.cpp
+    src/ngx_dlss_render_capture.cpp
+    src/ngx_dlss_render_eval.cpp
+    src/ngx_dlss_render_present.cpp
     src/xess_render.cpp
+    src/xess_render_runtime.cpp
     src/dx12_reflex.cpp
+    src/dx12_reflex_nvapi.cpp
+    src/dx12_reflex_scheduler.cpp
     src/dx12_raytracing.cpp
+    src/dx12_raytracing_smoke_setup.cpp
+    src/dx12_raytracing_smoke.cpp
+    src/dx12_raytracing_demo_scene.cpp
+    src/dx12_raytracing_demo_init.cpp
     src/dx12_rt_scene.cpp
+    src/dx12_rt_scene_pipeline.cpp
+    src/dx12_rt_scene_accel.cpp
     src/dx12_async_executor.cpp
     src/dx12_async_bundle.cpp
     src/dx12_async_descriptor.cpp
     src/dx12_async_fence.cpp
+    src/dx12_async_fence_wait.cpp
     src/jni_bridge.cpp
     src/jni_bridge_p3.cpp
+    src/jni_bridge_p3_query_async.cpp
     src/jni_bridge_p4.cpp
     src/dx12_surface.cpp
+    src/dx12_surface_swapchain.cpp
+    src/dx12_surface_configure.cpp
+    src/dx12_surface_present.cpp
+    src/dx12_surface_blit.cpp
+    src/dx12_surface_readback.cpp
     src/jni_bridge_p5.cpp
+    src/jni_bridge_p5_present.cpp
+    src/jni_bridge_p5_readback.cpp
     src/jni_bridge_p6.cpp
     src/jni_bridge_p33.cpp
+    src/jni_bridge_p33_partition.cpp
+    src/jni_bridge_p33_partition_shared.cpp
+    src/jni_bridge_p33_fence.cpp
+    src/jni_bridge_p33_sync.cpp
     src/jni_bridge_p68.cpp
     src/jni_bridge_p69.cpp
     src/dx12_gpu_terrain.cpp
+    src/dx12_gpu_terrain_alloc.cpp
+    src/dx12_gpu_terrain_cull.cpp
+    src/dx12_gpu_terrain_cull_desc.cpp
+    src/dx12_gpu_terrain_ext_copy.cpp
+    src/dx12_gpu_terrain_helpers.cpp
+    src/dx12_gpu_terrain_hiz.cpp
+    src/dx12_gpu_terrain_pipelines.cpp
+    src/dx12_gpu_terrain_render.cpp
+    src/dx12_gpu_terrain_render_indirect.cpp
+    src/dx12_gpu_terrain_render_mesh.cpp
+    src/dx12_gpu_terrain_upload.cpp
     src/dx12_gpu_terrain_mesh.cpp
     src/jni_bridge_gpu_terrain.cpp
     src/dx12_gpu_entities.cpp
+    src/dx12_gpu_entities_helpers.cpp
+    src/dx12_gpu_entities_staging.cpp
+    src/dx12_gpu_entities_rootsig.cpp
+    src/dx12_gpu_entities_pipelines.cpp
+    src/dx12_gpu_entities_mesh.cpp
+    src/dx12_gpu_entities_render.cpp
+    src/dx12_gpu_entities_shadows.cpp
+    src/dx12_gpu_entities_sort.cpp
     src/jni_bridge_gpu_entities.cpp
     src/dx12_gpu_particles.cpp
+    src/dx12_gpu_particles_pipelines.cpp
+    src/dx12_gpu_particles_render.cpp
     src/jni_bridge_gpu_particles.cpp
     src/dx12_gpu_items.cpp
+    src/dx12_gpu_items_arena.cpp
+    src/dx12_gpu_items_pipelines.cpp
+    src/dx12_gpu_items_mesh.cpp
+    src/dx12_gpu_items_render.cpp
     src/jni_bridge_gpu_items.cpp
     src/dx12_gpu_anim_tex.cpp
+    src/dx12_gpu_anim_tex_pipeline.cpp
+    src/dx12_gpu_anim_tex_dispatch.cpp
     src/jni_bridge_gpu_anim_tex.cpp
     src/dx12_gpu_ui_text.cpp
+    src/dx12_gpu_ui_text_pipeline.cpp
+    src/dx12_gpu_ui_text_render.cpp
     src/jni_bridge_gpu_ui_text.cpp
     src/dx12_gpu_weather.cpp
+    src/dx12_gpu_weather_pipeline.cpp
     src/jni_bridge_gpu_weather.cpp
-    src/jni_bridge_frame_graph.cpp
     src/dx12_pso_cache.cpp
+    src/dx12_pso_cache_io.cpp
+    src/dx12_pso_cache_hash.cpp
+    src/dx12_pso_cache_flush.cpp
+    src/dx12_pso_cache_shader.cpp
+    src/dx12_pso_cache_keys.cpp
+    src/dx12_pso_cache_pipeline.cpp
+    src/dx12_pso_cache_selftest.cpp
+    src/dx12_pso_cache_selftest_extra.cpp
     src/dx12_heap_pool.cpp
+    src/dx12_heap_pool_suballoc.cpp
+    src/dx12_heap_pool_trim.cpp
+    src/dx12_heap_pool_selftest.cpp
     src/dx12_scene.cpp
+    src/dx12_scene_core.cpp
+    src/dx12_scene_shared_core.cpp
+    src/dx12_scene_copies.cpp
+    src/dx12_scene_upload.cpp
+    src/dx12_scene_commands.cpp
+    src/dx12_scene_framegraph.cpp
     src/jni_bridge_scene.cpp
 )
 

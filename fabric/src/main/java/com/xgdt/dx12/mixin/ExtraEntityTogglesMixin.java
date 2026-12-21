@@ -14,6 +14,7 @@ import net.minecraft.client.renderer.entity.EntityRenderDispatcher;
 import net.minecraft.client.renderer.entity.ItemFrameRenderer;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.Identifier;
 import net.minecraft.world.entity.Avatar;
 import net.minecraft.world.entity.Entity;
@@ -146,8 +147,35 @@ public final class ExtraEntityTogglesMixin {
             CameraRenderState cameraRenderState,
             CallbackInfo ci
         ) {
-            if (!Dx12Config.getInstance().isRenderBeaconBeam()) {
+            Dx12Config cfg = Dx12Config.getInstance();
+            if (!cfg.isRenderBeaconBeam() || state == null || state.sections == null || state.sections.isEmpty()) {
                 ci.cancel();
+                return;
+            }
+            if (cfg.isBeaconFrustumCull()
+                    && cameraRenderState != null
+                    && cameraRenderState.cullFrustum != null
+                    && state.blockPos != null) {
+                BlockPos pos = state.blockPos;
+                int totalHeight = 0;
+                for (int i = 0, n = state.sections.size(); i < n; i++) {
+                    BeaconRenderState.Section sec = state.sections.get(i);
+                    totalHeight += sec != null ? sec.height() : 0;
+                }
+                int maxH = ExtraTogglesPolicy.clampBeaconBeamHeight(cfg.getBeaconBeamMaxHeight());
+                double topY = pos.getY() + Math.min(Math.max(1, totalHeight), maxH);
+                double pad = BeaconRenderer.BEAM_GLOW_RADIUS;
+                int res = ((FrustumAccessor) cameraRenderState.cullFrustum).dx12$cubeInFrustum(
+                    pos.getX() - pad,
+                    pos.getY(),
+                    pos.getZ() - pad,
+                    pos.getX() + 1.0 + pad,
+                    topY,
+                    pos.getZ() + 1.0 + pad
+                );
+                if (res >= 0) {
+                    ci.cancel();
+                }
             }
         }
 

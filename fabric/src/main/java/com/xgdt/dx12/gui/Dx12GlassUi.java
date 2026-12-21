@@ -1,10 +1,8 @@
 package com.xgdt.dx12.gui;
 
-import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.network.chat.Component;
-import net.minecraft.util.FormattedCharSequence;
 import net.minecraft.util.Mth;
 
 /**
@@ -107,181 +105,33 @@ final class Dx12GlassUi {
     }
 
     // ------------------------------------------------------------------
-    // 图标按钮：主题切换（太阳 / 月亮）与强调色圆点
+    // 绘制原语委托（保持原有调用签名不变）
     // ------------------------------------------------------------------
 
     static void drawThemeButton(GuiGraphicsExtractor graphics, int x, int y, int size,
                                 boolean hovered) {
-        roundedRect(graphics, x, y, size, size, size / 2,
-            onSurface(hovered ? 0.16f : 0.06f));
-        int cx = x + size / 2;
-        int cy = y + size / 2;
-        int r = size / 4;
-        if (dark) {
-            // 当前深色：显示太阳（点击切到浅色）。
-            drawDisc(graphics, cx, cy, r, text());
-            for (int i = 0; i < 4; i++) {
-                int dx = i == 0 ? 1 : i == 1 ? -1 : 0;
-                int dy = i == 2 ? 1 : i == 3 ? -1 : 0;
-                int sx = cx + dx * (r + 2);
-                int sy = cy + dy * (r + 2);
-                graphics.fill(sx + Math.min(dx, 0), sy + Math.min(dy, 0),
-                    sx + Math.max(dx, 0) + 1, sy + Math.max(dy, 0) + 1, text());
-            }
-        } else {
-            // 当前浅色：显示月牙（点击切到深色）。
-            drawCrescent(graphics, cx, cy, r + 1, text());
-        }
+        GlassUiDraw.drawThemeButton(graphics, x, y, size, hovered);
     }
 
     static void drawAccentButton(GuiGraphicsExtractor graphics, int x, int y, int size,
                                  boolean hovered) {
-        roundedRect(graphics, x, y, size, size, size / 2,
-            onSurface(hovered ? 0.16f : 0.06f));
-        int cx = x + size / 2;
-        int cy = y + size / 2;
-        int r = (size - 14) / 2;
-        if (hovered) {
-            drawDisc(graphics, cx, cy, r + 2, alphaMul(accent(), 0.35f));
-        }
-        drawDisc(graphics, cx, cy, r, accent());
+        GlassUiDraw.drawAccentButton(graphics, x, y, size, hovered);
     }
 
     /** 像素圆盘（行扫描）。 */
     static void drawDisc(GuiGraphicsExtractor graphics, int cx, int cy, int radius, int color) {
-        for (int dy = -radius; dy <= radius; dy++) {
-            float half = (float) Math.sqrt(Math.max(0f, (float) radius * radius - (float) dy * dy));
-            int left = cx - (int) half;
-            int right = cx + (int) half + 1;
-            if (right > left) {
-                graphics.fill(left, cy + dy, right, cy + dy + 1, color);
-            }
-        }
+        GlassUiDraw.drawDisc(graphics, cx, cy, radius, color);
     }
-
-    /** 月牙：圆盘挖去右上偏移的圆（行扫描分段填充，无需擦除）。 */
-    private static void drawCrescent(GuiGraphicsExtractor graphics, int cx, int cy, int radius,
-                                     int color) {
-        int offsetX = Math.round(radius * 0.55f);
-        int offsetY = Math.round(radius * 0.4f);
-        float carve = radius * 0.92f;
-        for (int dy = -radius; dy <= radius; dy++) {
-            float half = (float) Math.sqrt(Math.max(0f, (float) radius * radius - (float) dy * dy));
-            int left = cx - (int) half;
-            int right = cx + (int) half + 1;
-            float carveDy = dy + offsetY;
-            if (Math.abs(carveDy) < carve) {
-                float halfCarve = (float) Math.sqrt(carve * carve - carveDy * carveDy);
-                int carveLeft = cx + offsetX - (int) halfCarve;
-                int carveRight = cx + offsetX + (int) halfCarve;
-                if (carveLeft > left) {
-                    graphics.fill(left, cy + dy, Math.min(carveLeft, right), cy + dy + 1, color);
-                }
-                if (carveRight < right) {
-                    graphics.fill(Math.max(carveRight, left), cy + dy, right, cy + dy + 1, color);
-                }
-            } else {
-                graphics.fill(left, cy + dy, right, cy + dy + 1, color);
-            }
-        }
-    }
-
-    // ------------------------------------------------------------------
-    // 圆角 / 颜色 / 缓动 基础原语
-    // ------------------------------------------------------------------
 
     static void roundedRect(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
                             int radius, int color) {
-        roundedGradient(graphics, x, y, w, h, radius, color, color);
+        GlassUiDraw.roundedRect(graphics, x, y, w, h, radius, color);
     }
 
-    /**
-     * 行扫描绘制抗锯齿大圆角矩形（可选纵向渐变）。
-     * 每行按圆弧内缩，边缘不足 1px 的列用低 alpha 叠画羽化，避免像素锯齿。
-     */
+    /** 行扫描绘制抗锯齿大圆角矩形（可选纵向渐变）。 */
     static void roundedGradient(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
                                 int radius, int topColor, int bottomColor) {
-        if (w <= 0 || h <= 0) {
-            return;
-        }
-        int r = Math.min(radius, Math.min(w / 2, h / 2));
-        if (r <= 0) {
-            if (topColor == bottomColor) {
-                graphics.fill(x, y, x + w, y + h, topColor);
-            } else {
-                graphics.fillGradient(x, y, x + w, y + h, topColor, bottomColor);
-            }
-            return;
-        }
-
-        boolean solid = topColor == bottomColor;
-        float invH = h > 1 ? 1f / (h - 1) : 0f;
-        float rSq = (float) r * r;
-
-        emitRoundedCap(graphics, x, y, w, h, r, rSq, 0, r, true, topColor, bottomColor, solid, invH);
-
-        int midStart = r;
-        int midEnd = h - r;
-        if (midEnd > midStart) {
-            if (solid) {
-                graphics.fill(x, y + midStart, x + w, y + midEnd, topColor);
-            } else {
-                int midTopColor = lerpColor(topColor, bottomColor, midStart * invH);
-                int midBotColor = lerpColor(topColor, bottomColor, (midEnd - 1) * invH);
-                graphics.fillGradient(x, y + midStart, x + w, y + midEnd, midTopColor, midBotColor);
-            }
-        }
-
-        int botStart = Math.max(r, h - r);
-        emitRoundedCap(graphics, x, y, w, h, r, rSq, botStart, h, false, topColor, bottomColor, solid, invH);
-    }
-
-    private static void emitRoundedCap(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
-                                       int r, float rSq, int startRow, int endRow, boolean top,
-                                       int topColor, int bottomColor, boolean solid, float invH) {
-        int runLeft = 0;
-        int runRight = 0;
-        int runStart = -1;
-        int runEnd = -1;
-        for (int row = startRow; row < endRow; row++) {
-            float dy = top ? (r - (row + 0.5f)) : ((row + 0.5f) - (h - r));
-            float inset = r - (float) Math.sqrt(Math.max(0f, rSq - dy * dy));
-            int ix = (int) Math.floor(inset);
-            float frac = inset - ix;
-            int left = x + ix;
-            int right = x + w - ix;
-            if (right <= left) {
-                continue;
-            }
-            int color = solid ? topColor : lerpColor(topColor, bottomColor, row * invH);
-            if (frac > 0.02f) {
-                int edgeColor = alphaMul(color, 1f - frac);
-                graphics.fill(left, y + row, left + 1, y + row + 1, edgeColor);
-                graphics.fill(right - 1, y + row, right, y + row + 1, edgeColor);
-                left += 1;
-                right -= 1;
-            }
-            if (right > left) {
-                if (solid) {
-                    if (runStart >= 0 && runEnd == row && runLeft == left && runRight == right) {
-                        runEnd = row + 1;
-                    } else {
-                        if (runStart >= 0) {
-                            graphics.fill(runLeft, y + runStart, runRight, y + runEnd, topColor);
-                        }
-                        runLeft = left;
-                        runRight = right;
-                        runStart = row;
-                        runEnd = row + 1;
-                    }
-                } else {
-                    graphics.fill(left, y + row, right, y + row + 1, color);
-                }
-            }
-        }
-        if (runStart >= 0) {
-            graphics.fill(runLeft, y + runStart, runRight, y + runEnd, topColor);
-        }
+        GlassUiDraw.roundedGradient(graphics, x, y, w, h, radius, topColor, bottomColor);
     }
 
     static int alphaMul(int color, float factor) {
@@ -330,86 +180,12 @@ final class Dx12GlassUi {
         }
     }
 
-    /**
-     * 绘制带柔和投影与可选性能影响徽章的玻璃拟态悬浮提示框，自动避开屏幕边缘。
-     */
+    /** 绘制带柔和投影与可选性能影响徽章的玻璃拟态悬浮提示框，自动避开屏幕边缘。 */
     static void drawTooltip(GuiGraphicsExtractor graphics, Font font, Component text,
                             ImpactLevel impact, boolean chinese,
                             int mouseX, int mouseY, int screenW, int screenH) {
-        int maxTextW = Math.min(260, Math.max(120, screenW - 24));
-        List<FormattedCharSequence> lines = font.split(text, maxTextW);
-        if (lines.isEmpty() && impact == null) {
-            return;
-        }
-        int padX = 10;
-        int padY = 8;
-        int lineGap = 2;
-        int lineStep = font.lineHeight + lineGap;
-
-        int boxTextW = 0;
-        for (FormattedCharSequence line : lines) {
-            boxTextW = Math.max(boxTextW, font.width(line));
-        }
-
-        String impactPrefix = null;
-        String impactBadge = null;
-        int badgeW = 0;
-        int impactRowH = 0;
-        if (impact != null) {
-            impactPrefix = chinese ? "性能影响：" : "Impact: ";
-            impactBadge = impact.label(chinese);
-            badgeW = font.width(impactBadge) + 10;
-            int impactW = font.width(impactPrefix) + badgeW;
-            boxTextW = Math.max(boxTextW, impactW);
-            impactRowH = (lines.isEmpty() ? 0 : 6) + Math.max(font.lineHeight, 12);
-        }
-
-        int boxW = boxTextW + padX * 2;
-        int textBlockH = lines.isEmpty() ? 0 : lines.size() * lineStep - lineGap;
-        int boxH = textBlockH + impactRowH + padY * 2;
-
-        int x = mouseX + 12;
-        int y = mouseY + 12;
-        if (x + boxW + 6 > screenW) {
-            x = mouseX - boxW - 10;
-        }
-        if (y + boxH + 6 > screenH) {
-            y = mouseY - boxH - 10;
-        }
-        x = Mth.clamp(x, 6, Math.max(6, screenW - boxW - 6));
-        y = Mth.clamp(y, 6, Math.max(6, screenH - boxH - 6));
-
-        int bg = dark ? 0xE810151C : 0xF2F7F9FC;
-        int border = dark ? 0x33FFFFFF : 0x24000000;
-        int radius = 10;
-
-        // 投影 + 外框微光 + 玻璃底色
-        roundedRect(graphics, x - 1, y + 3, boxW + 2, boxH, radius + 2, shadow());
-        roundedRect(graphics, x - 1, y - 1, boxW + 2, boxH + 2, radius + 1, border);
-        roundedRect(graphics, x, y, boxW, boxH, radius, bg);
-
-        int drawY = y + padY;
-        int bodyColor = text();
-        for (FormattedCharSequence line : lines) {
-            graphics.text(font, line, x + padX, drawY, bodyColor);
-            drawY += lineStep;
-        }
-
-        if (impact != null) {
-            if (!lines.isEmpty()) {
-                drawY += 4;
-            }
-            int badgeColor = impact.color(dark);
-            int prefixX = x + padX;
-            int prefixY = drawY + (12 - font.lineHeight) / 2 + 1;
-            graphics.text(font, impactPrefix, prefixX, prefixY, textDim());
-
-            int pillX = prefixX + font.width(impactPrefix);
-            int pillY = drawY;
-            int pillH = 12;
-            roundedRect(graphics, pillX, pillY, badgeW, pillH, 6, alphaMul(badgeColor, dark ? 0.22f : 0.16f));
-            graphics.text(font, impactBadge, pillX + 5, pillY + (pillH - font.lineHeight) / 2 + 1, badgeColor);
-        }
+        GlassUiTooltip.drawTooltip(graphics, font, text, impact, chinese,
+            mouseX, mouseY, screenW, screenH);
     }
 
     static float easeOutCubic(float t) {

@@ -1,7 +1,7 @@
 package com.xgdt.dx12.terrain;
 
+import com.xgdt.dx12.dx12.Dx12ShaderCompiler;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
-import java.util.Map;
 
 /**
  * Runtime configuration and gating flags for the GPU-driven D3D12 terrain engine.
@@ -31,7 +31,7 @@ public final class GpuTerrainConfig {
     private static final boolean DIRECT_MESHER_ENABLED = getBoolProp("dx12.directMesher", true);
     private static final int MAX_SECTIONS = Math.max(64, getIntProp("dx12.gpuTerrainMaxSections", 16384));
     private static final int ARENA_VERTS = Math.max(65536, getIntProp("dx12.gpuTerrainArenaVerts", 8388608));
-    private static final boolean HAS_DIAG_ENV = detectDiagEnv();
+    private static final boolean HAS_DIAG_ENV = Dx12ShaderCompiler.hasAnyDiagOverride();
 
     private GpuTerrainConfig() {}
 
@@ -124,15 +124,5 @@ public final class GpuTerrainConfig {
         } catch (NumberFormatException ignored) {
             return defaultValue;
         }
-    }
-
-    private static boolean detectDiagEnv() {
-        for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && key.startsWith("DX12_DIAG_") && "1".equals(entry.getValue())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

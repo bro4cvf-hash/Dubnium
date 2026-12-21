@@ -2,6 +2,7 @@ package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.textures.GpuTextureView;
+import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
@@ -23,6 +24,7 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.Vec3;
+import org.joml.FrustumIntersection;
 import org.joml.Matrix4f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
@@ -56,6 +58,9 @@ public class WeatherEffectRendererGpuMixin {
 
     @Unique
     private static final Matrix4f DX12_VIEW_PROJ = new Matrix4f();
+
+    @Unique
+    private static final FrustumIntersection DX12_WEATHER_FRUSTUM = new FrustumIntersection();
 
     @Unique
     private static final ByteBuffer DX12_FRAME_UNIFORMS =
@@ -132,23 +137,36 @@ public class WeatherEffectRendererGpuMixin {
                 return;
             }
 
+            camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
+            boolean frustumCull = Dx12Config.getInstance().isWeatherFrustumCull();
+            if (frustumCull) {
+                DX12_WEATHER_FRUSTUM.set(DX12_VIEW_PROJ);
+            }
+
             ByteBuffer buf = dx12$ensureColumnBuffer(totalCols);
             buf.clear();
             float radiusSq = Math.max(1.0f, (float) (renderState.radius * renderState.radius));
             float intensity = renderState.intensity;
 
+            int visibleRain = 0;
             if (rainCount > 0) {
-                dx12$packColumns(buf, rainCols, camPos, radiusSq, 1.0f, intensity, 0);
+                visibleRain = dx12$packColumns(buf, rainCols, camPos, radiusSq, 1.0f, intensity, 0, frustumCull);
             }
             int snowByteOffset = buf.position();
+            int visibleSnow = 0;
             if (snowCount > 0) {
-                dx12$packColumns(buf, snowCols, camPos, radiusSq, 0.8f, intensity, 1);
+                visibleSnow = dx12$packColumns(buf, snowCols, camPos, radiusSq, 0.8f, intensity, 1, frustumCull);
             }
             buf.flip();
 
+            int visibleTotal = visibleRain + visibleSnow;
+            if (visibleTotal <= 0) {
+                ci.cancel();
+                return;
+            }
+
             Dx12GpuWeatherNative.beginFrame();
 
-            camera.getViewRotationProjectionMatrix(DX12_VIEW_PROJ);
             DX12_FRAME_UNIFORMS.clear();
             DX12_VIEW_PROJ.get(0, DX12_FRAME_UNIFORMS);
             DX12_FRAME_UNIFORMS.putInt(64, 0); // flags (flipY = false); bytes 68..255 remain zero-initialized
@@ -167,14 +185,14 @@ public class WeatherEffectRendererGpuMixin {
             boolean ok = true;
             if (Dx12StickyPass.ensure(encoder, colorTex.handle(), depthHandle, rt.width, rt.height)) {
                 try {
-                    if (rainCount > 0) {
+                    if (visibleRain > 0) {
                         ok &= Dx12GpuWeatherNative.renderColumns(
-                            cmdCtx, buf, 0, rainCount, rainViewHandle, lightmapHandle,
+                            cmdCtx, buf, 0, visibleRain, rainViewHandle, lightmapHandle,
                             false, hasDepth, flipY, rt.width, rt.height);
                     }
-                    if (ok && snowCount > 0) {
+                    if (ok && visibleSnow > 0) {
                         ok &= Dx12GpuWeatherNative.renderColumns(
-                            cmdCtx, buf, snowByteOffset, snowCount, snowViewHandle, lightmapHandle,
+                            cmdCtx, buf, snowByteOffset, visibleSnow, snowViewHandle, lightmapHandle,
                             true, hasDepth, flipY, rt.width, rt.height);
                     }
                 } catch (Throwable t) {
@@ -186,7 +204,7 @@ public class WeatherEffectRendererGpuMixin {
             }
 
             if (ok) {
-                Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_WEATHER, totalCols, 0, (long) totalCols * DX12_COLUMN_BYTES);
+                Dx12RenderProf.recordWave(Dx12RenderProf.WAVE_WEATHER, visibleTotal, 0, (long) visibleTotal * DX12_COLUMN_BYTES);
                 ci.cancel();
             } else {
                 Dx12StickyPass.flushIfOpen(encoder);
@@ -230,24 +248,30 @@ public class WeatherEffectRendererGpuMixin {
     }
 
     @Unique
-    private static void dx12$packColumns(
+    private static int dx12$packColumns(
         ByteBuffer buf,
         List<WeatherEffectRenderer.ColumnInstance> cols,
         Vec3 camPos,
         float radiusSq,
         float alphaBase,
         float intensity,
-        int flags
+        int flags,
+        boolean frustumCull
     ) {
         double camX = camPos.x;
         double camY = camPos.y;
         double camZ = camPos.z;
+        int packed = 0;
         for (int i = 0, n = cols.size(); i < n; i++) {
             WeatherEffectRenderer.ColumnInstance col = cols.get(i);
             float dx = (float) (col.x() + 0.5 - camX);
             float dz = (float) (col.z() + 0.5 - camZ);
             float yMin = (float) (col.bottomY() - camY);
             float yMax = (float) (col.topY() - camY);
+            if (frustumCull && !DX12_WEATHER_FRUSTUM.testAab(
+                    dx - 0.75f, yMin, dz - 0.75f, dx + 0.75f, yMax, dz + 0.75f)) {
+                continue;
+            }
             float distSq = dx * dx + dz * dz;
             float alpha = Mth.lerp(Math.min(distSq / radiusSq, 1.0f), alphaBase, 0.5f) * intensity;
             int color = ARGB.white(alpha);
@@ -259,7 +283,9 @@ public class WeatherEffectRendererGpuMixin {
             buf.putFloat(col.vOffset());
             buf.putInt(color);
             buf.putInt(flags);
+            packed++;
         }
+        return packed;
     }
 
     @Unique

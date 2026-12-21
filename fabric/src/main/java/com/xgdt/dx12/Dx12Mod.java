@@ -37,6 +37,7 @@ public class Dx12Mod implements ClientModInitializer {
         LOGGER.info("GL4DX12 initializing");
         LOGGER.info("DX12 backend is registered via PreferredGraphicsApiMixin; "
             + "creation is driven by the vanilla backend-selection loop");
+        com.xgdt.dx12.compat.SupersededModsGuard.apply();
         offlineRenderKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
             "key.gl4dx12.offline_render", InputConstants.Type.KEYSYM, GLFW.GLFW_KEY_F10,
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("gl4dx12", "main"))));
@@ -46,6 +47,7 @@ public class Dx12Mod implements ClientModInitializer {
             }
         });
         startExitWatchdog();
+        com.xgdt.dx12.debug.Dx12DebugServer.startIfEnabled();
     }
 
     /**

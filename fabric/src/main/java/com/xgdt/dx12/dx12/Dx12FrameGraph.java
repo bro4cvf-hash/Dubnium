@@ -4,7 +4,6 @@ import com.xgdt.dx12.entity.GpuEntityManager;
 import com.xgdt.dx12.item.GpuItemManager;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
-import java.util.Map;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
@@ -20,23 +19,13 @@ public final class Dx12FrameGraph {
     public static final boolean ENABLED =
             Boolean.parseBoolean(System.getProperty("dx12.frameGraph", "true"));
 
-    private static final boolean DIAG_OVERRIDE = detectDiagOverride();
+    private static final boolean DIAG_OVERRIDE = Dx12ShaderCompiler.hasAnyDiagOverride();
 
     private static boolean prologueRanThisFrame;
     private static boolean entitiesLinkFailed;
     private static boolean scenePrologueLinkFailed;
 
     private Dx12FrameGraph() {}
-
-    private static boolean detectDiagOverride() {
-        for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && key.startsWith("DX12_DIAG_") && "1".equals(entry.getValue())) {
-                return true;
-            }
-        }
-        return false;
-    }
 
     private static boolean isEntitiesReady() {
         if (entitiesLinkFailed || !Dx12GpuEntitiesNative.isLibraryLoaded()) {

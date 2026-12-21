@@ -164,6 +164,9 @@ class ClientTickSlicerTest {
         assertTrue(ClientTickSlicer.resolveEnabled("true"));
         assertFalse(ClientTickSlicer.resolveEnabled("false"));
         assertFalse(ClientTickSlicer.resolveEnabled("0"));
+        assertFalse(ClientTickSlicer.resolveEnabled(null, false));
+        assertFalse(ClientTickSlicer.resolveEnabled("", false));
+        assertTrue(ClientTickSlicer.resolveEnabled("true", false));
 
         assertEquals(8, ClientTickSlicer.resolveSlices(null, 8));
         assertEquals(8, ClientTickSlicer.resolveSlices("bad", 8));

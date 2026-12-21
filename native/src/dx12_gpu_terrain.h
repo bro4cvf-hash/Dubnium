@@ -190,6 +190,15 @@ void renderSolidAndCutout(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* samplerObj,
     bool hasDepth, bool flipY, int width, int height);
 
+// Two-phase Hi-Z occlusion culling (SM 6.5 AS+MS only).
+bool isTwoPhaseHiZSupported();
+void renderPhase1Solid(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* samplerObj,
+    bool hasDepth, bool flipY, int width, int height);
+void renderPhase2SolidAndCutout(CommandContext* ctx,
+    Dx12Object* atlasView, Dx12Object* lightmapView, Dx12Object* samplerObj,
+    bool hasDepth, bool flipY, int width, int height);
+
 // Issue sorted translucent (pass=2) ExecuteIndirect draws (read-only depth, alpha blended).
 // Always uses the GPU-sorted indirect path (never AS+MS).
 // Restores gCtx.drawHeap / gCtx.samplerHeap and invalidates cached cmd state.

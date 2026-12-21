@@ -6,8 +6,6 @@ import java.nio.IntBuffer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import org.jspecify.annotations.Nullable;
@@ -15,8 +13,8 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.spvc.Spvc;
-import org.lwjgl.util.spvc.SpvcHlslVertexAttributeRemap;
 import org.lwjgl.util.spvc.SpvcReflectedResource;
+
 /**
  * 镜像官方 {@code com.mojang.blaze3d.vulkan.glsl.IntermediaryShaderModule}。
  *
@@ -40,13 +38,6 @@ public record Dx12IntermediaryShaderModule(
         new Dx12IntermediaryShaderModule("invalid", null, List.of(), List.of(), List.of(), List.of());
 
     /** SPIR-V 中 uniform buffer 块（bindingOffset 指向 binding decoration 的字节偏移）。 */
-    /** static 关键字后允许的字符集合（区分 static float4 与 static_cast）。 */
-    private static final java.util.Set<Character> AFTER_STATIC_ALLOWED;
-    static {
-        java.util.HashSet<Character> s = new java.util.HashSet<>();
-        s.add(' '); s.add('\t'); s.add('\n'); s.add('\r');
-        AFTER_STATIC_ALLOWED = java.util.Collections.unmodifiableSet(s);
-    }
     public record SpvUniformBuffer(String name, int bindingOffset) {
     }
 
@@ -71,22 +62,22 @@ public record Dx12IntermediaryShaderModule(
         try (MemoryStack stack = MemoryStack.stackPush()) {
             PointerBuffer pointer = stack.callocPointer(1);
             IntBuffer intReturnBuffer = stack.callocInt(1);
-            throwIfError(Spvc.spvc_context_create(pointer), "Couldn't create spvc context");
+            IntermediaryShaderHlsl.throwIfError(Spvc.spvc_context_create(pointer), "Couldn't create spvc context");
             long context = pointer.get(0);
             try {
-                throwIfError(Spvc.spvc_context_parse_spirv(context, spirv.asIntBuffer(),
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_context_parse_spirv(context, spirv.asIntBuffer(),
                     (long) (spirv.remaining() / 4), pointer), "Couldn't parse spirv");
                 long ir = pointer.get(0);
-                throwIfError(Spvc.spvc_context_create_compiler(context, 0, ir, 1, pointer),
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_context_create_compiler(context, 0, ir, 1, pointer),
                     "Couldn't create compiler");
                 long compiler = pointer.get(0);
-                throwIfError(Spvc.spvc_compiler_create_shader_resources(compiler, pointer),
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_compiler_create_shader_resources(compiler, pointer),
                     "Couldn't create resource list");
                 long spvcResources = pointer.get(0);
                 PointerBuffer countPointer = stack.callocPointer(1);
 
                 // 1 = UNIFORM_BUFFER
-                throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 1,
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 1,
                     pointer, countPointer), "Couldn't list uniform buffers");
                 long spvcList = pointer.get(0);
                 long spvcCount = countPointer.get(0);
@@ -94,12 +85,13 @@ public record Dx12IntermediaryShaderModule(
                 for (int i = 0; i < (int) spvcCount; ++i) {
                     SpvcReflectedResource resource = resources.get(i);
                     String name = resource.nameString();
-                    int bindingOffset = getDecorationOffset(compiler, resource, 33, intReturnBuffer);
+                    int bindingOffset = IntermediaryShaderHlsl.getDecorationOffset(
+                        compiler, resource, 33, intReturnBuffer);
                     uniformBuffers.add(new SpvUniformBuffer(name, bindingOffset));
                 }
 
                 // 7 = SAMPLED_IMAGE
-                throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 7,
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 7,
                     pointer, countPointer), "Couldn't list sampled images");
                 spvcList = pointer.get(0);
                 spvcCount = countPointer.get(0);
@@ -107,14 +99,15 @@ public record Dx12IntermediaryShaderModule(
                 for (int i = 0; i < (int) spvcCount; ++i) {
                     SpvcReflectedResource resource = resources.get(i);
                     String name = resource.nameString();
-                    int bindingOffset = getDecorationOffset(compiler, resource, 33, intReturnBuffer);
+                    int bindingOffset = IntermediaryShaderHlsl.getDecorationOffset(
+                        compiler, resource, 33, intReturnBuffer);
                     long typeHandle = Spvc.spvc_compiler_get_type_handle(compiler, resource.type_id());
                     int dimension = Spvc.spvc_type_get_image_dimension(typeHandle);
                     samplers.add(new SpvSampler(name, bindingOffset, dimension));
                 }
 
                 // 4 = STAGE_OUTPUT
-                throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 4,
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 4,
                     pointer, countPointer), "Couldn't list output variables");
                 spvcList = pointer.get(0);
                 spvcCount = countPointer.get(0);
@@ -122,12 +115,13 @@ public record Dx12IntermediaryShaderModule(
                 for (int i = 0; i < (int) spvcCount; ++i) {
                     SpvcReflectedResource resource = resources.get(i);
                     String name = resource.nameString();
-                    int locationOffset = getDecorationOffset(compiler, resource, 30, intReturnBuffer);
+                    int locationOffset = IntermediaryShaderHlsl.getDecorationOffset(
+                        compiler, resource, 30, intReturnBuffer);
                     outputs.add(new SpvVariable(name, locationOffset));
                 }
 
                 // 3 = STAGE_INPUT
-                throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 3,
+                IntermediaryShaderHlsl.throwIfError(Spvc.spvc_resources_get_resource_list_for_type(spvcResources, 3,
                     pointer, countPointer), "Couldn't list input variables");
                 spvcList = pointer.get(0);
                 spvcCount = countPointer.get(0);
@@ -135,7 +129,8 @@ public record Dx12IntermediaryShaderModule(
                 for (int i = 0; i < (int) spvcCount; ++i) {
                     SpvcReflectedResource resource = resources.get(i);
                     String name = resource.nameString();
-                    int locationOffset = getDecorationOffset(compiler, resource, 30, intReturnBuffer);
+                    int locationOffset = IntermediaryShaderHlsl.getDecorationOffset(
+                        compiler, resource, 30, intReturnBuffer);
                     inputs.add(new SpvVariable(name, locationOffset));
                 }
             } finally {
@@ -243,100 +238,7 @@ public record Dx12IntermediaryShaderModule(
      * 原生层随后用 d3dcompiler_47 把 HLSL 编成 vs_5_1/ps_5_1 字节码。
      */
     public String toHlsl(boolean isVertex) throws ShaderCompileException {
-        if (this.spirv == null) {
-            throw new IllegalStateException("Attempt to use invalid shader");
-        }
-        try (MemoryStack stack = MemoryStack.stackPush()) {
-            PointerBuffer pointer = stack.callocPointer(1);
-            throwIfError(Spvc.spvc_context_create(pointer), "Couldn't create spvc context");
-            long context = pointer.get(0);
-            try {
-                throwIfError(Spvc.spvc_context_parse_spirv(context, this.spirv.asIntBuffer(),
-                    (long) (this.spirv.remaining() / 4), pointer), "Couldn't parse spirv");
-                long ir = pointer.get(0);
-                throwIfError(Spvc.spvc_context_create_compiler(context, Spvc.SPVC_BACKEND_HLSL, ir, 1, pointer),
-                    "Couldn't create HLSL compiler");
-                long compiler = pointer.get(0);
-                throwIfError(Spvc.spvc_compiler_create_compiler_options(compiler, pointer),
-                    "Couldn't create compiler options");
-                long options = pointer.get(0);
-                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
-                    Spvc.SPVC_COMPILER_OPTION_HLSL_SHADER_MODEL, 51), "Couldn't set HLSL shader model");
-                // P6 修复：GLSL 的 gl_PointSize / gl_PointCoord 在 SPIRV-Cross HLSL
-                // 后端默认不支持（SPVC_ERROR_UNSUPPORTED_SPIRV）。vanilla
-                // debug_point 管线（ShaderManager 必需）在 debug_point.vsh 里写
-                // gl_PointSize = LineWidth，若不启用兼容选项则编译失败 → ShaderManager
-                // apply() 抛异常 → 资源包全部移除 → UI 黑屏。启用后 spvc 会把点大小
-                // 输出映射到 SV_PointSize / PSIZE 语义，点坐标映射为 PSIZE/语义。
-                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
-                    Spvc.SPVC_COMPILER_OPTION_HLSL_POINT_SIZE_COMPAT, 1),
-                    "Couldn't set HLSL point size compat");
-                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
-                    Spvc.SPVC_COMPILER_OPTION_HLSL_POINT_COORD_COMPAT, 1),
-                    "Couldn't set HLSL point coord compat");
-                throwIfError(Spvc.spvc_compiler_install_compiler_options(compiler, options),
-                    "Couldn't install compiler options");
-                // Fix S2：为顶点着色器输入注入 D3D12 语义，避免 spvc 后端不生成正确语义导致
-                // CreateGraphicsPipelineState E_INVALIDARG。location 0 → POSITION，其余 → TEXCOORD<n>。
-                if (isVertex && !this.inputs.isEmpty()) {
-                    int inputIdx = 0;
-                    int prevLoc = -1;
-                    for (SpvVariable input : this.inputs) {
-                        int loc = this.spirv.asIntBuffer().get(input.locationOffset());
-                        if (loc != prevLoc) {
-                            // BUG-02 fix: 语义按 SPIR-V location 分配（rebind 后 location 与顶点
-                            // 格式元素顺序一致：0→POSITION, n→TEXCOORD(n-1)），与 Dx12Device
-                            // buildVertexInputElements 的 attribLocation 对齐。原实现按反射顺序
-                            // （GLSL 声明顺序）分配，text.vsh 声明 Position,Color,UV0（格式为
-                            // Position,UV0,Color）→ Color 得 TEXCOORD0、UV0 得 TEXCOORD1，
-                            // 与 input layout 互换：TEXCOORD0 读 UV0 数据、TEXCOORD1 读 Color
-                            // 数据 → 字形采样坐标错误（GUI 文字消失/错乱）。
-                            String semantic = (loc == 0) ? "POSITION" : ("TEXCOORD" + (loc - 1));
-                            SpvcHlslVertexAttributeRemap remap = SpvcHlslVertexAttributeRemap.calloc(stack);
-                            remap.location(loc);
-                            remap.semantic(stack.UTF8(semantic));
-                            throwIfError(Spvc.spvc_compiler_hlsl_add_vertex_attribute_remap(
-                                compiler, remap, 1), "Couldn't add vertex attribute remap");
-                            ++inputIdx;
-                            prevLoc = loc;
-                        }
-                    }
-                }
-                int compileResult = Spvc.spvc_compiler_compile(compiler, pointer);
-                if (compileResult != 0) {
-                    // P6 诊断：附加 SPIRV-Cross 内部错误描述（如具体哪个 builtin/指令不支持），
-                    // 便于定位剩余管线编译失败的具体原因。
-                    String detail = Spvc.spvc_context_get_last_error_string(context);
-                    throwIfError(compileResult, "Couldn't compile HLSL"
-                        + (detail != null && !detail.isEmpty() ? ": " + detail : ""));
-                }
-                long address = pointer.get(0);
-                String hlsl = MemoryUtil.memUTF8(address);
-                // P7 诊断：打印 raw spvc 输出，确认 }}; 来自 spvc 还是注入逻辑
-                // P29：全量 HLSL dump 是同步 I/O 洪泛（每帧数千行），仅 verbose 模式输出。
-                if (Dx12Native.LOG_VERBOSE
-                        && (name.contains("gui") || name.contains("debug") || name.contains("position")
-                        || name.contains("animate") || name.contains("sprite") || name.contains("text")
-                        || name.contains("entity") || name.contains("item"))) {
-                    System.err.println("[dx12-java] [" + name + "] RAW spvc HLSL:\n" + hlsl);
-                }
-                // Fix S2：语义通过 spvc_compiler_hlsl_add_vertex_attribute_remap 在编译前注入，
-                // 确保 spvc HLSL 后端输出正确的 D3D12 语义（POSITION/TEXCOORD<n>）。
-                String result = hlsl;
-                // P7 诊断：打印 raw spvc 输出，确认语义已正确生成
-                // P27：条件同步包含 animate/sprite，确保 animate_sprite_blit 的完整 HLSL 也输出
-                // P29：同 RAW dump，全量 HLSL 仅 verbose 模式输出，避免同步 I/O 洪泛。
-                if (Dx12Native.LOG_VERBOSE
-                        && (name.contains("gui") || name.contains("debug") || name.contains("position")
-                        || name.contains("animate") || name.contains("sprite") || name.contains("text")
-                        || name.contains("entity") || name.contains("item"))) {
-                    System.err.println("[dx12-java] [" + name + "] spvc HLSL (no inject):\n" + result);
-                }
-                return result;
-            } finally {
-                Spvc.spvc_context_destroy(context);
-            }
-        }
+        return IntermediaryShaderHlsl.toHlsl(this.name, this.spirv, this.inputs, isVertex);
     }
 
     private @Nullable SpvUniformBuffer getUniformBuffer(String name) {
@@ -366,19 +268,6 @@ public record Dx12IntermediaryShaderModule(
         return null;
     }
 
-    private static void throwIfError(int result, String message) throws ShaderCompileException {
-        if (result != 0) {
-            String name = switch (result) {
-                case -1 -> "SPVC_ERROR_INVALID_SPIRV";
-                case -2 -> "SPVC_ERROR_UNSUPPORTED_SPIRV";
-                case -3 -> "SPVC_ERROR_OUT_OF_MEMORY";
-                case -4 -> "SPVC_ERROR_INVALID_ARGUMENT";
-                default -> Integer.toString(result);
-            };
-            throw new ShaderCompileException(message + " (" + name + ")");
-        }
-    }
-
     /**
      * 为单次编译创建 SPIR-V 工作副本。
      * rebind() 会原地修改 SPIR-V 的 decoration 字段，必须克隆后操作，
@@ -390,16 +279,5 @@ public record Dx12IntermediaryShaderModule(
         MemoryUtil.memCopy(this.spirv, dup);
         return new Dx12IntermediaryShaderModule(
             this.name, dup, this.uniformBuffers, this.samplers, this.outputs, this.inputs);
-    }
-
-    /** 读取 SPIR-V 二进制中某 decoration（33=BINDING / 30=LOCATION）的字节偏移。 */
-    private static int getDecorationOffset(long compiler, SpvcReflectedResource resource,
-        int decoration, IntBuffer returnBuffer) throws ShaderCompileException {
-        if (!Spvc.spvc_compiler_get_binary_offset_for_decoration(compiler, resource.id(),
-            decoration, returnBuffer)) {
-            throw new ShaderCompileException(
-                "Couldn't find byte offset for location decoration of " + resource.nameString());
-        }
-        return returnBuffer.get(0);
     }
 }

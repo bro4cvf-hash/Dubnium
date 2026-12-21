@@ -195,8 +195,14 @@ public final class Dx12AsyncContext implements AutoCloseable {
         fallbackCount.incrementAndGet();
     }
 
-    static int fallbackCount() {
-        return fallbackCount.get();
+    public static java.util.Map<String, Object> snapshotMap() {
+        Dx12AsyncContext ctx = instance;
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("enabled", ENABLED);
+        out.put("available", ctx != null && ctx.available());
+        out.put("workerCount", ctx != null ? ctx.workerCount : 0);
+        out.put("fallbackCount", fallbackCount.get());
+        return out;
     }
 
     @Override

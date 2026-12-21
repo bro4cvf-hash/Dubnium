@@ -208,10 +208,11 @@ class UploadSizingAndEmaTest {
     }
 
     @Test
-    void emaHighFpsCapsBudgetProportionallyToFrameTime() throws Exception {
+    void emaHighFpsDoesNotStarveBatchedUploads() throws Exception {
         long baseBudget = 650_000L;
         int baseUploads = 6;
         // 3665 fps => ~273 us frame time against 240 fps (4.167 ms) target.
+        // Fast frames must drain chunk upload bursts in clean batches instead of throttling to 1/frame.
         BudgetHarness h = new BudgetHarness(baseBudget, baseUploads, 240.0, true);
 
         long t = 1_000_000_000L;
@@ -220,10 +221,10 @@ class UploadSizingAndEmaTest {
             t += 273_000L;
             h.frame(t);
         }
-        assertTrue(h.budgetNs() <= 250_000L, "Expected tight high-FPS budget <= 250 us, got " + h.budgetNs());
-        assertTrue(h.budgetNs() >= h.minBudgetNs);
-        assertTrue(h.maxUploads() >= 1 && h.maxUploads() <= 2,
-                "Expected small high-FPS upload cap, got " + h.maxUploads());
+        assertTrue(h.budgetNs() >= baseBudget && h.budgetNs() <= h.maxBudgetNs,
+                "Expected healthy high-FPS batch budget, got " + h.budgetNs());
+        assertTrue(h.maxUploads() >= baseUploads && h.maxUploads() <= baseUploads * 2,
+                "Expected batched high-FPS upload cap, got " + h.maxUploads());
     }
 
     @Test

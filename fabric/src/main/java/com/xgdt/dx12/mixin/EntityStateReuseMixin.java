@@ -8,7 +8,9 @@ import net.minecraft.world.entity.Entity;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.Redirect;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
  * Wave 2E: redirects {@link EntityRenderer#createRenderState()} inside
@@ -35,6 +37,37 @@ public abstract class EntityStateReuseMixin {
             return instance.createRenderState();
         }
         return EntityStateReuse.acquireOrCreate(instance, entity);
+    }
+
+    @Inject(
+            method = "createRenderState(Lnet/minecraft/world/entity/Entity;F)Lnet/minecraft/client/renderer/entity/state/EntityRenderState;",
+            at = @At("RETURN"),
+            remap = false)
+    private void dx12_stampDepthBiasBucket(
+            Entity entity,
+            float partialTick,
+            CallbackInfoReturnable<EntityRenderState> cir) {
+        EntityRenderState state = cir.getReturnValue();
+        if (entity != null && state instanceof EntityStateReuse.EntityIdHolder holder) {
+            // Map stable entity.getId() to 1..127 (0 reserved for block entities / untagged).
+            holder.dx12_setDepthBiasBucket(Math.floorMod(entity.getId(), 127) + 1);
+        }
+    }
+
+    @Mixin(EntityRenderState.class)
+    public abstract static class EntityRenderStateIdMixin implements EntityStateReuse.EntityIdHolder {
+        @Unique
+        private int dx12_depthBiasBucket;
+
+        @Override
+        public int dx12_getDepthBiasBucket() {
+            return this.dx12_depthBiasBucket;
+        }
+
+        @Override
+        public void dx12_setDepthBiasBucket(int bucket) {
+            this.dx12_depthBiasBucket = bucket;
+        }
     }
 
     @Mixin(Entity.class)

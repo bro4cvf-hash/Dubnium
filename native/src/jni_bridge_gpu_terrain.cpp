@@ -137,6 +137,29 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_renderSolidA
         hasDepth == JNI_TRUE, flipY == JNI_TRUE, width, height);
 }
 
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_isTwoPhaseHiZSupported(
+    JNIEnv*, jclass) {
+    return gt::isTwoPhaseHiZSupported() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_renderPhase1Solid(
+    JNIEnv*, jclass, jlong ctx,
+    jlong atlasViewHandle, jlong lightmapViewHandle, jlong samplerHandle,
+    jboolean hasDepth, jboolean flipY, jint width, jint height) {
+    gt::renderPhase1Solid(toCtx(ctx),
+        toObj(atlasViewHandle), toObj(lightmapViewHandle), toObj(samplerHandle),
+        hasDepth == JNI_TRUE, flipY == JNI_TRUE, width, height);
+}
+
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_renderPhase2SolidAndCutout(
+    JNIEnv*, jclass, jlong ctx,
+    jlong atlasViewHandle, jlong lightmapViewHandle, jlong samplerHandle,
+    jboolean hasDepth, jboolean flipY, jint width, jint height) {
+    gt::renderPhase2SolidAndCutout(toCtx(ctx),
+        toObj(atlasViewHandle), toObj(lightmapViewHandle), toObj(samplerHandle),
+        hasDepth == JNI_TRUE, flipY == JNI_TRUE, width, height);
+}
+
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_renderTranslucent(
     JNIEnv*, jclass, jlong ctx,
     jlong atlasViewHandle, jlong lightmapViewHandle, jlong samplerHandle,

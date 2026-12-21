@@ -6,6 +6,9 @@ import com.xgdt.dx12.terrain.DirectTerrainMesher;
 import com.xgdt.dx12.terrain.GpuTerrainConfig;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import java.nio.ByteBuffer;
+import java.util.concurrent.atomic.AtomicBoolean;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import net.minecraft.client.renderer.SectionBufferBuilderPack;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.RenderSectionRegion;
@@ -28,17 +31,28 @@ public abstract class SectionRenderDispatcherGpuTerrainMixin {
     @Shadow
     private volatile long sectionNode;
 
+    @org.spongepowered.asm.mixin.Unique
+    private static final Logger DX12_DROP_LOGGER = LoggerFactory.getLogger("gl4dx12");
+    @org.spongepowered.asm.mixin.Unique
+    private static final AtomicBoolean DX12_LOGGED_DROP_ERROR = new AtomicBoolean();
+
     @Inject(method = "reset", at = @At("HEAD"), remap = false)
     private void dx12_gpuTerrainDropSection(CallbackInfo ci) {
         try {
             GpuTerrainManager.getInstance().removeSection(this.sectionNode);
-        } catch (Throwable ignored) {
-            // Never break vanilla section recycling.
+        } catch (Throwable t) {
+            if (DX12_LOGGED_DROP_ERROR.compareAndSet(false, true)) {
+                DX12_DROP_LOGGER.warn("GpuTerrainManager.removeSection failed during RenderSection.reset (further errors suppressed)", t);
+            }
         }
     }
 
     @Mixin(targets = "net.minecraft.client.renderer.chunk.SectionRenderDispatcher$RenderSection$CompileTask")
     public abstract static class CompileTaskMixin {
+        @org.spongepowered.asm.mixin.Unique
+        private static final Logger DX12_CAPTURE_LOGGER = LoggerFactory.getLogger("gl4dx12");
+        @org.spongepowered.asm.mixin.Unique
+        private static final AtomicBoolean DX12_LOGGED_CAPTURE_ERROR = new AtomicBoolean();
         @Redirect(
                 method = "doTask",
                 at = @At(
@@ -123,8 +137,11 @@ public abstract class SectionRenderDispatcherGpuTerrainMixin {
                         }
                     }
                 }
-            } catch (Throwable ignored) {
-                // Leave section non-resident so LevelRenderer falls back to UberAllocCache.
+            } catch (Throwable t) {
+                if (DX12_LOGGED_CAPTURE_ERROR.compareAndSet(false, true)) {
+                    DX12_CAPTURE_LOGGER.warn("GPU terrain capture failed on section {}; falling back to vanilla upload (further errors suppressed)",
+                            sectionPos, t);
+                }
             }
             return results;
         }

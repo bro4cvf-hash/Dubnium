@@ -1,7 +1,7 @@
 package com.xgdt.dx12.entity;
 
+import com.xgdt.dx12.dx12.Dx12ShaderCompiler;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
-import java.util.Map;
 
 /**
  * Runtime configuration and gating for the GPU-driven instanced entity renderer.
@@ -22,7 +22,7 @@ public final class GpuEntityConfig {
     public static final int MAX_SKIN_SLOTS = 4096;
 
     /** Diagnostic shader overrides disable the fast entity path so diagnostic colors match vanilla. */
-    private static final boolean DIAG_OVERRIDE = detectDiagEnv();
+    private static final boolean DIAG_OVERRIDE = Dx12ShaderCompiler.hasAnyDiagOverride();
 
     /** Render-thread nesting depth for {@code GameRenderer.renderItemInHand} (uses hudProjection, not world camera). */
     private static int handPassDepth = 0;
@@ -52,15 +52,5 @@ public final class GpuEntityConfig {
         } catch (Throwable ignored) {
             return true;
         }
-    }
-
-    private static boolean detectDiagEnv() {
-        for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
-            String key = entry.getKey();
-            if (key != null && key.startsWith("DX12_DIAG_") && "1".equals(entry.getValue())) {
-                return true;
-            }
-        }
-        return false;
     }
 }

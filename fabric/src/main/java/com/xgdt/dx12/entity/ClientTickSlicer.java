@@ -21,7 +21,7 @@ import java.util.function.Consumer;
  */
 public final class ClientTickSlicer<T> {
 
-    public static final boolean ENABLED = resolveEnabled(System.getProperty("dx12.tickSlicer"));
+    public static final boolean ENABLED = resolveEnabled(System.getProperty("dx12.tickSlicer"), false);
     public static final int DEFAULT_SLICES = resolveSlices(System.getProperty("dx12.tickSlices"), 8);
     public static final long DEFAULT_BUDGET_NS =
         resolveBudgetNs(System.getProperty("dx12.slicerBudgetUs"), 150L);
@@ -41,8 +41,12 @@ public final class ClientTickSlicer<T> {
     }
 
     public static boolean resolveEnabled(String prop) {
+        return resolveEnabled(prop, true);
+    }
+
+    public static boolean resolveEnabled(String prop, boolean defaultValue) {
         if (prop == null || prop.isBlank()) {
-            return true;
+            return defaultValue;
         }
         String trimmed = prop.trim();
         return !"0".equals(trimmed) && Boolean.parseBoolean(trimmed);

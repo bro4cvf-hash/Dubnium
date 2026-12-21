@@ -175,26 +175,6 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DrawIndexed(
     return JNI_TRUE;
 }
 
-// Combined native fast-path: binds VB slot 0 + IB (with offset) + DrawIndexedInstanced in 1 JNI call.
-JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12SetDrawBuffersAndDrawIndexed(
-    JNIEnv*, jclass, jlong ctx,
-    jlong vb, jlong vbOffset, jint vbStride,
-    jlong ib, jlong ibOffset, jint indexType,
-    jint indexCount, jint firstIndex, jint baseVertex,
-    jint instanceCount, jint firstInstance) {
-    std::string& err = tlErr;
-    err.clear();
-    if (!setDrawBuffersAndDrawIndexed(toCtx(ctx),
-            toObject(vb), vbOffset, vbStride,
-            toObject(ib), ibOffset, indexType,
-            (UINT)indexCount, (INT)firstIndex, (INT)baseVertex,
-            (UINT)instanceCount, (UINT)firstInstance, err)) {
-        logFail("dx12SetDrawBuffersAndDrawIndexed", err);
-        return JNI_FALSE;
-    }
-    return JNI_TRUE;
-}
-
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12Draw(
     JNIEnv*, jclass, jlong ctx, jint vertexCount, jint instanceCount,
     jint firstVertex, jint firstInstance) {
