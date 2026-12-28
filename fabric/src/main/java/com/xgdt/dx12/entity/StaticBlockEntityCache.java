@@ -21,8 +21,8 @@ import org.joml.Matrix4fc;
  */
 public final class StaticBlockEntityCache {
 
-    public static final int MAX_ENTRIES = 16384;
-    public static final int MAX_PENDING = 4096;
+    public static final int MAX_ENTRIES = 65536;
+    public static final int MAX_PENDING = 8192;
     public static final int MAX_PARTS_PER_BE = 64;
     public static final int PART_BYTES = GpuEntityManager.PART_INSTANCE_BYTES;
     public static final long DECORATED_POT_SETTLE_TICKS = 20L;
@@ -81,6 +81,7 @@ public final class StaticBlockEntityCache {
         public final float[] baseTx, baseTy, baseTz;
         boolean valid = true;
         Object neighborChest, neighborState;
+        StaticBlockEntitySectionBatch sectionBatch;
         long selfSectionKey, neighborSectionKey, lastAccessFrame;
         int selfLightGen, neighborLightGen;
 
@@ -157,7 +158,6 @@ public final class StaticBlockEntityCache {
         return !hasWobbleStyle || wobbleStartedAtTick == 0L || (gameTime - wobbleStartedAtTick) >= DECORATED_POT_SETTLE_TICKS;
     }
     public static boolean canCommitLightKey(int lookupLight, int submitLight) { return lookupLight == submitLight; }
-
     public static void subtractOrigin(byte[] records, int partCount, float ox, float oy, float oz) {
         for (int i = 0; i < partCount; i++) {
             int base = i * PART_BYTES;
@@ -166,27 +166,22 @@ public final class StaticBlockEntityCache {
             putFloatLE(records, base + OFF_M23, getFloatLE(records, base + OFF_M23) - oz);
         }
     }
-
     public static float getFloatLE(byte[] buf, int off) {
-        int bits = (buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8)
-            | ((buf[off + 2] & 0xFF) << 16) | ((buf[off + 3] & 0xFF) << 24);
-        return Float.intBitsToFloat(bits);
+        return Float.intBitsToFloat((buf[off] & 0xFF) | ((buf[off + 1] & 0xFF) << 8)
+            | ((buf[off + 2] & 0xFF) << 16) | ((buf[off + 3] & 0xFF) << 24));
     }
-
     public static void putFloatLE(byte[] buf, int off, float value) {
         int bits = Float.floatToRawIntBits(value);
         buf[off] = (byte) (bits & 0xFF); buf[off + 1] = (byte) ((bits >>> 8) & 0xFF);
         buf[off + 2] = (byte) ((bits >>> 16) & 0xFF); buf[off + 3] = (byte) ((bits >>> 24) & 0xFF);
     }
 
-    public int size() { return this.store.size(); }
-    public int getChunkCount() { return this.store.getChunkCount(); }
-    public int getStoreEpoch() { return this.store.getStoreEpoch(); }
+    public int size() { return this.store.size(); } public int getChunkCount() { return this.store.getChunkCount(); } public int getStoreEpoch() { return this.store.getStoreEpoch(); }
     public boolean invalidate(long posKey) { return this.store.invalidate(posKey); }
-    public int evictChunk(int chunkX, int chunkZ) { return this.store.evictChunk(chunkX, chunkZ); }
-    public boolean evictOldestEntry() { return this.store.evictOldestEntry(); }
-    void ensureCapacityFor(long posKey) { this.store.ensureCapacityFor(posKey); }
-    public void clear() { this.store.clear(); this.capture.clearPending(this == INSTANCE); }
+    public void onBlockEntityRemoved(CachedEntry entry) { this.store.enqueueRemoval(entry); } public void invalidatePosLater(long posKey) { this.store.enqueueRemovedPos(posKey); }
+    public void evictChunkLater(int cx, int cz) { this.store.enqueueEvictChunk(cx, cz); } public void flushPendingNativeSync(GpuEntityManager mgr) { this.store.flushPendingNativeSync(mgr, (Level) this.currentLevel); }
+    public int evictChunk(int chunkX, int chunkZ) { return this.store.evictChunk(chunkX, chunkZ); } public boolean evictOldestEntry() { return this.store.evictOldestEntry(); }
+    void ensureCapacityFor(long posKey) { this.store.ensureCapacityFor(posKey); } public void clear() { this.store.clear(); this.capture.clearPending(this == INSTANCE); }
     public CachedEntry getMatching(long posKey, Object blockState, int lightPacked, boolean xmasFlag, int epoch) {
         return this.store.getMatching(posKey, blockState, lightPacked, xmasFlag, epoch, this.lastFrameSerial);
     }
@@ -222,6 +217,7 @@ public final class StaticBlockEntityCache {
             return;
         }
         if (this.lastFrameSerial != frameSerial) {
+            this.store.drainPendingRemovals();
             this.capture.clearPending(this == INSTANCE);
             this.lastFrameSerial = frameSerial;
             this.lastSecKey = Long.MIN_VALUE;
@@ -253,9 +249,7 @@ public final class StaticBlockEntityCache {
         Level level = blockEntity.getLevel();
         if (level == null) return false;
         if (this.currentLevel != level) { clear(); this.currentLevel = level; }
-        int epoch = mgr.getCacheEpoch();
-        long frameSerial = mgr.getFrameSerial();
-        syncFrameAndEpoch(frameSerial, epoch);
+        int epoch = mgr.getCacheEpoch(); long frameSerial = mgr.getFrameSerial(); syncFrameAndEpoch(frameSerial, epoch);
 
         BlockPos pos = blockEntity.getBlockPos();
         long posKey = pos.asLong();
@@ -265,6 +259,20 @@ public final class StaticBlockEntityCache {
         CachedEntry fast = tryFastHolderHit(holder, blockEntity, level, pos, posKey, state, partialTick, epoch, fastLight);
         if (fast != null) {
             this.statHits++;
+            StaticBlockEntitySectionBatch batch = fast.sectionBatch;
+            if (batch != null) {
+                if (batch.ensureNativeUploaded(mgr)) {
+                    batch.lastEmitFrame = frameSerial;
+                    return true;
+                }
+                if (batch.lastEmitFrame == frameSerial && !batch.dirty) return true;
+                if (batch.rebuildIfDirty() && mgr.emitSectionBatch(batch,
+                        (float) (batch.ox - cameraPos.x), (float) (batch.oy - cameraPos.y), (float) (batch.oz - cameraPos.z))) {
+                    batch.lastEmitFrame = frameSerial;
+                    this.statEmittedParts += batch.partCount;
+                    return true;
+                }
+            }
             this.statEmittedParts += fast.partCount;
             return mgr.emitPrebakedEntry(fast, (float) (fast.wx - cameraPos.x), (float) (fast.wy - cameraPos.y), (float) (fast.wz - cameraPos.z));
         }
@@ -279,6 +287,10 @@ public final class StaticBlockEntityCache {
         if (hit != null) {
             if (holder != null) holder.dx12$setStaticBeEntry(hit);
             this.statHits++;
+            StaticBlockEntitySectionBatch b = hit.sectionBatch;
+            if (b != null && (b.ensureNativeUploaded(mgr) || (b.lastEmitFrame == frameSerial && !b.dirty))) {
+                b.lastEmitFrame = frameSerial; return true;
+            }
             this.statEmittedParts += hit.partCount;
             return mgr.emitPrebakedEntry(hit, (float) (hit.wx - cameraPos.x), (float) (hit.wy - cameraPos.y), (float) (hit.wz - cameraPos.z));
         }
@@ -308,15 +320,12 @@ public final class StaticBlockEntityCache {
     public void onBlockEntitySubmit(BlockEntityRenderState state, PoseStack poseStack, Vec3 cameraPos) {
         this.capture.onBlockEntitySubmit(state, poseStack, cameraPos, this.lastFrameSerial, this.cachedEpoch);
     }
-
     public boolean beginModelCapture(Matrix4fc submitPose) {
         return this.capture.beginModelCapture(submitPose, this == INSTANCE, this.lastFrameSerial, this.cachedEpoch);
     }
-
     public void recordCapturedPart(ByteBuffer src, int srcOffset, int pass) {
         this.capture.recordCapturedPart(src, srcOffset, pass);
     }
-
     public void finishModelCapture(boolean success) {
         this.capture.finishModelCapture(success, this == INSTANCE, this.lastFrameSerial, this.cachedEpoch);
     }

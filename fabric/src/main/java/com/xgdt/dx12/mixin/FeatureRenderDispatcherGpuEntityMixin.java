@@ -50,7 +50,7 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
             SubmitNodeStorage submitNodeStorage,
             CallbackInfoReturnable<FeatureRenderDispatcher.PreparedFrame> cir) {
         try {
-            if (!GpuEntityConfig.shouldUseGpuEntities()) {
+            if (!GpuEntityConfig.shouldUseGpuEntities() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                 return;
             }
             GpuEntityManager mgr = GpuEntityManager.getInstance();
@@ -101,14 +101,20 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
         @Inject(method = "executeSolid", at = @At("RETURN"), remap = false)
         private void dx12_gpuEntitiesFlushSolid(CallbackInfo ci) {
             try {
-                if (!GpuEntityConfig.shouldUseGpuEntities()) {
+                if (!GpuEntityConfig.shouldUseGpuEntities() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
                 GpuEntityManager mgr = GpuEntityManager.getInstance();
+                boolean isWorldStatic = mgr.consumeWorldStaticDraw();
+                boolean hasStatic = false;
+                if (isWorldStatic) {
+                    com.xgdt.dx12.entity.StaticBlockEntityCache.getInstance().flushPendingNativeSync(mgr);
+                    hasStatic = mgr.hasStaticSections();
+                }
                 boolean hasSolid = mgr.getSolidCount() > 0;
                 boolean hasCutout = mgr.getCutoutCount() > 0;
                 boolean hasCutoutCull = mgr.getCutoutCullCount() > 0;
-                if (!hasSolid && !hasCutout && !hasCutoutCull) {
+                if (!hasSolid && !hasCutout && !hasCutoutCull && !hasStatic) {
                     return;
                 }
 
@@ -156,6 +162,12 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
 
                 if (Dx12StickyPass.ensure(encoder, colorTex.handle(), depthHandle, rt.width, rt.height)) {
                     try {
+                        if (hasStatic) {
+                            var camPos = camera.position();
+                            mgr.renderStaticSections(
+                                    cmdCtx, camPos.x, camPos.y, camPos.z,
+                                    lightmapHandle, hasDepth, flipY, rt.width, rt.height);
+                        }
                         if (hasSolid) {
                             mgr.renderCapturedPass(
                                     cmdCtx, GpuEntityManager.PASS_SOLID,
@@ -187,7 +199,7 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
         @Inject(method = "executeTranslucent", at = @At("RETURN"), remap = false)
         private void dx12_gpuEntitiesFlushTranslucent(CallbackInfo ci) {
             try {
-                if (!GpuEntityConfig.shouldUseGpuEntities()) {
+                if (!GpuEntityConfig.shouldUseGpuEntities() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
                 GpuEntityManager mgr = GpuEntityManager.getInstance();

@@ -154,7 +154,7 @@ bool createPipelines(ID3D12Device2* dev2) {
                     streamDesc.SizeInBytes = sizeof(stream);
                     streamDesc.pPipelineStateSubobjectStream = &stream;
 
-                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_univ_rs_v3";
+                    static constexpr const char* kMeshRsId = "gpu_terrain_mesh_univ_rs_v4";
                     const uint32_t variantTag = static_cast<uint32_t>(
                         (pass << 3) | (hasDepth << 2) | (revZ << 1) | flipY);
                     const psocache::Key128 psoKey = psocache::computePipelineStreamKey(

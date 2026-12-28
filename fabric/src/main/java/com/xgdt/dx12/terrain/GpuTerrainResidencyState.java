@@ -40,11 +40,18 @@ final class GpuTerrainResidencyState {
     double prevCamX = Double.NaN;
     double prevCamY = Double.NaN;
     double prevCamZ = Double.NaN;
+    // Always updated in flushAndCull() regardless of Hi-Z state so upload
+    // distance prioritization never stalls on cold start or with Hi-Z disabled.
+    double uploadCamX = Double.NaN;
+    double uploadCamY = Double.NaN;
+    double uploadCamZ = Double.NaN;
     String lastInitError = "";
 
     final ByteBuffer descStaging =
             ByteBuffer.allocateDirect(GpuTerrainConstants.DESC_SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN);
     final MemorySegment descStagingSeg = MemorySegment.ofBuffer(descStaging);
+
+    final GpuTerrainGraphVis graphVis = new GpuTerrainGraphVis();
 
     void resetHiZState() {
         hizBuiltOnce = false;
@@ -56,6 +63,13 @@ final class GpuTerrainResidencyState {
         lastHizHeight = 0;
         lastHizDepthHandle = 0L;
         prevCamX = Double.NaN;
+    }
+
+    void resetUploadCamera() {
+        uploadCamX = Double.NaN;
+        uploadCamY = Double.NaN;
+        uploadCamZ = Double.NaN;
+        graphVis.invalidate();
     }
 
     void resetFreeList(int count) {

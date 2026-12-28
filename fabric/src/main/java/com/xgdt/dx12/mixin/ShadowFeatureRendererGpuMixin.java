@@ -33,7 +33,7 @@ public abstract class ShadowFeatureRendererGpuMixin {
             FeatureFrameContext context,
             List<ShadowFeatureRenderer.Submit> submits,
             CallbackInfo ci) {
-        if (!GpuEntityConfig.shouldUseGpuEntities()) {
+        if (!GpuEntityConfig.shouldUseGpuEntities() || GpuEntityConfig.isOffscreenOrGuiPass()) {
             return;
         }
         if (submits == null || submits.isEmpty()) {

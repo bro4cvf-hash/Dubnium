@@ -139,6 +139,9 @@ add_library(dx12_mc SHARED
     src/gpu/entities/dx12_gpu_entities_render.cpp
     src/gpu/entities/dx12_gpu_entities_shadows.cpp
     src/gpu/entities/dx12_gpu_entities_sort.cpp
+    src/gpu/entities/dx12_gpu_entities_static.cpp
+    src/gpu/entities/dx12_gpu_entities_pose.cpp
+    src/gpu/entities/dx12_gpu_entities_cull.cpp
     src/jni/jni_bridge_gpu_entities.cpp
     src/gpu/particles/dx12_gpu_particles.cpp
     src/gpu/particles/dx12_gpu_particles_pipelines.cpp

@@ -82,6 +82,7 @@ void syncCommandListGeneration(CommandContext* ctx) {
         gState.indexState = D3D12_RESOURCE_STATE_COMMON;
         gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
         gState.shadowIdxState = D3D12_RESOURCE_STATE_COMMON;
+        gState.staticInstanceState = D3D12_RESOURCE_STATE_COMMON;
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
         gState.partInstanceCursor[slot] = 0;

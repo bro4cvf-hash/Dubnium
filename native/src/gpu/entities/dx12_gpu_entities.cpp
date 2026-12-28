@@ -330,12 +330,10 @@ void shutdown() {
     gState.useUnivRootSig = false;
     gState.useBindlessHeap = false;
     gState.useSharedWhiteTex = false;
-    gState.shadowIndexStaging.Reset();
-    gState.shadowIndexBuf.Reset();
-    gState.whiteTexStaging.Reset();
-    gState.whiteTex.Reset();
-    gState.indexArena.Reset();
-    gState.vertexArena.Reset();
+    shutdownStaticSectionsLocked();
+    gState.shadowIndexStaging.Reset(); gState.shadowIndexBuf.Reset();
+    gState.whiteTexStaging.Reset(); gState.whiteTex.Reset();
+    gState.indexArena.Reset(); gState.vertexArena.Reset();
     gState.lastCmdCtx = nullptr;
     gState.lastCmdFence = UINT64_MAX;
     gState.lastCmdSlot = UINT_MAX;

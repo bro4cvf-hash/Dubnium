@@ -2,6 +2,7 @@
   "key.category.gl4dx12.main": "GL4DX12（D3D12）",
   "key.gl4dx12.offline_render": "离线渲染（ITRP 时间累积）",
   "options.gl4dx12.category.optimizations": "优化",
+  "options.gl4dx12.category.trash_pc": "低配模式",
   "options.gl4dx12.category.animations": "动画",
   "options.gl4dx12.category.particles": "粒子",
   "options.gl4dx12.category.details": "细节",

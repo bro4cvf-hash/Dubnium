@@ -86,6 +86,14 @@ struct TerrainState {
     bool hasValidPrevVis = false;
     uint32_t visParity = 0;
     bool visUavDescValid[kFrameSlots] = {};
+    // Per-slot CPU-updated cave-graph visibility bitmask (1 bit/section slot, UPLOAD heap)
+    ComPtr<ID3D12Resource> graphVisBuf[kFrameSlots];
+    uint32_t* graphVisPtr[kFrameSlots] = {};
+    uint32_t graphVisWordCount = 0;
+    uint64_t graphVisHash = 0;
+    uint64_t graphVisRevision = 0;
+    uint64_t lastCullGraphVisRev = UINT64_MAX;
+    uint64_t graphVisSlotRev[kFrameSlots] = {};
 
     // Persistent GPU resources
     bool sharedTerrain = false;
@@ -201,6 +209,7 @@ struct TerrainState {
     DXGI_FORMAT hizCachedDepthFmt[kFrameSlots] = {};
     bool cullStaticDescValid[kFrameSlots] = {};
     ID3D12Resource* cullCachedHizRes[kFrameSlots] = {};
+    ID3D12Resource* cullCachedGraphVisRes[kFrameSlots] = {};
     UINT transientTableCursor[kFrameSlots] = {};
     MeshPassDescCache meshPassCache[kFrameSlots][kMaxTransientPassTables] = {};
 };
@@ -248,6 +257,7 @@ bool ensureHiZTexture(ID3D12Device* dev, int w, int h);
 void ensureIndexBufferReadyLocked(CommandContext* ctx);
 bool initSectionIdBufferLocked(ID3D12Device* dev);
 void clearCountsForEmptySceneLocked(CommandContext* ctx);
+bool initGraphVisBuffersLocked(ID3D12Device* dev, uint32_t visWords, uint64_t visBytes);
 void ensureCullDescriptorsLocked(ID3D12Device* dev, UINT slot);
 void dispatchTranslucentSortLocked(ID3D12GraphicsCommandList* list, UINT slot, int transUpperBound);
 

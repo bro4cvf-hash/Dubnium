@@ -28,6 +28,7 @@ public final class ModelFeatureCaptureHelper {
         if (!RenderTypeMetaCache.HANDLES_READY
                 || texMgr == null
                 || GpuEntityConfig.isInHandPass()
+                || GpuEntityConfig.isOffscreenOrGuiPass()
                 || !GpuEntityConfig.shouldUseGpuEntities()) {
             return null;
         }

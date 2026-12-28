@@ -13,6 +13,7 @@ import com.xgdt.dx12.shaderpack.ShaderPackManager;
  *   <li>{@code -Ddx12.gpuTerrain20B} (default {@code false})</li>
  *   <li>{@code -Ddx12.gpuTerrainHiZ} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainBucketCull} (default {@code true})</li>
+ *   <li>{@code -Ddx12.gpuTerrainGraphCull} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainMatDowngrade} (default {@code true})</li>
  *   <li>{@code -Ddx12.gpuTerrainSkipVanillaReupload} (default {@code true})</li>
  *   <li>{@code -Ddx12.directMesher} (default {@code true})</li>
@@ -26,6 +27,7 @@ public final class GpuTerrainConfig {
     private static final boolean USE_20_BYTE_VERTS = getBoolProp("dx12.gpuTerrain20B", false);
     private static final boolean HIZ_ENABLED = getBoolProp("dx12.gpuTerrainHiZ", true);
     private static final boolean BUCKET_CULL_ENABLED = getBoolProp("dx12.gpuTerrainBucketCull", true);
+    private static final boolean GRAPH_CULL_ENABLED = getBoolProp("dx12.gpuTerrainGraphCull", true);
     private static final boolean MAT_DOWNGRADE_ENABLED = getBoolProp("dx12.gpuTerrainMatDowngrade", true);
     private static final boolean SKIP_VANILLA_REUPLOAD = getBoolProp("dx12.gpuTerrainSkipVanillaReupload", true);
     private static final boolean DIRECT_MESHER_ENABLED = getBoolProp("dx12.directMesher", true);
@@ -53,6 +55,10 @@ public final class GpuTerrainConfig {
 
     public static boolean isBucketCullEnabled() {
         return BUCKET_CULL_ENABLED;
+    }
+
+    public static boolean isGraphCullEnabled() {
+        return GRAPH_CULL_ENABLED;
     }
 
     public static boolean isMaterialDowngradeEnabled() {

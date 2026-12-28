@@ -36,6 +36,7 @@ final class VideoSettingsTypes {
         QUALITY("options.video.quality.header", "质量", "Quality", "质量", "Quality", GlassUiAtlas.Icon.SLIDERS, 0),
         UPSCALING(null, "图形增强", "Graphics Enhancements", "增强", "Upscaling", GlassUiAtlas.Icon.SPARKLES, 0),
         OPTIMIZATIONS("options.gl4dx12.category.optimizations", "优化", "Optimizations", "优化", "Optimize", GlassUiAtlas.Icon.ZAP, 0),
+        TRASH_PC("options.gl4dx12.category.trash_pc", "低配模式", "Trash PC", "低配", "Trash PC", GlassUiAtlas.Icon.CHIP, 0),
         ANIMATIONS("options.gl4dx12.category.animations", "动画", "Animations", "动画", "Animations", GlassUiAtlas.Icon.WAVE, 1),
         PARTICLES("options.gl4dx12.category.particles", "粒子", "Particles", "粒子", "Particles", GlassUiAtlas.Icon.DOTS, 1),
         DETAILS("options.gl4dx12.category.details", "细节", "Details", "细节", "Details", GlassUiAtlas.Icon.LAYERS, 1),

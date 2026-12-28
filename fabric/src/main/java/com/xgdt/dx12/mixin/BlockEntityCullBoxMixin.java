@@ -2,10 +2,15 @@ package com.xgdt.dx12.mixin;
 
 import com.xgdt.dx12.cull.BlockEntityCullBox;
 import com.xgdt.dx12.entity.StaticBlockEntityCache;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.phys.AABB;
 import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
  * Stores a flat {@code (AABB box, int epoch)} culling-box cache slot directly on
@@ -18,6 +23,9 @@ import org.spongepowered.asm.mixin.Unique;
  */
 @Mixin(value = BlockEntity.class, remap = false)
 public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Holder, StaticBlockEntityCache.EntryHolder {
+    @Shadow
+    protected Level level;
+
     @Unique
     private AABB dx12$cullBox;
 
@@ -25,7 +33,7 @@ public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Hold
     private int dx12$cullBoxEpoch;
 
     @Unique
-    private StaticBlockEntityCache.CachedEntry dx12$staticBeEntry;
+    private volatile StaticBlockEntityCache.CachedEntry dx12$staticBeEntry;
 
     @Override
     @Unique
@@ -56,5 +64,27 @@ public abstract class BlockEntityCullBoxMixin implements BlockEntityCullBox.Hold
     @Unique
     public void dx12$setStaticBeEntry(StaticBlockEntityCache.CachedEntry entry) {
         this.dx12$staticBeEntry = entry;
+    }
+
+    @Inject(method = "setRemoved", at = @At("HEAD"))
+    private void dx12$onSetRemoved(CallbackInfo ci) {
+        if (this.level != null && this.level.isClientSide()) {
+            StaticBlockEntityCache.CachedEntry e = this.dx12$staticBeEntry;
+            if (e != null) {
+                this.dx12$staticBeEntry = null;
+                StaticBlockEntityCache.getInstance().onBlockEntityRemoved(e);
+            }
+        }
+    }
+
+    @Inject(method = "setBlockState", at = @At("HEAD"))
+    private void dx12$onSetBlockState(CallbackInfo ci) {
+        if (this.level != null && this.level.isClientSide()) {
+            StaticBlockEntityCache.CachedEntry e = this.dx12$staticBeEntry;
+            if (e != null) {
+                this.dx12$staticBeEntry = null;
+                StaticBlockEntityCache.getInstance().onBlockEntityRemoved(e);
+            }
+        }
     }
 }

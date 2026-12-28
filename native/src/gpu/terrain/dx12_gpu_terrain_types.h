@@ -24,8 +24,8 @@ inline constexpr uint32_t kSharedIndexCount = kMaxQuadsPerSectionBucket * 6;
 inline constexpr UINT kFrameSlots = 4;
 inline constexpr UINT kHiZMipMax = 14;
 inline constexpr UINT kMaxFrameUniformsPerSlot = 32;
-inline constexpr UINT kMaxTransientPassTables = 19;
-inline constexpr UINT kTransientTableStride = 6;
+inline constexpr UINT kMaxTransientPassTables = 16;
+inline constexpr UINT kTransientTableStride = 7;
 inline constexpr UINT kDescriptorsPerSlot = 160;
 inline constexpr UINT kStagingSlotBytes = 16 * 1024 * 1024;  // 16 MB per slot
 inline constexpr uint64_t kOverflowPoolMaxBytes = 64ull * 1024 * 1024;  // 64 MB pooled overflow cap
@@ -38,22 +38,22 @@ static_assert(kSortFastN == 2048u, "HLSL bitonic sort shaders assume kSortN == 2
 //   [0..8]    Hi-Z Pass 1: t0 depthTex, u0..u5 mip 0..5, u6..u7 dummy UAV
 //   [9..17]   Hi-Z Pass 2: t0 mip 5, u0..u7 mip 6..13 (unused slots dummy UAV)
 //   [18..26]  Hi-Z >4K fallback: t0 src mip, u0 dst mip, u1..u7 dummy UAV
-//   [28..34]  Cull pass: t0 sections, t1 hiz, u0 solidArgs, u1 cutoutArgs,
+//   [27..34]  Cull pass: t0 sections, t1 hiz, t2 graphVis, u0 solidArgs, u1 cutoutArgs,
 //             u2 counts (3 raw uints), u3 translucentArgs, u4 translucentSortKeys
 //   [35]      Clear UAV slot for count buffer (shader-visible)
 //   [36..39]  Translucent sort pass: t0 translucentArgs, t1 counts,
 //             u0 translucentSortedArgs, u1 translucentSortKeys (in-place UAV)
-//   [40..153] Transient pass tables: 19 * 6 contiguous SRVs per pass call
-//             (indirect uses t0..t2; mesh shader uses t0..t5 including gPrevVis)
-//   [154..155] Two-phase Hi-Z visibility bitfield UAVs (visBitsBuf[0], visBitsBuf[1])
+//   [40..151] Transient pass tables: 16 * 7 contiguous SRVs per pass call
+//             (indirect uses t0..t2; mesh shader uses t0..t6 including gPrevVis, gGraphVis)
+//   [152..153] Two-phase Hi-Z visibility bitfield UAVs (visBitsBuf[0], visBitsBuf[1])
 inline constexpr UINT kDescBaseHiZPass1 = 0;
 inline constexpr UINT kDescBaseHiZPass2 = 9;
 inline constexpr UINT kDescBaseHiZFallback = 18;
-inline constexpr UINT kDescBaseCull = kHiZMipMax * 2;                 // 28
-inline constexpr UINT kDescSlotCountClear = kDescBaseCull + 7;        // 35
+inline constexpr UINT kDescBaseCull = 27;
+inline constexpr UINT kDescSlotCountClear = kDescBaseCull + 8;        // 35
 inline constexpr UINT kDescBaseSort = kDescSlotCountClear + 1;        // 36
 inline constexpr UINT kDescBaseTransient = kDescBaseSort + 4;         // 40
-inline constexpr UINT kDescSlotVisUav = kDescBaseTransient + kMaxTransientPassTables * kTransientTableStride; // 154
+inline constexpr UINT kDescSlotVisUav = kDescBaseTransient + kMaxTransientPassTables * kTransientTableStride; // 152
 static_assert(kDescSlotVisUav + 2 <= kDescriptorsPerSlot,
     "Descriptor layout overflows kDescriptorsPerSlot");
 static_assert(kFrameSlots * kDescriptorsPerSlot <= scene::kBindlessTerrainCount,
@@ -103,6 +103,7 @@ struct MeshPassDescCache {
     ID3D12Resource* hizRes = nullptr;
     UINT hizMips = 0;
     ID3D12Resource* prevVisRes = nullptr;
+    ID3D12Resource* graphVisRes = nullptr;
     // Wave 5B: cached atlas/lightmap SRV handles (plus backing resource identity)
     // for both mesh (t3/t4) and indirect (t1/t2) tables to skip redundant copies.
     uint64_t meshAtlasCpuPtr = 0;

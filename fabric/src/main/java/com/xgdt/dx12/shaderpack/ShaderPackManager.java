@@ -39,6 +39,7 @@ public final class ShaderPackManager {
     private boolean enabled;
     private String activeId = "";
     private ShaderPack active;
+    private boolean activeHasRaytracePass;
     private String lastError = "";
 
     private ShaderPackManager() {
@@ -61,6 +62,11 @@ public final class ShaderPackManager {
 
     public boolean isEnabled() {
         return this.enabled && this.active != null;
+    }
+
+    /** 当前启用的光影包是否包含已启用的 raytrace pass（加载时缓存，零分配）。 */
+    public boolean hasRaytracePass() {
+        return this.enabled && this.active != null && this.activeHasRaytracePass;
     }
 
     public void setEnabled(boolean enabled) {
@@ -117,6 +123,7 @@ public final class ShaderPackManager {
         }
         try {
             this.active = ShaderPack.open(path);
+            this.activeHasRaytracePass = detectRaytracePass(this.active);
             LOGGER.info("[shaderpack] 已加载 {} ({} 个 pass) <- {}",
                 this.active.displayName(), this.active.manifest().passes().size(),
                 path.toAbsolutePath());
@@ -131,6 +138,16 @@ public final class ShaderPackManager {
             this.active.close();
             this.active = null;
         }
+        this.activeHasRaytracePass = false;
+    }
+
+    private static boolean detectRaytracePass(ShaderPack pack) {
+        for (ShaderPackManifest.Pass pass : pack.manifest().passes()) {
+            if (pass.enabled() && pass.isRaytrace()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private Path findById(String id) {

@@ -40,7 +40,7 @@ void renderShadows(CommandContext* ctx,
         markSlotUsed(slot);
 
         UINT passIdx = gState.frameDescCursor[slot];
-        if (passIdx >= kMaxFramePasses) {
+        if (passIdx >= kStaticPassIdx) {
             setErr("gpu_entities frame descriptor passes exhausted for frame slot (shadows)");
             return;
         }

@@ -131,6 +131,7 @@ void resetDescriptorCachesLocked() {
         gState.hizCachedDepthFmt[s] = DXGI_FORMAT_UNKNOWN;
         gState.cullStaticDescValid[s] = false;
         gState.cullCachedHizRes[s] = nullptr;
+        gState.cullCachedGraphVisRes[s] = nullptr;
         gState.visUavDescValid[s] = false;
         gState.transientTableCursor[s] = 0;
         for (UINT t = 0; t < kMaxTransientPassTables; ++t) {
@@ -219,6 +220,11 @@ void shutdown() {
     }
 
     for (UINT i = 0; i < kFrameSlots; ++i) {
+        if (gState.graphVisBuf[i] && gState.graphVisPtr[i]) {
+            gState.graphVisBuf[i]->Unmap(0, nullptr);
+        }
+        gState.graphVisPtr[i] = nullptr;
+        gState.graphVisBuf[i].Reset();
         if (gState.frameUniformBuf[i] && gState.frameUniformPtr[i]) {
             gState.frameUniformBuf[i]->Unmap(0, nullptr);
         }
@@ -284,6 +290,11 @@ void shutdown() {
     gState.visBitsState[1] = D3D12_RESOURCE_STATE_COMMON;
     gState.hasValidPrevVis = false;
     gState.visParity = 0;
+    gState.graphVisWordCount = 0;
+    gState.graphVisHash = 0;
+    gState.graphVisRevision = 0;
+    gState.lastCullGraphVisRev = UINT64_MAX;
+    std::memset(gState.graphVisSlotRev, 0, sizeof(gState.graphVisSlotRev));
     gState.countBuffer.Reset();
     gState.translucentSortKeys.Reset();
     gState.translucentSortedArgBuffer.Reset();

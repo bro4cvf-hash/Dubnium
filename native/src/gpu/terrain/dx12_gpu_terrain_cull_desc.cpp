@@ -40,6 +40,25 @@ void clearCountsForEmptySceneLocked(CommandContext* ctx) {
     }
 }
 
+bool initGraphVisBuffersLocked(ID3D12Device* dev, uint32_t visWords, uint64_t visBytes) {
+    D3D12_RANGE noRead{ 0, 0 };
+    for (UINT i = 0; i < kFrameSlots; ++i) {
+        gState.graphVisBuf[i] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, visBytes,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_terrain_graph_vis");
+        if (!gState.graphVisBuf[i]) return false;
+        void* gp = nullptr;
+        if (FAILED(gState.graphVisBuf[i]->Map(0, &noRead, &gp))) return false;
+        gState.graphVisPtr[i] = static_cast<uint32_t*>(gp);
+        std::memset(gp, 0xFF, static_cast<size_t>(visBytes));
+    }
+    gState.graphVisWordCount = visWords;
+    gState.graphVisHash = 0;
+    gState.graphVisRevision = 0;
+    gState.lastCullGraphVisRev = UINT64_MAX;
+    std::memset(gState.graphVisSlotRev, 0, sizeof(gState.graphVisSlotRev));
+    return true;
+}
+
 void ensureCullDescriptorsLocked(ID3D12Device* dev, UINT slot) {
     if (!gState.cullStaticDescValid[slot]) {
         D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -55,28 +74,28 @@ void ensureCullDescriptorsLocked(ID3D12Device* dev, UINT slot) {
         argUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         argUav.Buffer.NumElements = gState.maxSolidArgs;
         argUav.Buffer.StructureByteStride = sizeof(GpuTerrainDrawCmd);
-        dev->CreateUnorderedAccessView(gState.solidArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 2));
+        dev->CreateUnorderedAccessView(gState.solidArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 3));
 
         argUav.Buffer.NumElements = gState.maxCutoutArgs;
-        dev->CreateUnorderedAccessView(gState.cutoutArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 3));
+        dev->CreateUnorderedAccessView(gState.cutoutArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 4));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC cntUav{};
         cntUav.Format = DXGI_FORMAT_R32_TYPELESS;
         cntUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         cntUav.Buffer.NumElements = 3;
         cntUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        dev->CreateUnorderedAccessView(gState.countBuffer.Get(), nullptr, &cntUav, descCpu(slot, kDescBaseCull + 4));
+        dev->CreateUnorderedAccessView(gState.countBuffer.Get(), nullptr, &cntUav, descCpu(slot, kDescBaseCull + 5));
         dev->CreateUnorderedAccessView(gState.countBuffer.Get(), nullptr, &cntUav, descCpu(slot, kDescSlotCountClear));
 
         argUav.Buffer.NumElements = gState.maxTranslucentArgs;
-        dev->CreateUnorderedAccessView(gState.translucentArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 5));
+        dev->CreateUnorderedAccessView(gState.translucentArgBuffer.Get(), nullptr, &argUav, descCpu(slot, kDescBaseCull + 6));
 
         D3D12_UNORDERED_ACCESS_VIEW_DESC keyUav{};
         keyUav.Format = DXGI_FORMAT_UNKNOWN;
         keyUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
         keyUav.Buffer.NumElements = gState.sortKeyCapacity;
         keyUav.Buffer.StructureByteStride = sizeof(uint32_t) * 2u;
-        dev->CreateUnorderedAccessView(gState.translucentSortKeys.Get(), nullptr, &keyUav, descCpu(slot, kDescBaseCull + 6));
+        dev->CreateUnorderedAccessView(gState.translucentSortKeys.Get(), nullptr, &keyUav, descCpu(slot, kDescBaseCull + 7));
 
         // Translucent sort descriptor table [t0=rawArgs, t1=counts, u0=sortedArgs, u1=sortKeys]
         D3D12_SHADER_RESOURCE_VIEW_DESC rawArgSrv{};
@@ -108,6 +127,16 @@ void ensureCullDescriptorsLocked(ID3D12Device* dev, UINT slot) {
         hizSrv.Texture2D.MipLevels = gState.hizMipCount;
         dev->CreateShaderResourceView(gState.hizTex.Get(), &hizSrv, descCpu(slot, kDescBaseCull + 1));
         gState.cullCachedHizRes[slot] = gState.hizTex.Get();
+    }
+    if (gState.graphVisBuf[slot] && gState.cullCachedGraphVisRes[slot] != gState.graphVisBuf[slot].Get()) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC gsrv{};
+        gsrv.Format = DXGI_FORMAT_UNKNOWN;
+        gsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        gsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        gsrv.Buffer.NumElements = std::max(1u, gState.graphVisWordCount);
+        gsrv.Buffer.StructureByteStride = sizeof(uint32_t);
+        dev->CreateShaderResourceView(gState.graphVisBuf[slot].Get(), &gsrv, descCpu(slot, kDescBaseCull + 2));
+        gState.cullCachedGraphVisRes[slot] = gState.graphVisBuf[slot].Get();
     }
 }
 

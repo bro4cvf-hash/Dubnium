@@ -47,6 +47,9 @@ cbuffer FrameCB : register(b0) {
 
 cbuffer DrawConst : register(b1) {
     uint instanceIdx;
+    float secDx;
+    float secDy;
+    float secDz;
 };
 
 struct GpuEntityVertexPull {
@@ -201,6 +204,9 @@ VSOut VSMain(VSIn input) {
 
 VSOut VSMainPull(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     GpuEntityPartInstance inst = gPartInstances[instanceIdx + iid];
+    inst.m0.w += secDx;
+    inst.m1.w += secDy;
+    inst.m2.w += secDz;
     if (vid >= inst.indexCount) {
         // Emit quiet NaN position so any padded triangle is cleanly discarded with no w=0 clip artifacts.
         float nanVal = asfloat(0x7fc00000u);
@@ -238,12 +244,7 @@ float4 shadeEntityColor(float4 col, VSOut i) {
 }
 
 float4 sampleEntityPoint(uint skinIdx, float2 uv) {
-    uint texW = 0, texH = 0;
-    gSkinTex[NonUniformResourceIndex(skinIdx)].GetDimensions(texW, texH);
-    if (texW == 0u || texH == 0u) return float4(1, 0, 1, 1);
-    int2 coord = int2(floor(uv * float2(texW, texH)));
-    coord = clamp(coord, int2(0, 0), int2(int(texW) - 1, int(texH) - 1));
-    return gSkinTex[NonUniformResourceIndex(skinIdx)].Load(int3(coord, 0));
+    return gSkinTex[NonUniformResourceIndex(skinIdx)].SampleLevel(gPointSampler, uv, 0.0);
 }
 
 float4 PSMainOpaque(VSOut i) : SV_TARGET {

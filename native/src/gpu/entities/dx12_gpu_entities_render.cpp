@@ -77,7 +77,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         }
 
         UINT passIdx = gState.frameDescCursor[slot];
-        if (passIdx >= kMaxFramePasses) {
+        if (passIdx >= kStaticPassIdx) {
             setErr("gpu_entities frame descriptor passes exhausted for frame slot");
             return;
         }
@@ -276,22 +276,26 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         UINT curBase = static_cast<UINT>(instBase);
 
         if (nSmall > 0) {
-            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
+            const uint32_t rc[4] = { curBase, 0u, 0u, 0u };
+            list->SetGraphicsRoot32BitConstants(constRootIdx, 4, rc, 0);
             list->DrawInstanced(maxSmallIdx, static_cast<UINT>(nSmall), 0, 0);
             curBase += static_cast<UINT>(nSmall);
         }
         if (nMed0 > 0) {
-            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
+            const uint32_t rc[4] = { curBase, 0u, 0u, 0u };
+            list->SetGraphicsRoot32BitConstants(constRootIdx, 4, rc, 0);
             list->DrawInstanced(maxMed0Idx, static_cast<UINT>(nMed0), 0, 0);
             curBase += static_cast<UINT>(nMed0);
         }
         if (nMed1 > 0) {
-            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
+            const uint32_t rc[4] = { curBase, 0u, 0u, 0u };
+            list->SetGraphicsRoot32BitConstants(constRootIdx, 4, rc, 0);
             list->DrawInstanced(maxMed1Idx, static_cast<UINT>(nMed1), 0, 0);
             curBase += static_cast<UINT>(nMed1);
         }
         if (nMed2 > 0) {
-            list->SetGraphicsRoot32BitConstant(constRootIdx, curBase, 0);
+            const uint32_t rc[4] = { curBase, 0u, 0u, 0u };
+            list->SetGraphicsRoot32BitConstants(constRootIdx, 4, rc, 0);
             list->DrawInstanced(maxMed2Idx, static_cast<UINT>(nMed2), 0, 0);
         }
     }

@@ -33,8 +33,17 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
     uint translucentKey = 0u;
 
     if (idx < sectionCount) {
-        GpuSectionDesc sec = gSections[idx];
-        bool visible = (sec.flags & kSecValid) != 0u;
+        uint flags = asuint(flagsRaw);
+        bool visible = true;
+        if ((flags & kFlagGraphCull) != 0u) {
+            uint gw = gGraphVis[idx >> 5u];
+            visible = (gw & (1u << (idx & 31u))) != 0u;
+        }
+        GpuSectionDesc sec = (GpuSectionDesc)0;
+        if (visible) {
+            sec = gSections[idx];
+            visible = (sec.flags & kSecValid) != 0u;
+        }
         float3 bMin = float3(0.0, 0.0, 0.0);
         float3 bMax = float3(0.0, 0.0, 0.0);
 
@@ -59,7 +68,6 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
             }
         }
 
-        uint flags = asuint(flagsRaw);
 #ifndef TRANSLUCENT_ONLY
         if (visible && isOccludedHiZ(bMin, bMax, flags)) {
             visible = false;

@@ -18,7 +18,12 @@ void ASMain(uint tid : SV_GroupThreadID, uint3 groupId : SV_GroupID) {
     uint survivingMask = 0u;
     uint numMeshlets = 0u;
 
+    uint flags = asuint(flagsRaw);
     bool testSection = (secIdx < sectionCount);
+    if (testSection && (flags & kFlagGraphCull) != 0u) {
+        uint graphWord = gGraphVis[groupId.x];
+        testSection = (graphWord & (1u << tid)) != 0u;
+    }
     if (isPhase1 || isPhase2) {
         uint prevWord = gPrevVis[groupId.x];
         bool wasVis = (prevWord & (1u << tid)) != 0u;
@@ -57,7 +62,6 @@ void ASMain(uint tid : SV_GroupThreadID, uint3 groupId : SV_GroupID) {
             }
         }
 
-        uint flags = asuint(flagsRaw);
         if (visible && !isPhase1 && isOccludedHiZ(bMin, bMax, flags)) {
             visible = false;
         }

@@ -65,8 +65,8 @@ final class VideoSettingsRenderer {
                 Dx12GlassUi.roundedRect(graphics, itemX, y, itemW,
                     VideoSettingsLayout.NAV_ITEM_HEIGHT, VideoSettingsLayout.NAV_RADIUS,
                     Dx12GlassUi.alphaMul(pal.accent, Dx12GlassUi.isDark() ? 0.16f : 0.14f));
-                Dx12GlassUi.roundedRect(graphics, itemX + 1, y + 4, 2,
-                    VideoSettingsLayout.NAV_ITEM_HEIGHT - 8, 1, pal.accent);
+                Dx12GlassUi.roundedRect(graphics, itemX + 1, y + 3, 2,
+                    VideoSettingsLayout.NAV_ITEM_HEIGHT - 6, 1, pal.accent);
             } else if (hover > 0.01f) {
                 Dx12GlassUi.roundedRect(graphics, itemX, y, itemW,
                     VideoSettingsLayout.NAV_ITEM_HEIGHT, VideoSettingsLayout.NAV_RADIUS,
@@ -75,10 +75,10 @@ final class VideoSettingsRenderer {
 
             int iconColor = selected ? pal.accent : Dx12GlassUi.lerpColor(pal.textMuted, pal.textDim, hover);
             int textColor = selected ? pal.text : Dx12GlassUi.lerpColor(pal.textDim, pal.text, hover);
-            int iconSize = 10;
-            Dx12GlassUi.drawIcon(graphics, cat.icon(), itemX + 8,
+            int iconSize = 9;
+            Dx12GlassUi.drawIcon(graphics, cat.icon(), itemX + 7,
                 y + (VideoSettingsLayout.NAV_ITEM_HEIGHT - iconSize) / 2, iconSize, iconColor);
-            graphics.text(font, cat.shortLabel(chinese), itemX + 23,
+            graphics.text(font, cat.shortLabel(chinese), itemX + 20,
                 y + (VideoSettingsLayout.NAV_ITEM_HEIGHT - font.lineHeight) / 2 + 1, textColor, false);
         }
     }
@@ -97,8 +97,8 @@ final class VideoSettingsRenderer {
         if (itemCount > 0 && (!search.isEmpty()
             || (category != Category.SHADERS && category != Category.DX_SUPPORT))) {
             String countStr = Integer.toString(itemCount);
-            int badgeW = Math.max(16, font.width(countStr) + 8);
-            int badgeH = 13;
+            int badgeW = Math.max(14, font.width(countStr) + 6);
+            int badgeH = 11;
             int badgeX = titleX + font.width(titleStr) + 6;
             int badgeY = lay.contentY + (VideoSettingsLayout.HEADER_HEIGHT - badgeH) / 2;
             if (badgeX + badgeW < lay.searchX - 6) {
@@ -139,7 +139,7 @@ final class VideoSettingsRenderer {
         Dx12GlassUi.roundedOutline(graphics, lay.searchX, lay.searchY, lay.searchW, lay.searchH,
             r, focused ? Dx12GlassUi.alphaMul(pal.accent, 0.70f) : pal.border);
 
-        int iconSize = 10;
+        int iconSize = 9;
         Dx12GlassUi.drawIcon(graphics, GlassUiAtlas.Icon.SEARCH,
             lay.searchX + 6, lay.searchY + (lay.searchH - iconSize) / 2,
             iconSize, focused ? pal.accent : pal.textMuted);

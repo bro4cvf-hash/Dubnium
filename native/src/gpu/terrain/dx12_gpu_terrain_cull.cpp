@@ -83,6 +83,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         && gState.lastSortCountRes == gState.countBuffer.Get()
         && gState.lastSortHizRes == gState.hizTex.Get()
         && gState.lastSortHizRev == gState.hizBuiltGeometryRevision
+        && gState.lastCullGraphVisRev == gState.graphVisRevision
         && std::memcmp(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj)) == 0;
     if (useMesh && hasTranslucent && gState.translucentSortValid && frustumAndHizMatch && !transSortDirty) {
         syncCommandListGeneration(ctx);
@@ -192,7 +193,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.frameUniformBuf[slot]->GetGPUVirtualAddress() + gState.frameUniformActiveOffset[slot]);
     list->SetComputeRoot32BitConstant(0, gState.maxTranslucentArgs, 0);
     list->SetComputeRootDescriptorTable(2, descGpu(slot, kDescBaseCull + 0));
-    list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseCull + 2));
+    list->SetComputeRootDescriptorTable(3, descGpu(slot, kDescBaseCull + 3));
 
     UINT groups = (clampedCount + 63u) / 64u;
     if (groups > 0) {
@@ -266,6 +267,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.lastSortCountRes = gState.countBuffer.Get();
         gState.lastSortHizRes = gState.hizTex.Get();
         gState.lastSortHizRev = gState.hizBuiltGeometryRevision;
+        gState.lastCullGraphVisRev = gState.graphVisRevision;
     } else if ((useMesh && hasTranslucent) || !useMesh) {
         gState.translucentSortValid = false;
         gState.indirectCullValid = false;

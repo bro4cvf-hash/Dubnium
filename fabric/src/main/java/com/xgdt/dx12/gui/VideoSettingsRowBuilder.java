@@ -22,6 +22,7 @@ final class VideoSettingsRowBuilder {
         addQualityRows(allRows, options, modOpts);
         addUpscalingRows(allRows, options, modOpts);
         addOptimizationRows(allRows, options, modOpts);
+        addTrashPcRows(allRows, options, modOpts);
         addAnimationRows(allRows, options, modOpts);
         addParticleRows(allRows, options, modOpts);
         addDetailRows(allRows, options, modOpts);
@@ -43,6 +44,13 @@ final class VideoSettingsRowBuilder {
                                String section, String key, Supplier<Boolean> get,
                                Consumer<Boolean> set, Dx12GlassUi.ImpactLevel impact) {
         addRow(all, o, m, Category.OPTIMIZATIONS, section,
+            VideoSettingsLabels.boolOpt(key, get, set), key, impact);
+    }
+
+    private static void addTrashPc(List<Row> all, Options o, VideoSettingsOptions m,
+                                   String section, String key, Supplier<Boolean> get,
+                                   Consumer<Boolean> set, Dx12GlassUi.ImpactLevel impact) {
+        addRow(all, o, m, Category.TRASH_PC, section,
             VideoSettingsLabels.boolOpt(key, get, set), key, impact);
     }
 
@@ -122,7 +130,6 @@ final class VideoSettingsRowBuilder {
         Dx12GlassUi.ImpactLevel high = Dx12GlassUi.ImpactLevel.HIGH;
 
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.terrain_rgss", cfg::isTerrainRgss, cfg::setTerrainRgss, low);
-        addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.terrain_fade_in", cfg::isTerrainFadeIn, cfg::setTerrainFadeIn, low);
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.deferred_sky", cfg::isDeferredSky, cfg::setDeferredSky, med);
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.nearest_plane_quad_sort", cfg::isNearestPlaneQuadSort, cfg::setNearestPlaneQuadSort, med);
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.fancy_cloud_prepass", cfg::isFancyCloudPrepass, cfg::setFancyCloudPrepass, med);
@@ -130,7 +137,6 @@ final class VideoSettingsRowBuilder {
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.pane_cap_cull", cfg::isPaneCapCull, cfg::setPaneCapCull, low);
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.full_cube_shape_canon", cfg::isFullCubeShapeCanon, cfg::setFullCubeShapeCanon, low);
         addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.cube_model_shared_verts", cfg::isCubeModelSharedVerts, cfg::setCubeModelSharedVerts, low);
-        addOpt(all, o, m, "Terrain & Sky", "options.gl4dx12.weather_far_plane_cap", cfg::isWeatherFarPlaneCap, cfg::setWeatherFarPlaneCap, low);
         addOpt(all, o, m, "Entities & UI", "options.gl4dx12.entity_renderer_cache", cfg::isEntityRendererCache, cfg::setEntityRendererCache, med);
         addOpt(all, o, m, "Entities & UI", "options.gl4dx12.be_light_cache", cfg::isBeLightCache, cfg::setBeLightCache, med);
         addOpt(all, o, m, "Entities & UI", "options.gl4dx12.entity_shadow_cache", cfg::isEntityShadowCache, cfg::setEntityShadowCache, med);
@@ -146,8 +152,6 @@ final class VideoSettingsRowBuilder {
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.particle_light_cache", cfg::isParticleLightCache, cfg::setParticleLightCache, med);
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.particle_air_collision", cfg::isParticleAirCollision, cfg::setParticleAirCollision, med);
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.particle_parallel_extract", cfg::isParticleParallelExtract, cfg::setParticleParallelExtract, high);
-        addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.sprite_mip_release", cfg::isSpriteMipRelease, cfg::setSpriteMipRelease, low);
-        addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.texture_tick_defer", cfg::isTextureTickDefer, cfg::setTextureTickDefer, med);
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.animated_sprite_order", cfg::isAnimatedSpriteOrder, cfg::setAnimatedSpriteOrder, low);
         addOpt(all, o, m, "Engine & Pipeline", "options.gl4dx12.submit_pose_pool", cfg::isSubmitPosePool, cfg::setSubmitPosePool, low);
         addOpt(all, o, m, "Engine & Pipeline", "options.gl4dx12.block_state_cache_batch", cfg::isBlockStateCacheBatch, cfg::setBlockStateCacheBatch, med);
@@ -166,6 +170,21 @@ final class VideoSettingsRowBuilder {
         addOpt(all, o, m, "Mod Compatibility", "options.gl4dx12.mod_compat_scalable_lux", cfg::isModCompatScalableLux, cfg::setModCompatScalableLux, low);
         addOpt(all, o, m, "Mod Compatibility", "options.gl4dx12.mod_compat_lamb_dyn_lights", cfg::isModCompatLambDynLights, cfg::setModCompatLambDynLights, low);
         addOpt(all, o, m, "Mod Compatibility", "options.gl4dx12.mod_compat_particle_core", cfg::isModCompatParticleCore, cfg::setModCompatParticleCore, low);
+    }
+
+    /**
+     * Optimizations that trade visual fidelity for performance belong in Trash PC.
+     * Keep zero-visual-loss optimizations in {@link #addOptimizationRows}.
+     */
+    private static void addTrashPcRows(List<Row> all, Options o, VideoSettingsOptions m) {
+        Dx12Config cfg = Dx12Config.getInstance();
+        Dx12GlassUi.ImpactLevel low = Dx12GlassUi.ImpactLevel.LOW;
+        Dx12GlassUi.ImpactLevel med = Dx12GlassUi.ImpactLevel.MEDIUM;
+
+        addTrashPc(all, o, m, "Visual Trade-off Opts", "options.gl4dx12.terrain_fade_in", cfg::isTerrainFadeIn, cfg::setTerrainFadeIn, low);
+        addTrashPc(all, o, m, "Visual Trade-off Opts", "options.gl4dx12.weather_far_plane_cap", cfg::isWeatherFarPlaneCap, cfg::setWeatherFarPlaneCap, low);
+        addTrashPc(all, o, m, "Visual Trade-off Opts", "options.gl4dx12.sprite_mip_release", cfg::isSpriteMipRelease, cfg::setSpriteMipRelease, low);
+        addTrashPc(all, o, m, "Visual Trade-off Opts", "options.gl4dx12.texture_tick_defer", cfg::isTextureTickDefer, cfg::setTextureTickDefer, med);
     }
 
     private static void addAnimationRows(List<Row> all, Options o, VideoSettingsOptions m) {

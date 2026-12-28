@@ -15,39 +15,39 @@ import net.minecraft.util.Mth;
  * {@link Dx12VideoSettingsScreen}.
  */
 final class VideoSettingsLayout {
-    static final int MARGIN = 14;
-    static final int PANEL_RADIUS = 10;
-    static final int PANEL_PAD = 12;
+    static final int MARGIN = 10;
+    static final int PANEL_RADIUS = 8;
+    static final int PANEL_PAD = 8;
 
-    static final int BRAND_HEIGHT = 34;
-    static final int HEADER_HEIGHT = 34;
-    static final int FOOTER_HEIGHT = 32;
+    static final int BRAND_HEIGHT = 26;
+    static final int HEADER_HEIGHT = 26;
+    static final int FOOTER_HEIGHT = 26;
 
-    static final int NAV_ITEM_HEIGHT = 20;
-    static final int NAV_ITEM_GAP = 2;
-    static final int NAV_GROUP_GAP = 9;
-    static final int NAV_RADIUS = 5;
+    static final int NAV_ITEM_HEIGHT = 16;
+    static final int NAV_ITEM_GAP = 1;
+    static final int NAV_GROUP_GAP = 6;
+    static final int NAV_RADIUS = 4;
 
-    static final int SECTION_HEIGHT = 18;
-    static final int ROW_HEIGHT = 24;
-    static final int ROW_GAP = 3;
+    static final int SECTION_HEIGHT = 14;
+    static final int ROW_HEIGHT = 18;
+    static final int ROW_GAP = 2;
     static final int ROW_PITCH = ROW_HEIGHT + ROW_GAP;
-    static final int ROW_RADIUS = 6;
-    static final int ROW_PAD_X = 9;
+    static final int ROW_RADIUS = 4;
+    static final int ROW_PAD_X = 7;
 
-    static final int SLIDER_WIDTH = 82;
+    static final int SLIDER_WIDTH = 72;
     static final int SLIDER_TRACK_HEIGHT = 3;
-    static final int SLIDER_THUMB_SIZE = 10;
-    static final int SLIDER_VALUE_W = 58;
-    static final int VALUE_GAP = 7;
+    static final int SLIDER_THUMB_SIZE = 8;
+    static final int SLIDER_VALUE_W = 50;
+    static final int VALUE_GAP = 6;
 
-    static final int SWITCH_WIDTH = 28;
-    static final int SWITCH_HEIGHT = 15;
-    static final int CHIP_HEIGHT = 17;
+    static final int SWITCH_WIDTH = 24;
+    static final int SWITCH_HEIGHT = 12;
+    static final int CHIP_HEIGHT = 14;
 
-    static final int BUTTON_HEIGHT = 20;
-    static final int ICON_BTN_SIZE = 20;
-    static final int SEARCH_HEIGHT = 20;
+    static final int BUTTON_HEIGHT = 17;
+    static final int ICON_BTN_SIZE = 17;
+    static final int SEARCH_HEIGHT = 17;
 
     int winX, winY, winW, winH;
     int navX, navY, navW, navH;

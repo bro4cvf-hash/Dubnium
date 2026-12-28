@@ -52,6 +52,9 @@ final class GpuTerrainCullRenderer {
         }
         boolean wantHiZ = GpuTerrainConfig.isHiZEnabled() && depthTexHandle != 0L;
         viewProj.get(state.curViewProj);
+        state.uploadCamX = camX;
+        state.uploadCamY = camY;
+        state.uploadCamZ = camZ;
         // depthTexHandle holds the PREVIOUS frame's depth buffer at OPAQUE HEAD.
         // Without reprojection, testing current viewProj against a mismatched-pose Hi-Z
         // falsely culls visible terrain and water chunks (flickering / missing sections).
@@ -85,6 +88,9 @@ final class GpuTerrainCullRenderer {
         boolean fadeInEnabled = GpuTerrainConstants.isTerrainFadeInEnabled();
         frameFlags |= GpuTerrainConstants.buildFeatureFrameFlags(
                 GpuTerrainConstants.isTerrainRgssEnabled(), fadeInEnabled);
+        if (GpuTerrainConfig.isGraphCullEnabled() && state.graphVis.upload(cmdCtx)) {
+            frameFlags |= GpuTerrainConstants.FRAME_FLAG_GRAPH_CULL;
+        }
         if (fadeInEnabled) {
             if (fadeController.hasActiveFading()) {
                 fadeController.updateFadingSections(cmdCtx, System.nanoTime(), state.descStaging);

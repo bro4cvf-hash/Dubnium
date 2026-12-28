@@ -28,6 +28,11 @@ cbuffer FrameCB : register(b0) {
     float fogEnd;
     float alphaCutoff;
     float flagsRaw;
+    float4 entityGlintRow0;
+    float4 entityGlintRow1;
+    float4 armorGlintRow0;
+    float4 armorGlintRow1;
+    uint4  _reserved[4];
 };
 
 cbuffer DrawConst : register(b1) {

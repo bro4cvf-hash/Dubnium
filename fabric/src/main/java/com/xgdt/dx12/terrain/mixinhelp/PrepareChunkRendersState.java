@@ -143,10 +143,9 @@ public final class PrepareChunkRendersState {
                 && visMidNode == this.lastVisibleMidNode
                 && visLastNode == this.lastVisibleLastNode;
         }
-        if (skipFullScan) {
-            return 0;
-        }
-
+        if (skipFullScan) { return 0; }
+        final boolean trackGraphVis = gpuActive && gpuMgr.isGraphCullEnabled();
+        if (trackGraphVis) gpuMgr.beginGraphVis(); else gpuMgr.invalidateGraphVis();
         int maxIndicesRequired = 0;
         boolean dispatcherLocked = false;
         boolean allFullGpu = canTrackCache;
@@ -154,7 +153,7 @@ public final class PrepareChunkRendersState {
             final long now = Util.getMillis();
             for (int si = 0; si < sectionCount; si++) {
                 final SectionRenderDispatcher.RenderSection section = visible.get(si);
-                final int gpuMask = gpuActive ? gpuMgr.getSectionResidentMask(section.getSectionNode()) : 0;
+                final int gpuMask = !gpuActive ? 0 : (trackGraphVis ? gpuMgr.getResidentMaskAndMarkGraphVis(section.getSectionNode()) : gpuMgr.getSectionResidentMask(section.getSectionNode()));
                 if (allKnownLayers && gpuMask == fullGpuMask) {
                     continue;
                 }
@@ -177,6 +176,7 @@ public final class PrepareChunkRendersState {
             if (dispatcherLocked) {
                 dispatcher.unlock();
             }
+            if (trackGraphVis) gpuMgr.finishGraphVis();
         }
 
         if (canTrackCache) {

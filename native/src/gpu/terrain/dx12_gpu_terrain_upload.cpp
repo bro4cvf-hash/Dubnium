@@ -280,4 +280,38 @@ bool setFrameUniforms(CommandContext* ctx, const GpuFrameUniforms& uniforms) {
     return true;
 }
 
+bool setGraphVisBits(CommandContext* ctx, const uint32_t* words, uint32_t wordCount) {
+    if (!ctx || !words || wordCount == 0u) return false;
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    if (!gState.ready.load(std::memory_order_acquire) || gState.graphVisWordCount == 0u) return false;
+
+    syncCommandListGeneration(ctx);
+    UINT slot = ctx->currentListSlot % kFrameSlots;
+    uint32_t* dst = gState.graphVisPtr[slot];
+    if (!dst) return false;
+
+    const uint32_t copyWords = std::min(wordCount, gState.graphVisWordCount);
+    uint64_t hash = 14695981039346656037ull;
+    for (uint32_t i = 0u; i < copyWords; ++i) {
+        hash ^= words[i];
+        hash *= 1099511628211ull;
+    }
+    hash ^= copyWords;
+    if (gState.graphVisRevision == 0u || hash != gState.graphVisHash) {
+        gState.graphVisHash = hash;
+        ++gState.graphVisRevision;
+    }
+    if (gState.graphVisSlotRev[slot] == gState.graphVisRevision) {
+        return true;
+    }
+    std::memcpy(dst, words, static_cast<size_t>(copyWords) * sizeof(uint32_t));
+    if (copyWords < gState.graphVisWordCount) {
+        // Leave slots past the supplied high-water range unculled (fail-open).
+        std::memset(dst + copyWords, 0xFF,
+            static_cast<size_t>(gState.graphVisWordCount - copyWords) * sizeof(uint32_t));
+    }
+    gState.graphVisSlotRev[slot] = gState.graphVisRevision;
+    return true;
+}
+
 }  // namespace dx12mc::gpu_terrain

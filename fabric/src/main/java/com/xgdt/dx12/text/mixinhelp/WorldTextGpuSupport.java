@@ -9,6 +9,7 @@ import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
+import com.xgdt.dx12.entity.GpuEntityConfig;
 import com.xgdt.dx12.gui.GpuUiTextConfig;
 import com.xgdt.dx12.gui.GpuUiTextManager;
 import java.util.function.Function;
@@ -39,6 +40,9 @@ public final class WorldTextGpuSupport {
 
     public static GpuUiTextManager tryGetActiveNameTagManager() {
         try {
+            if (GpuEntityConfig.isOffscreenOrGuiPass()) {
+                return null;
+            }
             GpuUiTextManager mgr = GpuUiTextManager.getInstance();
             if (Dx12Device.sharedEncoder() == null || !mgr.ensureInitialized() || !mgr.isInFrame()) {
                 return null;
@@ -52,6 +56,9 @@ public final class WorldTextGpuSupport {
 
     public static GpuUiTextManager tryGetActiveTextManager() {
         try {
+            if (GpuEntityConfig.isOffscreenOrGuiPass()) {
+                return null;
+            }
             GpuUiTextManager mgr = GpuUiTextManager.getInstance();
             if (Dx12Device.sharedEncoder() == null || !mgr.ensureInitialized() || !mgr.isInFrame()) {
                 return null;
@@ -96,7 +103,7 @@ public final class WorldTextGpuSupport {
      */
     public static void beginFrameIfNeeded() {
         try {
-            if (!GpuUiTextConfig.shouldUseGpuWorldText()) {
+            if (!GpuUiTextConfig.shouldUseGpuWorldText() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                 return;
             }
             GpuUiTextManager mgr = GpuUiTextManager.getInstance();
@@ -117,7 +124,7 @@ public final class WorldTextGpuSupport {
      */
     public static void flushWorldText(FeatureFrameContext context) {
         try {
-            if (!GpuUiTextConfig.shouldUseGpuWorldText()) {
+            if (!GpuUiTextConfig.shouldUseGpuWorldText() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                 return;
             }
             GpuUiTextManager mgr = GpuUiTextManager.getInstance();

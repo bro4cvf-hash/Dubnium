@@ -109,7 +109,7 @@ final class GpuTerrainLifecycle {
                 }
             }
         }
-        queue.drainPendingIntoStaged(state.sections);
+        queue.drainPendingIntoStaged(state.sections, state.uploadCamX, state.uploadCamY, state.uploadCamZ);
         if (queue.stagedCount > 0 || !queue.deferredRemoveNodes.isEmpty()) {
             Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
             if (encoder != null && !encoder.dx12HasActiveRenderPass()) {
@@ -143,6 +143,7 @@ final class GpuTerrainLifecycle {
         state.highWaterSlot = 0;
         state.residencyEpoch++;
         state.resetHiZState();
+        state.resetUploadCamera();
         state.twoPhaseHiZSupported = false;
         if (state.initialized) {
             state.initialized = false;
@@ -172,6 +173,7 @@ final class GpuTerrainLifecycle {
         state.highWaterSlot = 0;
         state.residencyEpoch++;
         state.resetHiZState();
+        state.resetUploadCamera();
         sceneUploader.resetForClear();
         state.resetFreeList(state.maxSections);
     }

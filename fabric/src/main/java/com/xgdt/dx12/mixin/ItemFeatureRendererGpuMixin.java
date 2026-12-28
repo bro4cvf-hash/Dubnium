@@ -90,6 +90,7 @@ public abstract class ItemFeatureRendererGpuMixin {
         }
         try {
             if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isInHandPass()
+                    || GpuEntityConfig.isOffscreenOrGuiPass()
                     || submit.outlineColor() != 0 || submit.quads().isEmpty()
                     || submit.displayContext() == ItemDisplayContext.GUI
                     || submit.displayContext().firstPerson()) {
@@ -134,7 +135,7 @@ public abstract class ItemFeatureRendererGpuMixin {
                 SubmitNodeStorage submitNodeStorage,
                 CallbackInfoReturnable<FeatureRenderDispatcher.PreparedFrame> cir) {
             try {
-                if (!GpuItemConfig.shouldUseGpuItems()) {
+                if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
                 GpuItemManager mgr = GpuItemManager.getInstance();
@@ -172,7 +173,7 @@ public abstract class ItemFeatureRendererGpuMixin {
         @Inject(method = "executeSolid", at = @At("RETURN"), remap = false)
         private void dx12_gpuItemsFlushSolid(CallbackInfo ci) {
             try {
-                if (!GpuItemConfig.shouldUseGpuItems()) {
+                if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
                 GpuItemManager mgr = GpuItemManager.getInstance();
@@ -220,9 +221,7 @@ public abstract class ItemFeatureRendererGpuMixin {
 
                 // Only break the open sticky pass if new item mesh uploads require COPY_DEST barriers.
                 // setFrameUniforms writes to the mapped UPLOAD ring and is safe inside a render pass.
-                if (mgr.hasPendingUploads()) {
-                    Dx12StickyPass.flushIfOpen(encoder);
-                }
+                if (mgr.hasPendingUploads()) { Dx12StickyPass.flushIfOpen(encoder); }
                 if (!mgr.prepareDraw(cmdCtx, DX12_VIEW_PROJ, flipY)) {
                     return;
                 }
@@ -255,7 +254,7 @@ public abstract class ItemFeatureRendererGpuMixin {
         @Inject(method = "executeTranslucent", at = @At("RETURN"), remap = false)
         private void dx12_gpuItemsFlushTranslucent(CallbackInfo ci) {
             try {
-                if (!GpuItemConfig.shouldUseGpuItems()) {
+                if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
                 GpuItemManager mgr = GpuItemManager.getInstance();
@@ -303,9 +302,7 @@ public abstract class ItemFeatureRendererGpuMixin {
 
                 // Only break the open sticky pass if new item mesh uploads require COPY_DEST barriers.
                 // setFrameUniforms writes to the mapped UPLOAD ring and is safe inside a render pass.
-                if (mgr.hasPendingUploads()) {
-                    Dx12StickyPass.flushIfOpen(encoder);
-                }
+                if (mgr.hasPendingUploads()) { Dx12StickyPass.flushIfOpen(encoder); }
                 if (!mgr.prepareDraw(cmdCtx, DX12_VIEW_PROJ, flipY)) {
                     return;
                 }

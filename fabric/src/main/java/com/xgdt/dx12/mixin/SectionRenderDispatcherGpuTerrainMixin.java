@@ -36,7 +36,7 @@ public abstract class SectionRenderDispatcherGpuTerrainMixin {
     @org.spongepowered.asm.mixin.Unique
     private static final AtomicBoolean DX12_LOGGED_DROP_ERROR = new AtomicBoolean();
 
-    @Inject(method = "reset", at = @At("HEAD"), remap = false)
+    @Inject(method = "reset", at = @At("RETURN"), remap = false)
     private void dx12_gpuTerrainDropSection(CallbackInfo ci) {
         try {
             GpuTerrainManager.getInstance().removeSection(this.sectionNode);

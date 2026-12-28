@@ -181,6 +181,19 @@ int getActiveSkinCount();
 int getArenaUsedVertices();
 const std::string& getLastError();
 
+// Persistent DEFAULT VRAM section buffers for static closed block entities (chests, shulkers).
+// Zero per-frame CPU->GPU instance upload when sections are unchanged; only a 16B root constant
+// (gpuOffset, secOx - camX, secOy - camY, secOz - camZ) is pushed per visible section.
+bool uploadStaticSection(uint64_t sectionKey, float ox, float oy, float oz, int passMode,
+                         const GpuEntityPartInstance* instances, int instanceCount);
+void removeStaticSection(uint64_t sectionKey);
+void clearStaticSections();
+void renderStaticSections(CommandContext* ctx, double camX, double camY, double camZ,
+                          Dx12Object* lightmapView, bool hasDepth, bool flipY,
+                          int width, int height);
+int getStaticSectionCount();
+int getStaticInstanceCount();
+
 // Stable back-to-front sort of 96-byte GpuEntityPartInstance records by squared
 // camera-relative translation distance (m03^2 + m13^2 + m23^2, descending).
 // Supports src == dst and overlapping ranges via a reusable thread-local scratch buffer.

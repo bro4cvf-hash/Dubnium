@@ -105,6 +105,21 @@ public final class GpuTerrainManager {
         return entry.coversTranslucent ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT) : RESIDENT_OPAQUE;
     }
 
+    public boolean isGraphCullEnabled() { return GpuTerrainConfig.isGraphCullEnabled(); }
+    public void beginGraphVis() { state.graphVis.begin(state.highWaterSlot); }
+    public void finishGraphVis() { state.graphVis.finish(); }
+    public void invalidateGraphVis() { state.graphVis.invalidate(); }
+
+    /** Combined residency mask lookup + graph-vis bit mark (single hash lookup). */
+    public int getResidentMaskAndMarkGraphVis(long sectionNode) {
+        GpuTerrainSectionEntry entry = state.sections.get(sectionNode);
+        if (entry == null) {
+            return 0;
+        }
+        state.graphVis.markSlot(entry.slot);
+        return entry.coversTranslucent ? (RESIDENT_OPAQUE | RESIDENT_TRANSLUCENT) : RESIDENT_OPAQUE;
+    }
+
     /** Lock-free residency query safe to call from chunk compiler worker threads. */
     public int getResidentFlagsAsync(long sectionNode) {
         Integer flags = state.residentFlagsByNode.get(sectionNode);

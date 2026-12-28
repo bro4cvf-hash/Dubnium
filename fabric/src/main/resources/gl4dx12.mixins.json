@@ -97,6 +97,7 @@
         "GuiItemAtlasStampMixin",
         "FramerateLimiterMixin",
         "ClientChunkUnloadCacheMixin",
+        "LevelChunkStaticBeMixin",
         "DynamicUniformStorageMixin",
         "GuiItemGlintMixin",
         "EntityTypeRendererCacheMixin",

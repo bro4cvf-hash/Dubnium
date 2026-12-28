@@ -96,7 +96,7 @@ void recordMeshPassesLocked(CommandContext* ctx, const int* passes, int passCoun
         gState.visUavDescValid[slot] = true;
     }
 
-    //   t0=sectionBuffer, t1=vertexArena, t2=hizTex, t3=atlasView, t4=lightmapView, t5=prevVis
+    //   t0=sectionBuffer, t1=vertexArena, t2=hizTex, t3=atlasView, t4=lightmapView, t5=prevVis, t6=graphVis
     // Cached per (slot, tableIdx) so steady-state SOLID/CUTOUT passes skip
     // redundant CreateShaderResourceView / CopyDescriptorsSimple calls.
     auto& tc = gState.meshPassCache[slot][tableIdx];
@@ -163,6 +163,17 @@ void recordMeshPassesLocked(CommandContext* ctx, const int* passes, int passCoun
         vsrv.Buffer.StructureByteStride = sizeof(uint32_t);
         dev->CreateShaderResourceView(prevVisPtr, &vsrv, descCpu(slot, baseOff + 5));
         tc.prevVisRes = tableWrapped ? nullptr : prevVisPtr;
+    }
+    ID3D12Resource* graphVisPtr = gState.graphVisBuf[slot].Get();
+    if (graphVisPtr && tc.graphVisRes != graphVisPtr) {
+        D3D12_SHADER_RESOURCE_VIEW_DESC gsrv{};
+        gsrv.Format = DXGI_FORMAT_UNKNOWN;
+        gsrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+        gsrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        gsrv.Buffer.NumElements = std::max(1u, gState.graphVisWordCount);
+        gsrv.Buffer.StructureByteStride = sizeof(uint32_t);
+        dev->CreateShaderResourceView(graphVisPtr, &gsrv, descCpu(slot, baseOff + 6));
+        tc.graphVisRes = tableWrapped ? nullptr : graphVisPtr;
     }
 
     if (!ensureTerrainHeapBound(ctx)) {

@@ -109,6 +109,15 @@ JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_setFrame
     return gt::setFrameUniforms(toCtx(ctx), u) ? JNI_TRUE : JNI_FALSE;
 }
 
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_setGraphVisBits(
+    JNIEnv* env, jclass, jlong ctx, jobject buf, jint srcOffset, jint wordCount) {
+    jlong avail = 0;
+    const uint8_t* ptr = directBufferPtr(env, buf, srcOffset, avail);
+    if (!ptr || wordCount <= 0 || avail < static_cast<jlong>(wordCount) * 4) return JNI_FALSE;
+    return gt::setGraphVisBits(toCtx(ctx), reinterpret_cast<const uint32_t*>(ptr),
+        static_cast<uint32_t>(wordCount)) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_buildHiZ(
     JNIEnv*, jclass, jlong ctx, jlong depthTexHandle, jint depthWidth, jint depthHeight) {
     gt::buildHiZ(toCtx(ctx), toObj(depthTexHandle), depthWidth, depthHeight);

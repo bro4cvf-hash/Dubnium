@@ -250,7 +250,49 @@ final class StaticBlockEntityCapture {
         this.owner.ensureCapacityFor(pc.posKey);
         byte[] records = Arrays.copyOf(this.captureBuf, count * StaticBlockEntityCache.PART_BYTES);
         int[] passes = Arrays.copyOf(this.capturePasses, count);
+        if (pc.modelTypeTag == StaticBlockEntityCache.TAG_CHEST
+                || pc.modelTypeTag == StaticBlockEntityCache.TAG_SHULKER) {
+            Arrays.fill(passes, GpuEntityManager.PASS_SOLID);
+        }
+        if (pc.modelTypeTag == StaticBlockEntityCache.TAG_SHULKER && count == 2) {
+            // Closed ShulkerModel adds lid (part 0) then base (part 1) with coplanar sides (zero dilation).
+            // Push lid back by 16 bias buckets (3.2e-5, ~268 ULPs) so base cleanly wins ties across all angles.
+            records[StaticBlockEntityCache.PART_BYTES - 4] = 16;
+            records[StaticBlockEntityCache.PART_BYTES - 3] = 0;
+            records[StaticBlockEntityCache.PART_BYTES - 2] = 0;
+            records[StaticBlockEntityCache.PART_BYTES - 1] = 0;
+        }
         StaticBlockEntityCache.subtractOrigin(records, count, pc.camOx, pc.camOy, pc.camOz);
+        if (pc.wx >= 110 && pc.wx <= 130 && pc.wy == 140 && pc.wz == 165) {
+            StringBuilder sb = new StringBuilder();
+            sb.append("capture ").append(pc.wx).append(',').append(pc.wy).append(',').append(pc.wz)
+              .append(" tag=").append(pc.modelTypeTag).append(" count=").append(count)
+              .append(" passes=").append(Arrays.toString(passes)).append('\n');
+            java.nio.ByteBuffer db = java.nio.ByteBuffer.wrap(records).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+            for (int i = 0; i < count; i++) {
+                int b = i * StaticBlockEntityCache.PART_BYTES;
+                sb.append("  p").append(i).append(" m=");
+                for (int k = 0; k < 12; k++) {
+                    sb.append(StaticBlockEntityCache.getFloatLE(records, b + k * 4));
+                    if (k != 11) sb.append(',');
+                }
+                sb.append(" tint=").append(db.getInt(b + 48))
+                  .append(" light=").append(db.getInt(b + 52))
+                  .append(" skin=").append(db.getInt(b + 56))
+                  .append(" flags=").append(db.getInt(b + 60))
+                  .append(" bi=").append(db.getInt(b + 64))
+                  .append(" ic=").append(db.getInt(b + 68))
+                  .append(" bv=").append(db.getInt(b + 72))
+                  .append(" uv=").append(StaticBlockEntityCache.getFloatLE(records, b + 76)).append(',')
+                  .append(StaticBlockEntityCache.getFloatLE(records, b + 80)).append(',')
+                  .append(StaticBlockEntityCache.getFloatLE(records, b + 84)).append(',')
+                  .append(StaticBlockEntityCache.getFloatLE(records, b + 88))
+                  .append(" bias=").append(db.getInt(b + 92)).append('\n');
+            }
+            try {
+                java.nio.file.Files.writeString(java.nio.file.Path.of("E:/Minecraft/perfomance/DirectXmod/fabric/run/geom_debug.txt"), sb.toString(), java.nio.file.StandardOpenOption.CREATE, java.nio.file.StandardOpenOption.APPEND);
+            } catch (Throwable ignored) {}
+        }
         StaticBlockEntityCache.CachedEntry entry = this.owner.putFromCapture(pc, records, passes, count);
         if (entry != null && pc.blockEntity instanceof StaticBlockEntityCache.EntryHolder holder) {
             holder.dx12$setStaticBeEntry(entry);

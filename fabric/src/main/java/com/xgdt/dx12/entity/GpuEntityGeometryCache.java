@@ -5,6 +5,9 @@ import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +34,7 @@ public final class GpuEntityGeometryCache {
     private static final VarHandle CUBES_HANDLE;
     private static final VarHandle CHILDREN_HANDLE;
     private static final boolean HANDLES_OK;
+    private static int DBG_BAKES = 0;
 
     static {
         VarHandle cubes = null;
@@ -188,6 +192,15 @@ public final class GpuEntityGeometryCache {
         vb.flip();
         ib.flip();
 
+        long vh = 1469598103934665603L;
+        for (int i = 0, n = vertCount * VERTEX_STRIDE; i < n; i++) {
+            vh = (vh ^ (vb.get(i) & 0xFF)) * 1099511628211L;
+        }
+        long ih = 1469598103934665603L;
+        for (int i = 0, n = idxCount * INDEX_STRIDE; i < n; i++) {
+            ih = (ih ^ (ib.get(i) & 0xFF)) * 1099511628211L;
+        }
+
         int rc = Dx12GpuEntitiesNative.allocMesh(vertCount, idxCount, this.allocOut);
         if (rc < 0) {
             return null;
@@ -200,6 +213,19 @@ public final class GpuEntityGeometryCache {
             return null;
         }
 
+        if (DBG_BAKES < 200) {
+            DBG_BAKES++;
+            StringBuilder sb = new StringBuilder();
+            sb.append("bake bv=").append(baseVertex).append(" bi=").append(baseIndex)
+              .append(" vc=").append(vertCount).append(" ic=").append(idxCount)
+              .append(" vh=").append(Long.toHexString(vh)).append(" ih=").append(Long.toHexString(ih))
+              .append(" v0=").append(vb.getFloat(0)).append(',').append(vb.getFloat(4)).append(',').append(vb.getFloat(8))
+              .append(" v1=").append(vb.getFloat(VERTEX_STRIDE)).append(',').append(vb.getFloat(VERTEX_STRIDE + 4)).append(',').append(vb.getFloat(VERTEX_STRIDE + 8))
+              .append(" uv0=").append(vb.getFloat(12)).append(',').append(vb.getFloat(16)).append('\n');
+            try {
+                Files.writeString(Path.of("E:/Minecraft/perfomance/DirectXmod/fabric/run/geom_debug.txt"), sb.toString(), StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (Throwable ignored) {}
+        }
         this.dirtyUploads = true;
         BakedPart baked = new BakedPart(baseVertex, vertCount, baseIndex, idxCount, children);
         this.cache.put(part, baked);

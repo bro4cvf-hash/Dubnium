@@ -65,13 +65,13 @@ public abstract class BlockEntityCullingMixin {
                 }
             }
         }
-        if (OcclusionCuller.isBlockEntityCulled(blockEntity, renderer)) {
-            cir.setReturnValue(null);
-            return;
-        }
         if (StaticBlockEntityCache.getInstance().tryEmitOrPrepare(
                 blockEntity, partialTick, crumblingOverlay, isGlobal,
                 cam, GpuEntityManager.getInstance())) {
+            cir.setReturnValue(null);
+            return;
+        }
+        if (OcclusionCuller.isBlockEntityCulled(blockEntity, renderer)) {
             cir.setReturnValue(null);
         }
     }

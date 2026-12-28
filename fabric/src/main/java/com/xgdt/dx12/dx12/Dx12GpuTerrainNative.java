@@ -35,6 +35,7 @@ public final class Dx12GpuTerrainNative {
     public static native void flushUploads(long cmdCtx);
 
     public static native boolean setFrameUniforms(long cmdCtx, ByteBuffer frameUniforms256, int byteOffset);
+    public static native boolean setGraphVisBits(long cmdCtx, ByteBuffer bits, int byteOffset, int wordCount);
     public static native void buildHiZ(long cmdCtx, long depthTexHandle, int width, int height);
     public static native void dispatchCull(long cmdCtx, int maxSectionSlot);
     public static native void renderPass(long cmdCtx, int pass, long atlasViewHandle, long lightmapViewHandle, long samplerHandle, boolean useDepth, boolean flipY, int width, int height);

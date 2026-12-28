@@ -20,28 +20,14 @@ import org.slf4j.LoggerFactory;
  */
 public final class GpuEntityManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
-    public static final int PASS_SOLID = 0;
-    public static final int PASS_CUTOUT = 1;
-    public static final int PASS_TRANSLUCENT = 2;
-    public static final int PASS_GLINT = 3;
-    public static final int PASS_DECAL = 4;
-    public static final int PASS_CUTOUT_CULL = 5;
-    public static final int PASS_COUNT = 6;
-
-    public static final int FLAG_CUTOUT_DISCARD = 1;
-    public static final int FLAG_NO_BACKFACE_CULL = 1 << 1;
-    public static final int FLAG_EMISSIVE = 1 << 2;
-    public static final int FLAG_TRANSLUCENT = 1 << 3;
-    public static final int FLAG_SPRITE_UV = 1 << 4;
-    public static final int FLAG_DEPTH_BIAS = 1 << 5;
-    public static final int FLAG_GLINT = 1 << 6;
-    public static final int FLAG_ARMOR_GLINT = 1 << 7;
-
-    // Frame uniform flags (MUST match dx12_gpu_entities.h kFrameFlag*)
-    public static final int FRAME_FLAG_FLIP_Y = 1;
-    public static final int FRAME_FLAG_REVERSE_Z = 1 << 1;
-    public static final int FRAME_FLAG_ENABLE_FOG = 1 << 2;
-
+    public static final int PASS_SOLID = GpuEntityPassRouter.PASS_SOLID, PASS_CUTOUT = GpuEntityPassRouter.PASS_CUTOUT,
+        PASS_TRANSLUCENT = GpuEntityPassRouter.PASS_TRANSLUCENT, PASS_GLINT = GpuEntityPassRouter.PASS_GLINT,
+        PASS_DECAL = GpuEntityPassRouter.PASS_DECAL, PASS_CUTOUT_CULL = GpuEntityPassRouter.PASS_CUTOUT_CULL, PASS_COUNT = GpuEntityPassRouter.PASS_COUNT;
+    public static final int FLAG_CUTOUT_DISCARD = GpuEntityPassRouter.FLAG_CUTOUT_DISCARD, FLAG_NO_BACKFACE_CULL = GpuEntityPassRouter.FLAG_NO_BACKFACE_CULL,
+        FLAG_EMISSIVE = GpuEntityPassRouter.FLAG_EMISSIVE, FLAG_TRANSLUCENT = GpuEntityPassRouter.FLAG_TRANSLUCENT;
+    public static final int FLAG_SPRITE_UV = GpuEntityPassRouter.FLAG_SPRITE_UV, FLAG_DEPTH_BIAS = GpuEntityPassRouter.FLAG_DEPTH_BIAS,
+        FLAG_GLINT = GpuEntityPassRouter.FLAG_GLINT, FLAG_ARMOR_GLINT = GpuEntityPassRouter.FLAG_ARMOR_GLINT;
+    public static final int FRAME_FLAG_FLIP_Y = 1, FRAME_FLAG_REVERSE_Z = 1 << 1, FRAME_FLAG_ENABLE_FOG = 1 << 2;
     public static final int PART_INSTANCE_BYTES = 96;
     public static final int SHADOW_INSTANCE_BYTES = 80;
     public static final int FRAME_UNIFORMS_BYTES = 256;
@@ -51,6 +37,7 @@ public final class GpuEntityManager {
     private final GpuEntityGeometryCache geometryCache = new GpuEntityGeometryCache();
     private final GpuEntitySkinRegistry skinRegistry = new GpuEntitySkinRegistry();
     private final GpuEntityPartWalker partWalker = new GpuEntityPartWalker();
+    private final GpuEntityPoseBatcher poseBatcher = new GpuEntityPoseBatcher();
     private final GpuEntityBuffers buffers;
     private final int[] skinFlagsOut = new int[1];
     private static boolean nativeSortAvailable = true;
@@ -64,17 +51,14 @@ public final class GpuEntityManager {
     private boolean initialized = false;
     private boolean inFrame = false;
     private boolean worldExtractActive = false;
+    private boolean worldStaticPending = false;
     private boolean dirtyUploads = false;
+    private boolean staticPendingUploads = false;
     private boolean bootstrapFlushed = false;
-
-    // Frame lighting/fog/glint defaults (updated via setters).
-    private float l0x = 0.2f, l0y = 1.0f, l0z = -0.7f;
-    private float l1x = -0.2f, l1y = 1.0f, l1z = 0.7f;
-    private float fogR = 0.75f, fogG = 0.85f, fogB = 1.0f, fogA = 0.0f;
-    private float fogStart = 10000.0f, fogEnd = 20000.0f;
-    private float alphaCutoff = 0.1f;
-    private float glintOffsetX = 0.0f, glintOffsetY = 0.0f;
-    private float glintScaleX = 1.0f, glintScaleY = 1.0f;
+    private int lastSolidDrawn, lastCutoutDrawn, lastCutoutCullDrawn;
+    private float l0x = 0.2f, l0y = 1.0f, l0z = -0.7f, l1x = -0.2f, l1y = 1.0f, l1z = 0.7f;
+    private float fogR = 0.75f, fogG = 0.85f, fogB = 1.0f, fogA = 0.0f, fogStart = 10000.0f, fogEnd = 20000.0f, alphaCutoff = 0.1f;
+    private float glintOffsetX = 0.0f, glintOffsetY = 0.0f, glintScaleX = 1.0f, glintScaleY = 1.0f;
     private boolean glintTransformExplicit = false;
 
     private GpuEntityManager() { this.buffers = new GpuEntityBuffers(GpuEntityConfig.MAX_INSTANCES, GpuEntityConfig.MAX_SHADOWS); }
@@ -119,16 +103,15 @@ public final class GpuEntityManager {
     public void beginFrame() {
         this.frameSerial++;
         this.inFrame = true;
-        this.worldExtractActive = false;
+        this.worldExtractActive = false; this.worldStaticPending = false;
         if (this.skinRegistry.drainPendingSkinCloses(this.initialized)) this.cacheEpoch++;
-        this.buffers.reset();
+        this.buffers.reset(); this.poseBatcher.reset();
         StaticBlockEntityCache.getInstance().syncFrameAndEpoch(this.frameSerial, this.cacheEpoch);
     }
 
     public void beginWorldExtractFrame() {
         if (!GpuEntityConfig.shouldUseGpuEntities() || !ensureInitialized()) {
-            this.inFrame = false;
-            this.worldExtractActive = false;
+            this.inFrame = false; this.worldExtractActive = false; this.worldStaticPending = false;
             return;
         }
         beginFrame();
@@ -137,7 +120,7 @@ public final class GpuEntityManager {
 
     public void beginPrepareFrame() {
         if (this.worldExtractActive) {
-            this.worldExtractActive = false;
+            this.worldExtractActive = false; this.worldStaticPending = true;
             return;
         }
         beginFrame();
@@ -149,6 +132,15 @@ public final class GpuEntityManager {
             return this.buffers.emitPrebakedUniform(hit.records, hit.baseTx, hit.baseTy, hit.baseTz, hit.uniformPass, hit.partCount, dx, dy, dz);
         }
         return this.buffers.emitPrebakedInstance(hit.records, hit.passes, hit.partCount, dx, dy, dz);
+    }
+
+    boolean emitSectionBatch(StaticBlockEntitySectionBatch batch, float secDx, float secDy, float secDz) {
+        if (!this.inFrame || batch == null || batch.partCount <= 0 || batch.packedRecords == null) return false;
+        if (batch.uniformPass >= 0) {
+            return this.buffers.emitSectionUniform(batch.packedRecords, batch.baseTx, batch.baseTy, batch.baseTz,
+                batch.uniformPass, batch.partCount, secDx, secDy, secDz);
+        }
+        return this.buffers.emitPrebakedInstance(batch.packedRecords, batch.passes, batch.partCount, secDx, secDy, secDz);
     }
 
     /** Emits pre-baked 96-byte part records directly into the matching pass staging buffers. */
@@ -179,29 +171,22 @@ public final class GpuEntityManager {
         if ((this.skinFlagsOut[0] & 1) != 0) this.dirtyUploads = true;
         if (skinSlot < 0) return false;
 
-        int pass = ((flags & FLAG_GLINT) != 0) ? PASS_GLINT
-            : ((flags & FLAG_DEPTH_BIAS) != 0) ? PASS_DECAL
-            : ((flags & FLAG_TRANSLUCENT) != 0) ? PASS_TRANSLUCENT
-            : ((flags & FLAG_NO_BACKFACE_CULL) != 0) ? PASS_CUTOUT
-            : ((flags & FLAG_CUTOUT_DISCARD) != 0) ? PASS_CUTOUT_CULL
-            : PASS_SOLID;
+        int pass = GpuEntityPassRouter.resolvePass(flags, GpuEntityConfig.ENTITY_CUTOUT_CULL_FIX);
+        boolean spriteUv = (flags & FLAG_SPRITE_UV) != 0;
+        float u0v = spriteUv ? u0 : 0.0f, v0v = spriteUv ? v0 : 0.0f, u1v = spriteUv ? u1 : 1.0f, v1v = spriteUv ? v1 : 1.0f;
+        int lightOverlay = GpuEntityUniformsAndSort.packLightOverlay(lightCoords, overlayCoords);
+        int bias = (state instanceof EntityStateReuse.EntityIdHolder h) ? h.dx12_getDepthBiasBucket() : 0;
+        if (GpuEntityPoseBatcher.ENABLED && !StaticBlockEntityCache.isCapturing()) {
+            int emitted = this.poseBatcher.captureModel(this.geometryCache, model.root(), pose, pass, tintedColor, lightOverlay, skinSlot, flags, u0v, v0v, u1v, v1v, bias);
+            if (this.geometryCache.consumeDirtyUploads()) this.dirtyUploads = true;
+            return emitted >= 0;
+        }
         ByteBuffer dst = this.buffers.passBuffers[pass];
         this.partWalker.loadRootPose(pose);
-        boolean spriteUv = (flags & FLAG_SPRITE_UV) != 0;
-        int depthBiasBucket = (state instanceof EntityStateReuse.EntityIdHolder holder)
-            ? holder.dx12_getDepthBiasBucket() : 0;
-        int savedPos = dst.position();
-        int savedCount = this.buffers.passCounts[pass];
-        int emitted = this.partWalker.walkPart(this.geometryCache, model.root(), 0, dst, pass,
-            tintedColor, GpuEntityUniformsAndSort.packLightOverlay(lightCoords, overlayCoords),
-            skinSlot, flags, spriteUv ? u0 : 0.0f, spriteUv ? v0 : 0.0f,
-            spriteUv ? u1 : 1.0f, spriteUv ? v1 : 1.0f, depthBiasBucket);
+        int savedPos = dst.position(), savedCount = this.buffers.passCounts[pass];
+        int emitted = this.partWalker.walkPart(this.geometryCache, model.root(), 0, dst, pass, tintedColor, lightOverlay, skinSlot, flags, u0v, v0v, u1v, v1v, bias);
         if (this.geometryCache.consumeDirtyUploads()) this.dirtyUploads = true;
-        if (emitted < 0) {
-            dst.position(savedPos);
-            this.buffers.passCounts[pass] = savedCount;
-            return false;
-        }
+        if (emitted < 0) { dst.position(savedPos); this.buffers.passCounts[pass] = savedCount; return false; }
         this.buffers.passCounts[pass] += emitted;
         return true;
     }
@@ -215,19 +200,30 @@ public final class GpuEntityManager {
         return this.buffers.writeShadow(pose, minX, maxX, y, minZ, maxZ, radius, alpha);
     }
 
-    public boolean hasPendingUploads() { return this.dirtyUploads || !this.bootstrapFlushed; }
-
+    public boolean hasPendingUploads() { return this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed; }
+    public void markStaticPendingUpload() { this.staticPendingUploads = true; }
+    public boolean consumeWorldStaticDraw() { boolean p = this.worldStaticPending; this.worldStaticPending = false; return p; }
+    public boolean hasStaticSections() { return this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded() && Dx12GpuEntitiesNative.getStaticSectionCount() > 0; }
+    public void clearStaticSections() {
+        if (this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded()) Dx12GpuEntitiesNative.clearStaticSections();
+        this.staticPendingUploads = false;
+    }
+    public void renderStaticSections(long cmdCtx, double camX, double camY, double camZ, long lightmapViewHandle, boolean hasDepth, boolean flipY, int width, int height) {
+        if (this.initialized && cmdCtx != 0L) Dx12GpuEntitiesNative.renderStaticSections(cmdCtx, camX, camY, camZ, lightmapViewHandle, hasDepth, flipY, width, height);
+    }
     public void onPrologueUploadsFlushed() {
         this.geometryCache.consumeDirtyUploads();
         this.dirtyUploads = false;
+        this.staticPendingUploads = false;
         this.bootstrapFlushed = true;
     }
 
     public boolean prepareDraw(long cmdCtx, Matrix4fc viewProj, boolean flipY) {
         if (!this.initialized || cmdCtx == 0L || viewProj == null) return false;
-        if (this.geometryCache.consumeDirtyUploads() || this.dirtyUploads || !this.bootstrapFlushed) {
+        if (this.geometryCache.consumeDirtyUploads() || this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed) {
             Dx12GpuEntitiesNative.flushMeshUploads(cmdCtx);
             this.dirtyUploads = false;
+            this.staticPendingUploads = false;
             this.bootstrapFlushed = true;
         }
         int frameFlags = FRAME_FLAG_REVERSE_Z | (flipY ? FRAME_FLAG_FLIP_Y : 0)
@@ -243,12 +239,23 @@ public final class GpuEntityManager {
                                    boolean hasDepth, boolean flipY, int width, int height) {
         if (!this.initialized || cmdCtx == 0L || pass < 0 || pass >= PASS_COUNT) return;
         int count = this.buffers.passCounts[pass];
-        if (count <= 0) return;
-        this.buffers.passCounts[pass] = 0;
-        ByteBuffer buf = this.buffers.passBuffers[pass];
-        if (pass == PASS_TRANSLUCENT && count > 1) buf = sortTranslucentBackToFront(buf, count);
-        Dx12GpuEntitiesNative.renderParts(cmdCtx, pass, buf, 0, count, lightmapViewHandle, hasDepth, flipY, width, height);
-        buf.clear();
+        int drawn = Math.max(0, count);
+        if (count > 0) {
+            this.buffers.passCounts[pass] = 0;
+            ByteBuffer buf = this.buffers.passBuffers[pass];
+            if (pass == PASS_TRANSLUCENT && count > 1) buf = sortTranslucentBackToFront(buf, count);
+            Dx12GpuEntitiesNative.renderParts(cmdCtx, pass, buf, 0, count, lightmapViewHandle, hasDepth, flipY, width, height);
+            buf.clear();
+        }
+        if (this.poseBatcher.hasPending(pass)) {
+            int posed = this.poseBatcher.flushPass(cmdCtx, pass, lightmapViewHandle, hasDepth, flipY, width, height);
+            if (posed > 0) drawn += posed;
+        }
+        if (drawn > 0) {
+            if (pass == PASS_SOLID) this.lastSolidDrawn = drawn;
+            else if (pass == PASS_CUTOUT) this.lastCutoutDrawn = drawn;
+            else if (pass == PASS_CUTOUT_CULL) this.lastCutoutCullDrawn = drawn;
+        }
     }
 
     private ByteBuffer sortTranslucentBackToFront(ByteBuffer src, int count) {
@@ -310,10 +317,11 @@ public final class GpuEntityManager {
         this.cacheEpoch++;
         this.geometryCache.clear();
         this.skinRegistry.clear(this.initialized);
+        clearStaticSections();
         this.dirtyUploads = false;
         this.inFrame = false;
         this.worldExtractActive = false;
-        this.buffers.reset();
+        this.buffers.reset(); this.poseBatcher.reset();
     }
 
     public void shutdown() {
@@ -326,11 +334,14 @@ public final class GpuEntityManager {
         this.bootstrapFlushed = false;
     }
 
-    public int getSolidCount() { return this.buffers.passCounts[PASS_SOLID]; }
-    public int getCutoutCount() { return this.buffers.passCounts[PASS_CUTOUT]; }
-    public int getCutoutCullCount() { return this.buffers.passCounts[PASS_CUTOUT_CULL]; }
-    public int getTranslucentCount() { return this.buffers.passCounts[PASS_TRANSLUCENT]; }
-    public int getGlintCount() { return this.buffers.passCounts[PASS_GLINT]; }
-    public int getDecalCount() { return this.buffers.passCounts[PASS_DECAL]; }
+    public int getSolidCount() { return this.buffers.passCounts[PASS_SOLID] + this.poseBatcher.getPendingCmdCount(PASS_SOLID); }
+    public int getCutoutCount() { return this.buffers.passCounts[PASS_CUTOUT] + this.poseBatcher.getPendingCmdCount(PASS_CUTOUT); }
+    public int getCutoutCullCount() { return this.buffers.passCounts[PASS_CUTOUT_CULL] + this.poseBatcher.getPendingCmdCount(PASS_CUTOUT_CULL); }
+    public int getTranslucentCount() { return this.buffers.passCounts[PASS_TRANSLUCENT] + this.poseBatcher.getPendingCmdCount(PASS_TRANSLUCENT); }
+    public int getGlintCount() { return this.buffers.passCounts[PASS_GLINT] + this.poseBatcher.getPendingCmdCount(PASS_GLINT); }
+    public int getDecalCount() { return this.buffers.passCounts[PASS_DECAL] + this.poseBatcher.getPendingCmdCount(PASS_DECAL); }
     public int getShadowCount() { return this.buffers.shadowCount; }
+    public int getLastSolidDrawn() { return this.lastSolidDrawn; }
+    public int getLastCutoutDrawn() { return this.lastCutoutDrawn; }
+    public int getLastCutoutCullDrawn() { return this.lastCutoutCullDrawn; }
 }

@@ -1,6 +1,7 @@
 package com.xgdt.dx12.entity.mixinhelp;
 
 import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.entity.GpuEntityManager;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -35,6 +36,19 @@ public final class RenderTypeMetaCache {
 
     private static final CachedMeta INELIGIBLE_META = new CachedMeta(-1, null);
     private static final IdentityHashMap<RenderType, CachedMeta> RT_META_CACHE = new IdentityHashMap<>(64);
+
+    public static final int SKIP_PIPELINE_UNSUPPORTED = 0;
+    public static final int SKIP_GLINT_TRANSFORM = 1;
+    public static final int SKIP_OUTPUT_TARGET = 2;
+    public static final int SKIP_TEX_OR_LAYER_TRANSFORM = 3;
+    public static final int SKIP_MISSING_LM_OR_OV = 4;
+    public static final int SKIP_MISSING_SAMPLER0 = 5;
+    public static final int SKIP_OTHER = 6;
+    private static final String[] SKIP_NAMES = {
+        "pipelineUnsupported", "glintTransform", "outputTarget",
+        "texOrLayerTransform", "missingLmOrOv", "missingSampler0", "other"
+    };
+    private static final int[] SKIP_COUNTS = new int[SKIP_NAMES.length];
 
     public static final boolean HANDLES_READY;
     private static final VarHandle RT_STATE;
@@ -115,7 +129,7 @@ public final class RenderTypeMetaCache {
     private static CachedMeta computeMeta(RenderType renderType) {
         RenderSetup setup = (RenderSetup) RT_STATE.get(renderType);
         if (setup == null) {
-            return INELIGIBLE_META;
+            return skip(SKIP_OTHER);
         }
         // Fast-reject unsupported pipelines (decals, shadows, etc.) by identity
         // before reading remaining RenderSetup fields.
@@ -167,40 +181,40 @@ public final class RenderTypeMetaCache {
                 isGlint = true;
                 flags = GpuEntityManager.FLAG_GLINT | GpuEntityManager.FLAG_NO_BACKFACE_CULL;
             } else {
-                return INELIGIBLE_META;
+                return skip(SKIP_GLINT_TRANSFORM);
             }
         } else {
-            return INELIGIBLE_META;
+            return skip(SKIP_PIPELINE_UNSUPPORTED);
         }
 
         if ((OutputTarget) RS_OUTPUT_TARGET.get(setup) != OutputTarget.MAIN_TARGET) {
-            return INELIGIBLE_META;
+            return skip(SKIP_OUTPUT_TARGET);
         }
         if (!isGlint) {
             if ((TextureTransform) RS_TEX_TRANSFORM.get(setup) != TextureTransform.DEFAULT_TEXTURING) {
-                return INELIGIBLE_META;
+                return skip(SKIP_TEX_OR_LAYER_TRANSFORM);
             }
             if ((LayeringTransform) RS_LAYERING.get(setup) != LayeringTransform.NO_LAYERING) {
-                return INELIGIBLE_META;
+                return skip(SKIP_TEX_OR_LAYER_TRANSFORM);
             }
         }
         if (!isEmissive && !isGlint
                 && (!((boolean) RS_USE_LIGHTMAP.get(setup))
                         || !((boolean) RS_USE_OVERLAY.get(setup)))) {
-            return INELIGIBLE_META;
+            return skip(SKIP_MISSING_LM_OR_OV);
         }
 
         Map<String, Object> textures = (Map<String, Object>) RS_TEXTURES.get(setup);
         if (textures == null || textures.isEmpty()) {
-            return INELIGIBLE_META;
+            return skip(SKIP_MISSING_SAMPLER0);
         }
         Object binding = textures.get(SAMPLER0);
         if (binding == null) {
-            return INELIGIBLE_META;
+            return skip(SKIP_MISSING_SAMPLER0);
         }
         Identifier location = (Identifier) TB_LOCATION.get(binding);
         if (location == null) {
-            return INELIGIBLE_META;
+            return skip(SKIP_MISSING_SAMPLER0);
         }
         return new CachedMeta(flags, location);
     }
@@ -211,6 +225,26 @@ public final class RenderTypeMetaCache {
         }
         String path = pipeline.getLocation().getPath();
         return path != null && (path.contains("eyes") || path.contains("emissive"));
+    }
+
+    private static CachedMeta skip(int reason) {
+        if (Dx12RenderProf.ENABLED) {
+            SKIP_COUNTS[reason]++;
+        }
+        return INELIGIBLE_META;
+    }
+
+    /** Formats and resets per-reason {@link RenderType} cache skip counters (populated when profiling is enabled). */
+    public static String formatAndResetSkipStats() {
+        StringBuilder sb = new StringBuilder(128);
+        for (int i = 0; i < SKIP_NAMES.length; i++) {
+            if (i > 0) {
+                sb.append(", ");
+            }
+            sb.append(SKIP_NAMES[i]).append('=').append(SKIP_COUNTS[i]);
+            SKIP_COUNTS[i] = 0;
+        }
+        return sb.toString();
     }
 
     private RenderTypeMetaCache() {

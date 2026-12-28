@@ -180,6 +180,9 @@ final class StaticBlockEntityEligibility {
             }
             return false;
         }
+        if (entry.modelTypeTag == StaticBlockEntityCache.TAG_SHULKER) {
+            return be instanceof ShulkerBoxBlockEntity s && s.isClosed() && s.getProgress(partialTick) == 0.0f;
+        }
         return getEligibleModelTypeTag(be, state, partialTick) == entry.modelTypeTag;
     }
 

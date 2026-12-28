@@ -45,18 +45,10 @@ final class GpuTerrainLegacyUploader {
                 : baseMaxUploads;
         int uploaded = 0;
 
-        boolean prioritize = Double.isFinite(state.prevCamX)
-                && Double.isFinite(state.prevCamY)
-                && Double.isFinite(state.prevCamZ)
-                && queue.stagedCount > maxUploads;
         int priorityIdx = 0;
-        int priorityCount = 0;
-        if (prioritize) {
-            int camSecX = (int) Math.floor(state.prevCamX / 16.0);
-            int camSecY = (int) Math.floor(state.prevCamY / 16.0);
-            int camSecZ = (int) Math.floor(state.prevCamZ / 16.0);
-            priorityCount = queue.buildPriorityWindow(camSecX, camSecY, camSecZ, maxUploads);
-        }
+        int priorityCount = queue.preparePriorityWindow(
+                state.uploadCamX, state.uploadCamY, state.uploadCamZ,
+                Math.max(maxUploads, GpuTerrainConstants.MAX_UPLOADS_PER_FRAME));
 
         try {
             while (queue.stagedCount > 0) {
@@ -83,8 +75,10 @@ final class GpuTerrainLegacyUploader {
                 } finally {
                     queue.recycleOp(op);
                 }
-                if (uploaded >= maxUploads
-                        || (uploaded > 0 && (System.nanoTime() - startNs) >= budgetNs)) {
+                boolean nextUrgent = queue.isNextUrgent(priorityIdx);
+                int cap = nextUrgent ? GpuTerrainConstants.MAX_UPLOADS_PER_FRAME : maxUploads;
+                if (uploaded >= cap
+                        || (uploaded > 0 && !nextUrgent && (System.nanoTime() - startNs) >= budgetNs)) {
                     break;
                 }
             }
@@ -118,7 +112,6 @@ final class GpuTerrainLegacyUploader {
             prevMask = entry.coversTranslucent
                     ? (GpuTerrainConstants.RESIDENT_OPAQUE | GpuTerrainConstants.RESIDENT_TRANSLUCENT)
                     : GpuTerrainConstants.RESIDENT_OPAQUE;
-            state.freeArena(entry);
         }
 
         int solidBytes = op.solidVertCount * op.stride;
@@ -129,7 +122,7 @@ final class GpuTerrainLegacyUploader {
             solidStart = Dx12GpuTerrainNative.allocVertices(op.solidVertCount);
             if (solidStart < 0 || !Dx12GpuTerrainNative.uploadVertices(op.payload, 0, solidStart, op.solidVertCount)) {
                 if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
-                rollbackFailedUpload(op.sectionNode, isNew, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
                 return false;
             }
         }
@@ -140,7 +133,7 @@ final class GpuTerrainLegacyUploader {
             if (cutoutStart < 0 || !Dx12GpuTerrainNative.uploadVertices(op.payload, solidBytes, cutoutStart, op.cutoutVertCount)) {
                 if (cutoutStart >= 0) Dx12GpuTerrainNative.freeVertices(cutoutStart, op.cutoutVertCount);
                 if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
-                rollbackFailedUpload(op.sectionNode, isNew, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
                 return false;
             }
         }
@@ -153,9 +146,12 @@ final class GpuTerrainLegacyUploader {
                 if (translucentStart >= 0) Dx12GpuTerrainNative.freeVertices(translucentStart, op.translucentVertCount);
                 if (cutoutStart >= 0) Dx12GpuTerrainNative.freeVertices(cutoutStart, op.cutoutVertCount);
                 if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
-                rollbackFailedUpload(op.sectionNode, isNew, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
                 return false;
             }
+        }
+        if (!isNew) {
+            state.freeArena(entry);
         }
 
         entry.solidVertexStart = solidStart;

@@ -57,14 +57,14 @@ final class GpuTerrainSceneBatchStager {
             prevMask = entry.coversTranslucent
                     ? (GpuTerrainConstants.RESIDENT_OPAQUE | GpuTerrainConstants.RESIDENT_TRANSLUCENT)
                     : GpuTerrainConstants.RESIDENT_OPAQUE;
-            state.freeArena(entry);
         }
 
         int solidStart = -1;
         if (op.solidVertCount > 0) {
             solidStart = Dx12GpuTerrainNative.allocVertices(op.solidVertCount);
             if (solidStart < 0) {
-                rollbackAlloc(op.sectionNode, isNew, asyncCopyQueue, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
+                else if (asyncCopyQueue) queue.recycleSectionEntry(entry);
                 return null;
             }
         }
@@ -74,7 +74,8 @@ final class GpuTerrainSceneBatchStager {
             cutoutStart = Dx12GpuTerrainNative.allocVertices(op.cutoutVertCount);
             if (cutoutStart < 0) {
                 if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
-                rollbackAlloc(op.sectionNode, isNew, asyncCopyQueue, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
+                else if (asyncCopyQueue) queue.recycleSectionEntry(entry);
                 return null;
             }
         }
@@ -85,9 +86,13 @@ final class GpuTerrainSceneBatchStager {
             if (translucentStart < 0) {
                 if (cutoutStart >= 0) Dx12GpuTerrainNative.freeVertices(cutoutStart, op.cutoutVertCount);
                 if (solidStart >= 0) Dx12GpuTerrainNative.freeVertices(solidStart, op.solidVertCount);
-                rollbackAlloc(op.sectionNode, isNew, asyncCopyQueue, entry, state, queue, fadeController);
+                if (isNew) state.freeEntry(entry, fadeController, queue);
+                else if (asyncCopyQueue) queue.recycleSectionEntry(entry);
                 return null;
             }
+        }
+        if (!isNew && !asyncCopyQueue) {
+            state.freeArena(entry);
         }
 
         MemorySegment srcSeg = (op.payload != null && (solidBytes + cutoutBytes + transBytes) > 0)
@@ -164,25 +169,5 @@ final class GpuTerrainSceneBatchStager {
         counts.secOpCount = secOpCount;
         counts.copyOpCount = copyOpCount;
         return counts;
-    }
-
-    private static void rollbackAlloc(
-            long sectionNode,
-            boolean isNew,
-            boolean asyncCopyQueue,
-            GpuTerrainSectionEntry entry,
-            GpuTerrainResidencyState state,
-            GpuTerrainUploadQueue queue,
-            GpuTerrainFadeController fadeController) {
-        if (!isNew && !asyncCopyQueue) {
-            state.sections.remove(sectionNode);
-            state.residentFlagsByNode.remove(sectionNode);
-            state.residencyEpoch++;
-            state.freeEntry(entry, fadeController, queue);
-        } else if (isNew) {
-            state.freeEntry(entry, fadeController, queue);
-        } else {
-            queue.recycleSectionEntry(entry);
-        }
     }
 }

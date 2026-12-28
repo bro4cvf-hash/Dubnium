@@ -47,8 +47,8 @@ final class VideoSettingsControls {
                                      VideoSettingsPalette pal, int controlRight, int rowY, int textY) {
         Component value = VideoSettingsLayout.backendLabel();
         int vw = font.width(value);
-        int pillW = vw + 12;
-        int pillH = 16;
+        int pillW = vw + 10;
+        int pillH = 13;
         int pillX = controlRight - pillW;
         int pillY = rowY + (VideoSettingsLayout.ROW_HEIGHT - pillH) / 2;
         Dx12GlassUi.roundedRect(graphics, pillX, pillY, pillW, pillH, pillH / 2,
@@ -63,8 +63,8 @@ final class VideoSettingsControls {
                                       int rowY, int textY, boolean enabled, float hover) {
         Component value = row.valueText();
         int vw = font.width(value);
-        int chevSize = 7;
-        int padX = 5;
+        int chevSize = 6;
+        int padX = 4;
         int chipH = VideoSettingsLayout.CHIP_HEIGHT;
         int chipW = vw + (chevSize + 3) * 2 + padX * 2;
         int chipX = controlRight - chipW;
@@ -119,7 +119,7 @@ final class VideoSettingsControls {
         Dx12GlassUi.roundedRect(graphics, sliderX, trackY, VideoSettingsLayout.SLIDER_WIDTH,
             trackH, 1, trackColor);
 
-        int thumbR = dragging ? 6 : 5;
+        int thumbR = dragging ? 5 : 4;
         int thumbCenterX = sliderX + Math.round(frac * VideoSettingsLayout.SLIDER_WIDTH);
         int fillW = thumbCenterX - sliderX;
         if (fillW > 0) {

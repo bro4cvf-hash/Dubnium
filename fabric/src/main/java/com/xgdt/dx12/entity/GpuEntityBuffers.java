@@ -43,6 +43,25 @@ final class GpuEntityBuffers {
         this.shadowInstances.clear();
     }
 
+    boolean emitSectionUniform(byte[] packedRecords, float[] baseTx, float[] baseTy, float[] baseTz,
+                               int pass, int partCount, float secDx, float secDy, float secDz) {
+        if (pass < 0 || pass >= GpuEntityManager.PASS_COUNT || partCount <= 0) return false;
+        ByteBuffer dst = this.passBuffers[pass];
+        int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
+        int totalBytes = partCount * partBytes;
+        if (dst.remaining() < totalBytes) return false;
+        int startPos = dst.position();
+        dst.put(packedRecords, 0, totalBytes);
+        for (int i = 0; i < partCount; i++) {
+            int outPos = startPos + i * partBytes;
+            dst.putFloat(outPos + StaticBlockEntityCache.OFF_M03, baseTx[i] + secDx);
+            dst.putFloat(outPos + StaticBlockEntityCache.OFF_M13, baseTy[i] + secDy);
+            dst.putFloat(outPos + StaticBlockEntityCache.OFF_M23, baseTz[i] + secDz);
+        }
+        this.passCounts[pass] += partCount;
+        return true;
+    }
+
     boolean emitPrebakedUniform(byte[] records, float[] baseTx, float[] baseTy, float[] baseTz,
                                 int pass, int partCount, float dx, float dy, float dz) {
         if (pass < 0 || pass >= GpuEntityManager.PASS_COUNT) return false;

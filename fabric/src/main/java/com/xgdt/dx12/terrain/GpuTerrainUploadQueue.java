@@ -31,7 +31,13 @@ final class GpuTerrainUploadQueue {
     long[] priorityWindowDistSq = null;
     int priorityWindowSize = 0;
 
-    void drainPendingIntoStaged(Long2ObjectOpenHashMap<GpuTerrainSectionEntry> sections) {
+    void drainPendingIntoStaged(
+            Long2ObjectOpenHashMap<GpuTerrainSectionEntry> sections,
+            double camX, double camY, double camZ) {
+        boolean hasCam = Double.isFinite(camX) && Double.isFinite(camY) && Double.isFinite(camZ);
+        int camSecX = hasCam ? (int) Math.floor(camX / 16.0) : 0;
+        int camSecY = hasCam ? (int) Math.floor(camY / 16.0) : 0;
+        int camSecZ = hasCam ? (int) Math.floor(camZ / 16.0) : 0;
         GpuTerrainPendingOp op;
         while ((op = pendingOps.poll()) != null) {
             if (op.isRemove) {
@@ -53,12 +59,29 @@ final class GpuTerrainUploadQueue {
             // missing chunks (when upload cap defers a section) and zero dual-draw Z-fighting.
             // Immediately unlink & recycle any superseded staged op so rapid piston/water
             // rebuilds coalesce in O(1) without tombstones or payload retention.
+            // Also cancel any earlier deferred remove for this node so a stale reset()
+            // never deletes a freshly compiled section upload.
+            if (!deferredRemoveNodes.isEmpty()) {
+                for (int i = deferredRemoveNodes.size() - 1; i >= 0; i--) {
+                    if (deferredRemoveNodes.getLong(i) == op.sectionNode) {
+                        int last = deferredRemoveNodes.size() - 1;
+                        if (i != last) {
+                            deferredRemoveNodes.set(i, deferredRemoveNodes.getLong(last));
+                        }
+                        deferredRemoveNodes.removeLong(last);
+                    }
+                }
+            }
             GpuTerrainPendingOp prevStaged = stagedByNode.put(op.sectionNode, op);
             if (prevStaged != null) {
                 unlinkStaged(prevStaged);
                 recycleOp(prevStaged);
             }
-            appendStaged(op);
+            if (hasCam && sectionDistSq(op, camSecX, camSecY, camSecZ) <= GpuTerrainConstants.URGENT_NEAR_DIST_SQ) {
+                prependStaged(op);
+            } else {
+                appendStaged(op);
+            }
         }
     }
 
@@ -134,6 +157,18 @@ final class GpuTerrainUploadQueue {
         }
     }
 
+    void prependStaged(GpuTerrainPendingOp op) {
+        op.prev = null;
+        op.next = stagedHead;
+        if (stagedHead != null) {
+            stagedHead.prev = op;
+        } else {
+            stagedTail = op;
+        }
+        stagedHead = op;
+        stagedCount++;
+    }
+
     void appendStaged(GpuTerrainPendingOp op) {
         op.prev = stagedTail;
         op.next = null;
@@ -173,6 +208,30 @@ final class GpuTerrainUploadQueue {
         return op;
     }
 
+    static long sectionDistSq(GpuTerrainPendingOp op, int camSecX, int camSecY, int camSecZ) {
+        int dx = op.secX - camSecX;
+        int dy = op.secY - camSecY;
+        int dz = op.secZ - camSecZ;
+        return (long) dx * dx + (long) dy * dy + (long) dz * dz;
+    }
+
+    int preparePriorityWindow(double camX, double camY, double camZ, int maxK) {
+        if (!Double.isFinite(camX) || !Double.isFinite(camY) || !Double.isFinite(camZ) || stagedCount <= 0) {
+            priorityWindowSize = 0;
+            return 0;
+        }
+        int camSecX = (int) Math.floor(camX / 16.0);
+        int camSecY = (int) Math.floor(camY / 16.0);
+        int camSecZ = (int) Math.floor(camZ / 16.0);
+        return buildPriorityWindow(camSecX, camSecY, camSecZ, maxK);
+    }
+
+    boolean isNextUrgent(int priorityIdx) {
+        return priorityIdx < priorityWindowSize
+                && priorityWindowDistSq != null
+                && priorityWindowDistSq[priorityIdx] <= GpuTerrainConstants.URGENT_NEAR_DIST_SQ;
+    }
+
     /**
      * Populates a reusable sorted window of up to {@code k} closest staged ops in a
      * single bounded scan (up to {@link GpuTerrainConstants#MAX_PRIORITY_SCAN}), avoiding
@@ -198,10 +257,7 @@ final class GpuTerrainUploadQueue {
         for (GpuTerrainPendingOp cur = stagedHead;
                 cur != null && scanned < GpuTerrainConstants.MAX_PRIORITY_SCAN;
                 cur = cur.next, scanned++) {
-            int dx = cur.secX - camSecX;
-            int dy = cur.secY - camSecY;
-            int dz = cur.secZ - camSecZ;
-            long distSq = (long) dx * dx + (long) dy * dy + (long) dz * dz;
+            long distSq = sectionDistSq(cur, camSecX, camSecY, camSecZ);
             if (count == k && distSq >= dists[count - 1]) {
                 continue;
             }

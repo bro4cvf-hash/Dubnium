@@ -165,18 +165,10 @@ final class GpuTerrainSceneUploader {
         int bytesUploadedThisFrame = 0;
         final int maxUploadBytes = GpuTerrainConstants.MAX_UPLOAD_BYTES_PER_FRAME;
 
-        boolean prioritize = Double.isFinite(state.prevCamX)
-                && Double.isFinite(state.prevCamY)
-                && Double.isFinite(state.prevCamZ)
-                && queue.stagedCount > maxUploads;
         int priorityIdx = 0;
-        int priorityCount = 0;
-        if (prioritize) {
-            int camSecX = (int) Math.floor(state.prevCamX / 16.0);
-            int camSecY = (int) Math.floor(state.prevCamY / 16.0);
-            int camSecZ = (int) Math.floor(state.prevCamZ / 16.0);
-            priorityCount = queue.buildPriorityWindow(camSecX, camSecY, camSecZ, maxUploads);
-        }
+        int priorityCount = queue.preparePriorityWindow(
+                state.uploadCamX, state.uploadCamY, state.uploadCamZ,
+                Math.max(maxUploads, GpuTerrainConstants.MAX_UPLOADS_PER_FRAME));
 
         try {
             while (queue.stagedCount > 0) {
@@ -240,8 +232,10 @@ final class GpuTerrainSceneUploader {
                         queue.recycleOp(op);
                     }
                 }
-                if (uploaded >= maxUploads
-                        || (uploaded > 0 && (bytesUploadedThisFrame >= maxUploadBytes
+                boolean nextUrgent = queue.isNextUrgent(priorityIdx);
+                int cap = nextUrgent ? GpuTerrainConstants.MAX_UPLOADS_PER_FRAME : maxUploads;
+                if (uploaded >= cap
+                        || (uploaded > 0 && !nextUrgent && (bytesUploadedThisFrame >= maxUploadBytes
                                 || (System.nanoTime() - startNs) >= budgetNs))) {
                     break;
                 }

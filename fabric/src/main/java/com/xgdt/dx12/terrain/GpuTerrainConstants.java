@@ -37,6 +37,7 @@ final class GpuTerrainConstants {
     static final int FRAME_FLAG_REVERSE_Z = 1 << 4;
     static final int FRAME_FLAG_ENABLE_RGSS = 1 << 5;
     static final int FRAME_FLAG_ENABLE_FADE_IN = 1 << 6;
+    static final int FRAME_FLAG_GRAPH_CULL = 1 << 7;
 
     static final long FADE_IN_DURATION_NS = 300_000_000L;
     static final int FADE_ONE_BITS = Float.floatToRawIntBits(1.0f);
@@ -45,7 +46,8 @@ final class GpuTerrainConstants {
     static final int MAX_POOLED_OPS = 256;
     static final int MAX_POOLED_REMOVE_OPS = 512;
     static final int MAX_POOLED_SECTION_ENTRIES = 2048;
-    static final int MAX_PRIORITY_SCAN = Math.max(1, getIntProp("dx12.gpuTerrainMaxPriorityScan", 128));
+    static final int MAX_PRIORITY_SCAN = Math.max(1, getIntProp("dx12.gpuTerrainMaxPriorityScan", 2048));
+    static final int URGENT_NEAR_DIST_SQ = Math.max(0, getIntProp("dx12.gpuTerrainUrgentDistSq", 4));
     static final int MAX_UPLOADS_PER_FRAME = Math.max(1, getIntProp("dx12.gpuTerrainMaxUploadsPerFrame", 16));
     static final int MAX_UPLOAD_BYTES_PER_FRAME = Math.max(
             65536, getIntProp("dx12.gpuTerrainMaxUploadBytesPerFrame", 4 * 1024 * 1024));

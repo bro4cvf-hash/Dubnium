@@ -153,6 +153,7 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
     gState.visBitsState[1] = D3D12_RESOURCE_STATE_COMMON;
     gState.hasValidPrevVis = false;
     gState.visParity = 0;
+    if (!initGraphVisBuffersLocked(dev, visWords, visBytes)) return false;
 
     // 5. Per-frame-slot CBV ring (supports multiple passes per command list) & staging ring
     D3D12_RANGE noRead{ 0, 0 };

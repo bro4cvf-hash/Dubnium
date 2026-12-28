@@ -74,7 +74,7 @@ bool createEntityRootSignatureLocked(ID3D12Device* dev) {
     params[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     params[1].Constants.ShaderRegister = 1;
     params[1].Constants.RegisterSpace = 0;
-    params[1].Constants.Num32BitValues = 1;
+    params[1].Constants.Num32BitValues = 4;
     params[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
 
     params[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;

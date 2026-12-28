@@ -68,6 +68,7 @@ cbuffer CullConst : register(b1) {
 
 StructuredBuffer<GpuSectionDesc> gSections : register(t0);
 Texture2D<float> gHiZ : register(t1);
+StructuredBuffer<uint> gGraphVis : register(t2);
 RWStructuredBuffer<GpuTerrainDrawCmd> gSolidArgs : register(u0);
 RWStructuredBuffer<GpuTerrainDrawCmd> gCutoutArgs : register(u1);
 RWByteAddressBuffer gCounts : register(u2);
@@ -90,6 +91,7 @@ static const uint kFlagFlipY = 2u;
 static const uint kFlagBucketCull = 4u;
 static const uint kFlagEnableHiZ = 8u;
 static const uint kFlagReverseZ = 16u;
+static const uint kFlagGraphCull = 128u;
 
 bool isOccludedHiZ(float3 bMin, float3 bMax, uint flags) {
     if ((flags & (kFlagHizValid | kFlagEnableHiZ))

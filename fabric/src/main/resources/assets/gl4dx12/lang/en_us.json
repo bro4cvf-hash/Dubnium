@@ -2,6 +2,7 @@
   "key.category.gl4dx12.main": "GL4DX12 (D3D12)",
   "key.gl4dx12.offline_render": "Offline Render (ITRP accumulation)",
   "options.gl4dx12.category.optimizations": "Optimizations",
+  "options.gl4dx12.category.trash_pc": "Trash PC",
   "options.gl4dx12.category.animations": "Animations",
   "options.gl4dx12.category.particles": "Particles",
   "options.gl4dx12.category.details": "Details",

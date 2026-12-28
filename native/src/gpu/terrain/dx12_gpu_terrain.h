@@ -92,6 +92,7 @@ static constexpr uint32_t kFrameFlagEnableHiZ        = 1u << 3;
 static constexpr uint32_t kFrameFlagReverseZ         = 1u << 4;
 static constexpr uint32_t kFrameFlagEnableRgss       = 1u << 5;
 static constexpr uint32_t kFrameFlagEnableFadeIn     = 1u << 6;
+static constexpr uint32_t kFrameFlagGraphCull        = 1u << 7;
 
 struct GpuFrameUniforms {
     float viewProj[16];       // JOML column-major -> HLSL row_major float4x4
@@ -168,6 +169,10 @@ void flushUploads(CommandContext* ctx);
 
 // Write GpuFrameUniforms (256B) to the current frame slot CBV upload buffer.
 bool setFrameUniforms(CommandContext* ctx, const GpuFrameUniforms& uniforms);
+
+// Upload per-slot cave-graph visibility bitmask (1 bit per section slot) into the
+// current frame slot's persistently mapped UPLOAD buffer (zero barriers).
+bool setGraphVisBits(CommandContext* ctx, const uint32_t* words, uint32_t wordCount);
 
 // Build conservative MIN Hi-Z depth pyramid (R32_FLOAT) from depthTex.
 // Restores gCtx.drawHeap / gCtx.samplerHeap and invalidates cached cmd state.

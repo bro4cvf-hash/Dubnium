@@ -10,13 +10,15 @@ import java.util.function.Consumer;
  * The mixin strictly guards {@code instanceof ClientLevel} so integrated singleplayer
  * {@code ServerLevel} block entity ticking is never sliced.
  *
- * <p>Toggle via {@code -Ddx12.beTickSlicer=false} and tune slice count via
+ * <p>Default {@code false}: slicing block entity ticks off the 20 Hz tick boundary breaks
+ * lid/animation interpolation (e.g. chest opening jitter during bursts).
+ * Toggle via {@code -Ddx12.beTickSlicer=true} and tune slice count via
  * {@code -Ddx12.beTickSlices=N} (default {@code 8}, clamped to {@code 1..32}).
  */
 public final class BlockEntityTickSlicer {
 
     public static final boolean ENABLED =
-        ClientTickSlicer.resolveEnabled(System.getProperty("dx12.beTickSlicer"));
+        ClientTickSlicer.resolveEnabled(System.getProperty("dx12.beTickSlicer"), false);
     public static final int DEFAULT_SLICES =
         ClientTickSlicer.resolveSlices(System.getProperty("dx12.beTickSlices"), 8);
 

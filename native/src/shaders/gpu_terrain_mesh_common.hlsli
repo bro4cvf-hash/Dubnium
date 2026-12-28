@@ -69,6 +69,7 @@ Texture2D<float> gHiZ : register(t2);
 Texture2D gAtlas : register(t3);
 Texture2D gLightmap : register(t4);
 StructuredBuffer<uint> gPrevVis : register(t5);
+StructuredBuffer<uint> gGraphVis : register(t6);
 RWStructuredBuffer<uint> gCurVis : register(u0);
 
 SamplerState gAtlasSampler : register(s3);
@@ -85,6 +86,7 @@ static const uint kFlagEnableHiZ = 8u;
 static const uint kFlagReverseZ = 16u;
 static const uint kFlagRGSS = 32u;
 static const uint kFlagChunkFadeIn = 64u;
+static const uint kFlagGraphCull = 128u;
 
 // ---------------------------------------------------------------------------
 // AS -> MS payload: 392 bytes (32 sections per AS warp, zero silent truncation!)
