@@ -3,6 +3,7 @@
 #include "dx12_gpu_be_internal.h"
 #include "dx12_gpu_be_shaders.h"
 #include "dx12_gpu_be_shaders_cull.h"
+#include "dx12_gpu_entities_hlsl_common.h"
 
 #include "dx12_pso_cache.h"
 
@@ -42,9 +43,10 @@ bool createPipelines(ID3D12Device* dev) {
     const D3D_SHADER_MACRO* gfxDefines = isTier1 ? tier1Defines : nullptr;
 
     auto cullCs = compileShader(kBeCullShaderSrc, "CSMain", "cs_5_1", "gpu_be_cull_cs");
-    auto gfxVs = compileShader(kBeGfxShaderSrc, "VSMain", "vs_5_1", "gpu_be_vs", gfxDefines);
-    auto gfxOpaquePs = compileShader(kBeGfxShaderSrc, "PSMainOpaque", "ps_5_1", "gpu_be_opaque_ps", gfxDefines);
-    auto gfxCutoutPs = compileShader(kBeGfxShaderSrc, "PSMainCutout", "ps_5_1", "gpu_be_cutout_ps", gfxDefines);
+    const std::string gfxShaderSrc = std::string(gpu_entities::kEntityHlslCommon) + kBeGfxShaderSrc;
+    auto gfxVs = compileShader(gfxShaderSrc.c_str(), "VSMain", "vs_5_1", "gpu_be_vs", gfxDefines);
+    auto gfxOpaquePs = compileShader(gfxShaderSrc.c_str(), "PSMainOpaque", "ps_5_1", "gpu_be_opaque_ps", gfxDefines);
+    auto gfxCutoutPs = compileShader(gfxShaderSrc.c_str(), "PSMainCutout", "ps_5_1", "gpu_be_cutout_ps", gfxDefines);
     if (!cullCs || !gfxVs || !gfxOpaquePs || !gfxCutoutPs) return false;
 
     D3D12_COMPUTE_PIPELINE_STATE_DESC cpsd{};
@@ -57,7 +59,7 @@ bool createPipelines(ID3D12Device* dev) {
         return false;
     }
 
-    const char* rsId = isTier1 ? "gpu_be_v1_t1" : "gpu_be_v1";
+    const char* rsId = isTier1 ? "gpu_be_v3_t1" : "gpu_be_v3";
     const size_t rsIdLen = std::strlen(rsId);
     const uint32_t tierBit = isTier1 ? 0x100u : 0u;
 
@@ -72,7 +74,7 @@ bool createPipelines(ID3D12Device* dev) {
                 gpsd.InputLayout = { nullptr, 0 };
                 gpsd.SampleMask = UINT_MAX;
                 gpsd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-                gpsd.RasterizerState.CullMode = (pass == kBePassOpaque || pass == kBePassDecal)
+                gpsd.RasterizerState.CullMode = (pass == kBePassOpaque || pass == kBePassDecal || pass == kBePassCutoutCull)
                     ? D3D12_CULL_MODE_BACK
                     : D3D12_CULL_MODE_NONE;
                 if (pass == kBePassDecal) {

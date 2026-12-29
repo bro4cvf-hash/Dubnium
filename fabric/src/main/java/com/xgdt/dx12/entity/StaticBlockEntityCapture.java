@@ -256,11 +256,8 @@ final class StaticBlockEntityCapture {
         }
         if (pc.modelTypeTag == StaticBlockEntityCache.TAG_SHULKER && count == 2) {
             // Closed ShulkerModel adds lid (part 0) then base (part 1) with coplanar sides (zero dilation).
-            // Push lid back by 16 bias buckets (3.2e-5, ~268 ULPs) so base cleanly wins ties across all angles.
-            records[StaticBlockEntityCache.PART_BYTES - 4] = 16;
-            records[StaticBlockEntityCache.PART_BYTES - 3] = 0;
-            records[StaticBlockEntityCache.PART_BYTES - 2] = 0;
-            records[StaticBlockEntityCache.PART_BYTES - 1] = 0;
+            // Push lid back by 16 bias buckets (bits [24..30] of skinFlagsBias at offset 56 -> byte 59).
+            records[59] = (byte) ((records[59] & 0x80) | 16);
         }
         StaticBlockEntityCache.subtractOrigin(records, count, pc.camOx, pc.camOy, pc.camOz);
         StaticBlockEntityCache.CachedEntry entry = this.owner.putFromCapture(pc, records, passes, count);

@@ -3,6 +3,7 @@
 // Shared tiny helpers for dx12_gpu_* modules (alignment, free-list blocks).
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -13,6 +14,20 @@ inline uint64_t alignUp(uint64_t value, uint64_t alignment) {
         return value;
     }
     return (value + alignment - 1u) & ~(alignment - 1u);
+}
+
+inline void normalizeVec3(float v[3]) {
+    float lenSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+    if (lenSq > 1e-8f) {
+        float invLen = 1.0f / std::sqrt(lenSq);
+        v[0] *= invLen;
+        v[1] *= invLen;
+        v[2] *= invLen;
+    } else {
+        v[0] = 0.0f;
+        v[1] = 1.0f;
+        v[2] = 0.0f;
+    }
 }
 
 inline uint32_t nextPow2(uint32_t v) {
@@ -33,11 +48,12 @@ struct FreeBlock {
     int count = 0;
 };
 
-inline void coalesceFreeList(std::vector<FreeBlock>& list) {
+template <typename BlockT>
+inline void coalesceFreeList(std::vector<BlockT>& list) {
     if (list.size() <= 1) {
         return;
     }
-    std::sort(list.begin(), list.end(), [](const FreeBlock& a, const FreeBlock& b) {
+    std::sort(list.begin(), list.end(), [](const BlockT& a, const BlockT& b) {
         return a.offset < b.offset;
     });
     size_t writeIdx = 0;
@@ -52,10 +68,11 @@ inline void coalesceFreeList(std::vector<FreeBlock>& list) {
     list.resize(writeIdx + 1);
 }
 
-inline int allocFromFreeList(std::vector<FreeBlock>& list, int count, int& usedCount) {
+template <typename BlockT, typename CountT>
+inline int allocFromFreeList(std::vector<BlockT>& list, CountT count, CountT& usedCount) {
     for (size_t i = 0; i < list.size(); ++i) {
         if (list[i].count >= count) {
-            int offset = list[i].offset;
+            int offset = static_cast<int>(list[i].offset);
             list[i].offset += count;
             list[i].count -= count;
             if (list[i].count == 0) {

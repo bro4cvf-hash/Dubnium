@@ -134,15 +134,11 @@ add_library(dx12_mc SHARED
     src/gpu/entities/dx12_gpu_entities.cpp
     src/gpu/entities/dx12_gpu_entities_helpers.cpp
     src/gpu/entities/dx12_gpu_entities_staging.cpp
-    src/gpu/entities/dx12_gpu_entities_rootsig.cpp
     src/gpu/entities/dx12_gpu_entities_pipelines.cpp
     src/gpu/entities/dx12_gpu_entities_mesh.cpp
     src/gpu/entities/dx12_gpu_entities_render.cpp
     src/gpu/entities/dx12_gpu_entities_shadows.cpp
     src/gpu/entities/dx12_gpu_entities_sort.cpp
-    src/gpu/entities/dx12_gpu_entities_static.cpp
-    src/gpu/entities/dx12_gpu_entities_pose.cpp
-    src/gpu/entities/dx12_gpu_entities_cull.cpp
     src/jni/jni_bridge_gpu_entities.cpp
     src/gpu/block_entities/dx12_gpu_be.cpp
     src/gpu/block_entities/dx12_gpu_be_pipelines.cpp

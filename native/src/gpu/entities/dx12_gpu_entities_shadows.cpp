@@ -17,7 +17,6 @@ void renderShadows(CommandContext* ctx,
 
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
-    bool useUnivRootSig = false;
     ID3D12PipelineState* shadowPso = nullptr;
     D3D12_GPU_VIRTUAL_ADDRESS frameCbvAddr = 0;
     D3D12_GPU_VIRTUAL_ADDRESS shadowIbAddr = 0;
@@ -43,7 +42,7 @@ void renderShadows(CommandContext* ctx,
         markSlotUsed(slot);
 
         UINT passIdx = gState.frameDescCursor[slot];
-        if (passIdx >= kStaticPassIdx) {
+        if (passIdx >= kMaxFramePasses) {
             setErr("gpu_entities frame descriptor passes exhausted for frame slot (shadows)");
             return;
         }
@@ -88,7 +87,6 @@ void renderShadows(CommandContext* ctx,
 
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
         rootSig = gState.rootSig.Get();
-        useUnivRootSig = gState.useUnivRootSig;
         shadowPso = gState.shadowPso[hasDepth ? 1 : 0][revZ].Get();
         frameCbvAddr = gState.frameUniformBuf[slot]->GetGPUVirtualAddress() +
             static_cast<UINT64>(gState.activeFrameCbvSlot[slot]) * sizeof(GpuEntityFrameUniforms);
@@ -110,16 +108,9 @@ void renderShadows(CommandContext* ctx,
     ibv.Format = DXGI_FORMAT_R32_UINT;
     list->IASetIndexBuffer(&ibv);
 
-    if (useUnivRootSig) {
-        list->SetGraphicsRoot32BitConstant(0, static_cast<UINT>(shadowBase), 0);
-        list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
-        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-    } else {
-        list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-        list->SetGraphicsRoot32BitConstant(1, static_cast<UINT>(shadowBase), 0);
-        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-        list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
-    }
+    list->SetGraphicsRoot32BitConstant(0, static_cast<UINT>(shadowBase), 0);
+    list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
+    list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
 
     list->DrawIndexedInstanced(kShadowQuadIndexCount, static_cast<UINT>(count), 0, 0, 0);
 

@@ -1,6 +1,8 @@
 #include "dx12_heap_pool_internal.h"
 #include "dx12_device.h"
 
+#include <atomic>
+
 namespace dx12mc::heappool {
 
 // ===========================================================================
@@ -141,7 +143,28 @@ HRESULT Dx12HeapPool::createNewHeapLocked(BucketIndex bucket, D3D12_HEAP_TYPE he
     hd.Flags = D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
 
     ComPtr<ID3D12Heap> heap;
+    static const double sQpcToMs = []() {
+        LARGE_INTEGER f{};
+        QueryPerformanceFrequency(&f);
+        return f.QuadPart > 0 ? 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
+    }();
+    LARGE_INTEGER qpcStart{}, qpcEnd{};
+    QueryPerformanceCounter(&qpcStart);
     HRESULT hr = m_device->CreateHeap(&hd, IID_PPV_ARGS(&heap));
+    QueryPerformanceCounter(&qpcEnd);
+    const double dtMs = static_cast<double>(qpcEnd.QuadPart - qpcStart.QuadPart) * sQpcToMs;
+    if (dtMs >= 1.0) {
+        static std::atomic<ULONGLONG> sLastLogMs{0};
+        const ULONGLONG nowMs = GetTickCount64();
+        ULONGLONG prevMs = sLastLogMs.load(std::memory_order_relaxed);
+        if (nowMs - prevMs >= 250 &&
+            sLastLogMs.compare_exchange_strong(prevMs, nowMs, std::memory_order_relaxed)) {
+            dbgLog("[AllocSlow] CreateHeap dt=%.2fms heapType=%d size=%llu usedPlaced=0",
+                   dtMs,
+                   static_cast<int>(heapType),
+                   static_cast<unsigned long long>(blockBytes));
+        }
+    }
     if (FAILED(hr) || !heap) {
         dbgLog("[HeapPool] CreateHeap failed for type=%d size=%llu MiB hr=0x%08lX",
                static_cast<int>(heapType),

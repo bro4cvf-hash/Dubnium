@@ -3,6 +3,7 @@
 #include "dx12_gpu_be_internal.h"
 
 #include "dx12_device.h"
+#include "dx12_gpu_entities.h"
 
 #include <algorithm>
 #include <cstring>
@@ -45,21 +46,6 @@ bool stagePaletteLocked(ID3D12Resource* dst, uint64_t dstByteOff,
 
 }  // namespace
 
-void coalesceFreeList(std::vector<FreeBlock>& list) {
-    if (list.size() <= 1) return;
-    std::sort(list.begin(), list.end(),
-        [](const FreeBlock& a, const FreeBlock& b) { return a.offset < b.offset; });
-    size_t out = 0;
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (out > 0 && list[out - 1].offset + list[out - 1].count == list[i].offset) {
-            list[out - 1].count += list[i].count;
-        } else {
-            list[out++] = list[i];
-        }
-    }
-    list.resize(out);
-}
-
 void reclaimInstFreesLocked() {
     if (gState.instDeferredFrees.empty()) return;
     DeviceContext& dc = deviceContextForJni();
@@ -80,24 +66,9 @@ void reclaimInstFreesLocked() {
     if (reclaimed) coalesceFreeList(gState.instFreeList);
 }
 
-int allocFromFreeList(std::vector<FreeBlock>& list, int count, int& usedCount) {
-    if (count <= 0) return -1;
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (list[i].count >= count) {
-            int offset = list[i].offset;
-            list[i].offset += count;
-            list[i].count -= count;
-            if (list[i].count == 0) list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-            usedCount += count;
-            return offset;
-        }
-    }
-    return -1;
-}
-
 bool syncBasesRange(const GpuBeBasis* bases, int dstStart, int count) {
     if (!bases || dstStart < 0 || count <= 0 || dstStart + count > kMaxBases) return false;
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxBlockEntities);
     if (!gState.ready || !gState.basisBuf) return false;
     recycleStagingSlotIfDoneLocked(gState.activeUploadSlot % kFrameSlots);
     if (!stagePaletteLocked(gState.basisBuf.Get(),
@@ -111,28 +82,22 @@ bool syncBasesRange(const GpuBeBasis* bases, int dstStart, int count) {
 
 bool syncMeshesRange(const GpuBeMeshDesc* meshes, int dstStart, int count) {
     if (!meshes || dstStart < 0 || count <= 0 || dstStart + count > kMaxMeshes) return false;
-    std::lock_guard<std::mutex> lock(gState.mutex);
-    if (!gState.ready || !gState.meshBuf) return false;
-    recycleStagingSlotIfDoneLocked(gState.activeUploadSlot % kFrameSlots);
-    if (!stagePaletteLocked(gState.meshBuf.Get(),
-            static_cast<uint64_t>(dstStart) * sizeof(GpuBeMeshDesc),
-            meshes, static_cast<size_t>(count) * sizeof(GpuBeMeshDesc))) {
+    static_assert(sizeof(GpuBeMeshDesc) == sizeof(gpu_entities::GpuEntityMeshDesc), "Mesh desc size mismatch");
+    if (!gpu_entities::syncMeshesRange(reinterpret_cast<const gpu_entities::GpuEntityMeshDesc*>(meshes), dstStart, count)) {
         return false;
     }
+    TimedLockGuard lock(gState.mutex, kMtxBlockEntities);
     if (dstStart + count > gState.meshHighWater) gState.meshHighWater = dstStart + count;
     return true;
 }
 
 bool syncSpritesRange(const GpuBeSprite* sprites, int dstStart, int count) {
     if (!sprites || dstStart < 0 || count <= 0 || dstStart + count > kMaxSprites) return false;
-    std::lock_guard<std::mutex> lock(gState.mutex);
-    if (!gState.ready || !gState.spriteBuf) return false;
-    recycleStagingSlotIfDoneLocked(gState.activeUploadSlot % kFrameSlots);
-    if (!stagePaletteLocked(gState.spriteBuf.Get(),
-            static_cast<uint64_t>(dstStart) * sizeof(GpuBeSprite),
-            sprites, static_cast<size_t>(count) * sizeof(GpuBeSprite))) {
+    static_assert(sizeof(GpuBeSprite) == sizeof(gpu_entities::GpuEntitySprite), "Sprite desc size mismatch");
+    if (!gpu_entities::syncSpritesRange(reinterpret_cast<const gpu_entities::GpuEntitySprite*>(sprites), dstStart, count)) {
         return false;
     }
+    TimedLockGuard lock(gState.mutex, kMtxBlockEntities);
     if (dstStart + count > gState.spriteHighWater) gState.spriteHighWater = dstStart + count;
     return true;
 }

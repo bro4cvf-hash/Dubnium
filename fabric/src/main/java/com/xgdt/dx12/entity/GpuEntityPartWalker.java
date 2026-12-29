@@ -29,9 +29,9 @@ final class GpuEntityPartWalker {
      */
     int walkPart(
             GpuEntityGeometryCache geometryCache,
-            ModelPart part, int depth, ByteBuffer dst, int pass,
+            ModelPart part, int depth, GpuEntityBuffers buffers, int pass,
             int tintedColor, int lightOverlay, int skinSlot, int flags,
-            float u0, float v0, float u1, float v1, int depthBiasBucket) {
+            int spriteId, int depthBiasBucket) {
         if (!part.visible) {
             return 0;
         }
@@ -113,25 +113,20 @@ final class GpuEntityPartWalker {
 
         int emitted = 0;
         if (!part.skipDraw && baked.hasGeometry) {
-            if (dst.remaining() < GpuEntityManager.PART_INSTANCE_BYTES) {
+            ByteBuffer dst = buffers.ensurePassCapacity(pass, 1);
+            if (dst == null) {
                 return -1;
             }
             int partStartPos = dst.position();
+            int skinFlagsBias = (skinSlot & 0xFFF) | ((flags & 0xFFF) << 12) | ((depthBiasBucket & 0x7F) << 24);
+            int meshAndSprite = (baked.meshId & 0xFFFF) | ((spriteId & 0xFFFF) << 16);
             dst.putFloat(cm00).putFloat(cm01).putFloat(cm02).putFloat(cm03);
             dst.putFloat(cm10).putFloat(cm11).putFloat(cm12).putFloat(cm13);
             dst.putFloat(cm20).putFloat(cm21).putFloat(cm22).putFloat(cm23);
             dst.putInt(tintedColor);
             dst.putInt(lightOverlay);
-            dst.putInt(skinSlot);
-            dst.putInt(flags);
-            dst.putInt(baked.baseIndex);
-            dst.putInt(baked.indexCount);
-            dst.putInt(baked.baseVertex);
-            dst.putFloat(u0);
-            dst.putFloat(v0);
-            dst.putFloat(u1);
-            dst.putFloat(v1);
-            dst.putInt(depthBiasBucket);
+            dst.putInt(skinFlagsBias);
+            dst.putInt(meshAndSprite);
             if (StaticBlockEntityCache.isCapturing()) {
                 StaticBlockEntityCache.getInstance().recordCapturedPart(dst, partStartPos, pass);
             }
@@ -140,8 +135,8 @@ final class GpuEntityPartWalker {
 
         ModelPart[] children = baked.children;
         for (int i = 0; i < children.length; i++) {
-            int sub = walkPart(geometryCache, children[i], depth + 1, dst, pass, tintedColor,
-                lightOverlay, skinSlot, flags, u0, v0, u1, v1, depthBiasBucket);
+            int sub = walkPart(geometryCache, children[i], depth + 1, buffers, pass, tintedColor,
+                lightOverlay, skinSlot, flags, spriteId, depthBiasBucket);
             if (sub < 0) {
                 return -1;
             }

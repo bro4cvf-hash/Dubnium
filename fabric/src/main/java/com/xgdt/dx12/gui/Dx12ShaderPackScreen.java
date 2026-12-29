@@ -12,6 +12,7 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import com.mojang.blaze3d.Blaze3D;
+import com.mojang.blaze3d.platform.InputConstants;
 import net.minecraft.util.Mth;
 
 /**
@@ -98,7 +99,7 @@ public class Dx12ShaderPackScreen extends Screen {
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
         double mx = event.x();
         double my = event.y();
-        if (event.button() != 0) {
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT) {
             return super.mouseClicked(event, doubleClick);
         }
         ShaderPackLayout lay = this.layout;
@@ -197,7 +198,7 @@ public class Dx12ShaderPackScreen extends Screen {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double dx, double dy) {
-        if (this.draggingSetting >= 0 && event.button() == 0
+        if (this.draggingSetting >= 0 && event.button() == InputConstants.MOUSE_BUTTON_LEFT
             && this.draggingSetting < this.settings.size()) {
             this.applySlider(this.settings.get(this.draggingSetting), event.x());
             return true;

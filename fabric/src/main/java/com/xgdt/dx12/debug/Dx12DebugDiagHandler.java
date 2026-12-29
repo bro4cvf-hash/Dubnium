@@ -114,10 +114,9 @@ final class Dx12DebugDiagHandler {
         entityMap.put("lastCutoutDrawn", entity.getLastCutoutDrawn());
         entityMap.put("lastCutoutCullDrawn", entity.getLastCutoutCullDrawn());
         if (entity.isInitialized()) {
-            entityMap.put("nativeStaticSections", com.xgdt.dx12.dx12.Dx12GpuEntitiesNative.getStaticSectionCount());
-            entityMap.put("nativeStaticInstances", com.xgdt.dx12.dx12.Dx12GpuEntitiesNative.getStaticInstanceCount());
             entityMap.put("nativeLastError", com.xgdt.dx12.dx12.Dx12GpuEntitiesNative.getLastError());
         }
+        entityMap.put("skipStats", com.xgdt.dx12.entity.mixinhelp.RenderTypeMetaCache.formatAndResetSkipStats());
         entityMap.put("staticBeCache", StaticBlockEntityCache.getInstance().snapshotStats());
         entityMap.put("gpuBe", entity.snapshotBeDiag());
 

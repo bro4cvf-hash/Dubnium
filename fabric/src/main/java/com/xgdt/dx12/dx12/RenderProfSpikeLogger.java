@@ -259,11 +259,12 @@ final class RenderProfSpikeLogger {
         long pf = spikePf[idx];
         long kt = spikeKt100ns[idx];
         long ut = spikeUt100ns[idx];
+        // 500ms-window deltas sampled on the background logger thread, not single-frame counts.
         String osSuffix = (pf > 0L || kt > 0L || ut > 0L)
-            ? " pf=" + pf + " kt=" + fmt2(kt / 10_000.0) + "ms ut=" + fmt2(ut / 10_000.0) + "ms"
+            ? " pf500=" + pf + " kt=" + fmt2(kt / 10_000.0) + "ms ut=" + fmt2(ut / 10_000.0) + "ms"
             : "";
         if (cswDelta >= 0L) {
-            osSuffix += " csw=" + cswDelta;
+            osSuffix += " csw500=" + cswDelta;
         }
         if (mtx != null) {
             osSuffix += " mtxE=" + mtx[0] + "/" + mtx[4]

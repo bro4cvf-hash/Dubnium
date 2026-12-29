@@ -26,6 +26,8 @@ public final class GpuEntityGeometryCache {
     /** Binary size of GpuEntityVertex: px,py,pz (12) + u,v (8) + nx,ny,nz,_padN (4) + _r0,_r1 (8) = 32B. */
     public static final int VERTEX_STRIDE = 32;
     public static final int INDEX_STRIDE = 4;
+    public static final int MESH_DESC_BYTES = 16;
+    public static final int MAX_MESHES = 4096;
 
     private static final ModelPart[] EMPTY_CHILDREN = new ModelPart[0];
     private static final VarHandle CUBES_HANDLE;
@@ -55,14 +57,16 @@ public final class GpuEntityGeometryCache {
         public final int vertexCount;
         public final int baseIndex;
         public final int indexCount;
+        public final int meshId;
         public final ModelPart[] children;
         public final boolean hasGeometry;
 
-        BakedPart(int baseVertex, int vertexCount, int baseIndex, int indexCount, ModelPart[] children) {
+        BakedPart(int baseVertex, int vertexCount, int baseIndex, int indexCount, int meshId, ModelPart[] children) {
             this.baseVertex = baseVertex;
             this.vertexCount = vertexCount;
             this.baseIndex = baseIndex;
             this.indexCount = indexCount;
+            this.meshId = meshId;
             this.children = children;
             this.hasGeometry = indexCount > 0;
         }
@@ -70,6 +74,10 @@ public final class GpuEntityGeometryCache {
 
     private final IdentityHashMap<ModelPart, BakedPart> cache = new IdentityHashMap<>(256);
     private final long[] allocOut = new long[2];
+    private final ByteBuffer meshBuf = ByteBuffer.allocateDirect(MAX_MESHES * MESH_DESC_BYTES).order(ByteOrder.LITTLE_ENDIAN);
+    private final int[] meshIndexCounts = new int[MAX_MESHES];
+    private int meshCount = 0;
+    private int syncedMeshCount = 0;
     private ByteBuffer vertScratch = ByteBuffer.allocateDirect(64 * 1024).order(ByteOrder.LITTLE_ENDIAN);
     private ByteBuffer idxScratch = ByteBuffer.allocateDirect(32 * 1024).order(ByteOrder.LITTLE_ENDIAN);
     private boolean dirtyUploads = false;
@@ -105,7 +113,7 @@ public final class GpuEntityGeometryCache {
 
         List<ModelPart.Cube> cubes = (List<ModelPart.Cube>) CUBES_HANDLE.get(part);
         if (cubes == null || cubes.isEmpty()) {
-            BakedPart empty = new BakedPart(0, 0, 0, 0, children);
+            BakedPart empty = new BakedPart(0, 0, 0, 0, 0, children);
             this.cache.put(part, empty);
             return empty;
         }
@@ -126,7 +134,7 @@ public final class GpuEntityGeometryCache {
         }
 
         if (vertCount == 0 || idxCount == 0) {
-            BakedPart empty = new BakedPart(0, 0, 0, 0, children);
+            BakedPart empty = new BakedPart(0, 0, 0, 0, 0, children);
             this.cache.put(part, empty);
             return empty;
         }
@@ -188,6 +196,9 @@ public final class GpuEntityGeometryCache {
         vb.flip();
         ib.flip();
 
+        if (this.meshCount >= MAX_MESHES) {
+            return null;
+        }
         int rc = Dx12GpuEntitiesNative.allocMesh(vertCount, idxCount, this.allocOut);
         if (rc < 0) {
             return null;
@@ -200,10 +211,33 @@ public final class GpuEntityGeometryCache {
             return null;
         }
 
+        int meshId = this.meshCount++;
+        int mOff = meshId * MESH_DESC_BYTES;
+        this.meshBuf.putInt(mOff, baseIndex);
+        this.meshBuf.putInt(mOff + 4, idxCount);
+        this.meshBuf.putInt(mOff + 8, baseVertex);
+        this.meshBuf.putInt(mOff + 12, 0);
+        this.meshIndexCounts[meshId] = idxCount;
+
         this.dirtyUploads = true;
-        BakedPart baked = new BakedPart(baseVertex, vertCount, baseIndex, idxCount, children);
+        BakedPart baked = new BakedPart(baseVertex, vertCount, baseIndex, idxCount, meshId, children);
         this.cache.put(part, baked);
         return baked;
+    }
+
+    public int getMeshIndexCount(int meshId) {
+        return (meshId >= 0 && meshId < this.meshCount) ? this.meshIndexCounts[meshId] : 0;
+    }
+
+    public boolean syncMeshesToNative() {
+        if (this.meshCount <= this.syncedMeshCount) return true;
+        int start = this.syncedMeshCount;
+        int count = this.meshCount - start;
+        if (!Dx12GpuEntitiesNative.syncMeshesRange(this.meshBuf, start * MESH_DESC_BYTES, start, count)) {
+            return false;
+        }
+        this.syncedMeshCount = this.meshCount;
+        return true;
     }
 
     public boolean consumeDirtyUploads() {
@@ -221,6 +255,8 @@ public final class GpuEntityGeometryCache {
             }
         }
         this.cache.clear();
+        this.meshCount = 0;
+        this.syncedMeshCount = 0;
         this.dirtyUploads = false;
     }
 

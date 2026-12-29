@@ -10,21 +10,19 @@ import org.joml.Matrix4f;
 import org.junit.jupiter.api.Test;
 
 final class GpuBePaletteTest {
-    private static void writePart96(byte[] dst, int partIdx,
+    private static void writePart64(byte[] dst, int partIdx,
                                     float m00, float m01, float m02, float tx,
                                     float m10, float m11, float m12, float ty,
                                     float m20, float m21, float m22, float tz,
                                     int tint, int lightOverlay, int skin, int flags,
-                                    int baseIdx, int idxCount, int baseVert,
-                                    float u0, float v0, float u1, float v1, int bias) {
-        ByteBuffer b = ByteBuffer.wrap(dst, partIdx * 96, 96).slice().order(ByteOrder.LITTLE_ENDIAN);
+                                    int meshId, int spriteId, int bias) {
+        ByteBuffer b = ByteBuffer.wrap(dst, partIdx * 64, 64).slice().order(ByteOrder.LITTLE_ENDIAN);
         b.putFloat(0, m00).putFloat(4, m01).putFloat(8, m02).putFloat(12, tx);
         b.putFloat(16, m10).putFloat(20, m11).putFloat(24, m12).putFloat(28, ty);
         b.putFloat(32, m20).putFloat(36, m21).putFloat(40, m22).putFloat(44, tz);
-        b.putInt(48, tint).putInt(52, lightOverlay).putInt(56, skin).putInt(60, flags);
-        b.putInt(64, baseIdx).putInt(68, idxCount).putInt(72, baseVert);
-        b.putFloat(76, u0).putFloat(80, v0).putFloat(84, u1).putFloat(88, v1);
-        b.putInt(92, bias);
+        b.putInt(48, tint).putInt(52, lightOverlay);
+        b.putInt(56, (skin & 0xFFF) | ((flags & 0xFFF) << 12) | ((bias & 0x7F) << 24));
+        b.putInt(60, (meshId & 0xFFFF) | ((spriteId & 0xFFFF) << 16));
     }
 
     @Test
@@ -58,27 +56,25 @@ final class GpuBePaletteTest {
     @Test
     void packs32ByteInstanceOffsetsAndFlagsExactly() {
         GpuBePalette p = new GpuBePalette();
-        byte[] src = new byte[2 * 96];
+        byte[] src = new byte[2 * 64];
         int flags0 = GpuEntityPassRouter.FLAG_CUTOUT_DISCARD
                 | GpuEntityPassRouter.FLAG_EMISSIVE
                 | GpuEntityPassRouter.FLAG_SPRITE_UV;
-        writePart96(src, 0,
+        writePart64(src, 0,
                 1, 0, 0, 3.5f,
                 0, 1, 0, 4.25f,
                 0, 0, 1, 5.75f,
                 0xAABBCCDD, 0x0011EFAB, 0x123, flags0,
-                120, 36, 400,
-                0.1f, 0.2f, 0.3f, 0.4f, 16);
-        writePart96(src, 1,
+                0, 0, 16);
+        writePart64(src, 1,
                 1, 0, 0, 7.0f,
                 0, 1, 0, 8.0f,
                 0, 0, 1, 9.0f,
                 0xFFFFFFFF, 0x00001234, 0x45, 0,
-                120, 36, 400,
-                0.1f, 0.2f, 0.3f, 0.4f, 0);
+                0, 0, 0);
 
         ByteBuffer out = ByteBuffer.allocateDirect(64).order(ByteOrder.LITTLE_ENDIAN);
-        assertTrue(p.packFrom96B(src, 2, out));
+        assertTrue(p.packFrom64B(src, 2, out, null));
         assertEquals(64, out.limit());
 
         assertEquals(3.5f, out.getFloat(0));
@@ -96,10 +92,10 @@ final class GpuBePaletteTest {
         assertEquals(0, out.getInt(20) & 0xFFFF);         // basisId
         assertEquals(0, (out.getInt(20) >>> 16) & 0xFFFF); // meshId
         assertEquals(0, out.getInt(24) & 0xFFFF);          // spriteId
-        assertEquals(36, (out.getInt(24) >>> 16) & 0xFFFF);// indexCount
+        assertEquals(0, (out.getInt(24) >>> 16) & 0xFFFF); // indexCount (null geomCache)
         assertEquals(16, out.getInt(28));                  // biasBucket
 
-        // Second record reuses exact same basis/mesh/sprite and clears flag bits.
+        // Second record reuses exact same basis and clears flag bits.
         int lsf1 = out.getInt(32 + 16);
         assertEquals(0x34, lsf1 & 0xFF);
         assertEquals(0x12, (lsf1 >>> 8) & 0xFF);
@@ -110,7 +106,6 @@ final class GpuBePaletteTest {
                 | GpuBePalette.BE_FLAG_SHULKER_LID_BIAS));
         assertEquals(0, out.getInt(32 + 28));
         assertEquals(1, p.getBasisCount());
-        assertEquals(1, p.getMeshCount());
         assertEquals(1, p.getSpriteCount());
     }
 
@@ -159,15 +154,15 @@ final class GpuBePaletteTest {
             assertEquals(i, p.internMesh(i, 6, 0, 0));
         }
         assertEquals(-1, p.internMesh(999999, 6, 0, 0));
-        byte[] src = new byte[96];
-        writePart96(src, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, 999999, 6, 0, 0, 0, 1, 1, 0);
+        byte[] src = new byte[64];
+        writePart64(src, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0, 0, 0, GpuBePalette.MAX_ENTRIES, 0, 0);
         ByteBuffer out = ByteBuffer.allocateDirect(32).order(ByteOrder.LITTLE_ENDIAN);
-        assertFalse(p.packFrom96B(src, 1, out));
+        assertFalse(p.packFrom64B(src, 1, out, null));
 
         p.clear();
         assertEquals(0, p.getBasisCount());
         assertEquals(0, p.getMeshCount());
-        assertEquals(0, p.getSpriteCount());
+        assertEquals(1, p.getSpriteCount()); // slot 0 identity rect preserved
         assertEquals(0, p.getSyncedBasisCount());
         assertEquals(0, p.getSyncedMeshCount());
         assertEquals(0, p.getSyncedSpriteCount());

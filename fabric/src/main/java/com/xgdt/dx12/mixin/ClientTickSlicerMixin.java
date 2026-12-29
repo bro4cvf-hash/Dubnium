@@ -81,6 +81,9 @@ public abstract class ClientTickSlicerMixin {
     @Unique
     private long dx12_throttleTick;
 
+    @Unique
+    private boolean dx12_hasOcclusionSnapshot;
+
     @Inject(method = "tickEntities", at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12_sliceTickEntities(CallbackInfo ci) {
         boolean slicerOn = ClientTickSlicer.ENABLED && ClientTickSlicer.DEFAULT_SLICES > 1;
@@ -101,6 +104,7 @@ public abstract class ClientTickSlicerMixin {
                 this.dx12_playerZ = player.getZ();
             }
             this.dx12_throttleTick = DistantEntityTickPolicy.beginSharedTick(self);
+            this.dx12_hasOcclusionSnapshot = OcclusionCuller.hasEntitySnapshot();
         }
 
         if (!slicerOn) {
@@ -129,6 +133,7 @@ public abstract class ClientTickSlicerMixin {
         this.dx12_immediateVehicle = null;
         this.dx12_cameraEntity = null;
         this.dx12_crosshairEntity = null;
+        this.dx12_hasOcclusionSnapshot = false;
     }
 
     @Unique
@@ -153,7 +158,8 @@ public abstract class ClientTickSlicerMixin {
         double dy = entity.getY() - this.dx12_playerY;
         double dz = entity.getZ() - this.dx12_playerZ;
         double distSq = dx * dx + dy * dy + dz * dz;
-        boolean occluded = !DistantEntityTickPolicy.isBeyondThreshold(distSq)
+        boolean occluded = this.dx12_hasOcclusionSnapshot
+            && !DistantEntityTickPolicy.isBeyondThreshold(distSq)
             && OcclusionCuller.isEntityOccludedReadOnly(entity.getId());
         return DistantEntityTickPolicy.shouldSkipShared(
             entity.getId(), distSq, occluded, false, this.dx12_throttleTick);

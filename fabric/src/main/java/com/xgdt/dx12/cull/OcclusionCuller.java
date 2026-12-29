@@ -239,15 +239,24 @@ public final class OcclusionCuller {
     }
 
     /**
+     * Returns true when a non-empty entity occlusion snapshot is currently published
+     * with a valid frame timestamp.
+     */
+    public static boolean hasEntitySnapshot() {
+        return frameNowMs != 0L && OcclusionWorker.hasEntitySnapshot();
+    }
+
+    /**
      * Pure lock-free read-only lookup for cached entity occlusion state.
      * Never updates camera state, enqueues targets, acquires locks, or wakes the worker.
      */
     public static boolean isEntityOccludedReadOnly(int entityId) {
+        long now = frameNowMs;
+        if (now == 0L || !OcclusionWorker.hasEntitySnapshot()) return false;
         if (Dx12Config.getInstance().isOcclusionProfitGate() && !PROFIT_GATE.cullingPays()) return false;
         long packed = OcclusionWorker.getEntityPacked(entityId);
         if (packed == 0L || (packed & 1L) == 0L) return false;
-        long now = frameNowMs;
-        return now != 0L && (now - (packed >>> 1)) <= STALE_VISIBLE_MS;
+        return (now - (packed >>> 1)) <= STALE_VISIBLE_MS;
     }
 
     /**

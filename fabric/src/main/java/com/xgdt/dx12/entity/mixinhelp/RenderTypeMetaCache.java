@@ -5,6 +5,7 @@ import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.entity.GpuEntityManager;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
+import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.client.renderer.RenderPipelines;
@@ -48,6 +49,8 @@ public final class RenderTypeMetaCache {
         "texOrLayerTransform", "missingLmOrOv", "missingSampler0", "other"
     };
     private static final int[] SKIP_COUNTS = new int[SKIP_NAMES.length];
+    private static final int MAX_SKIP_PIPELINES = 64;
+    private static final HashMap<String, Integer> SKIP_PIPELINES = new HashMap<>(16);
 
     public static final boolean HANDLES_READY;
     private static final VarHandle RT_STATE;
@@ -178,7 +181,9 @@ public final class RenderTypeMetaCache {
                 return skip(SKIP_GLINT_TRANSFORM);
             }
         } else {
-            return skip(SKIP_PIPELINE_UNSUPPORTED);
+            // MC 26.3 ENTITY_SOLID_Z_OFFSET_FORWARD, ENTITY_CUTOUT_Z_OFFSET, and ARMOR_DECAL_CUTOUT_NO_CULL
+            // stay on vanilla fallback until dedicated bias/EQUAL-depth-no-blend PSOs are added.
+            return skipPipeline(pipeline);
         }
 
         if (!isGlint) {
@@ -225,15 +230,42 @@ public final class RenderTypeMetaCache {
         return INELIGIBLE_META;
     }
 
+    private static CachedMeta skipPipeline(RenderPipeline pipeline) {
+        if (Dx12RenderProf.ENABLED) {
+            SKIP_COUNTS[SKIP_PIPELINE_UNSUPPORTED]++;
+            String name = (pipeline != null && pipeline.getLocation() != null)
+                ? pipeline.getLocation().toString()
+                : "null";
+            Integer prev = SKIP_PIPELINES.get(name);
+            if (prev != null) {
+                SKIP_PIPELINES.put(name, prev + 1);
+            } else if (SKIP_PIPELINES.size() < MAX_SKIP_PIPELINES) {
+                SKIP_PIPELINES.put(name, 1);
+            }
+        }
+        return INELIGIBLE_META;
+    }
+
     /** Formats and resets per-reason {@link RenderType} cache skip counters (populated when profiling is enabled). */
     public static String formatAndResetSkipStats() {
-        StringBuilder sb = new StringBuilder(128);
+        StringBuilder sb = new StringBuilder(160);
         for (int i = 0; i < SKIP_NAMES.length; i++) {
             if (i > 0) {
                 sb.append(", ");
             }
             sb.append(SKIP_NAMES[i]).append('=').append(SKIP_COUNTS[i]);
             SKIP_COUNTS[i] = 0;
+        }
+        if (!SKIP_PIPELINES.isEmpty()) {
+            sb.append(" | pipelines={");
+            boolean first = true;
+            for (Map.Entry<String, Integer> e : SKIP_PIPELINES.entrySet()) {
+                if (!first) sb.append(", ");
+                first = false;
+                sb.append(e.getKey()).append(':').append(e.getValue());
+            }
+            sb.append('}');
+            SKIP_PIPELINES.clear();
         }
         return sb.toString();
     }

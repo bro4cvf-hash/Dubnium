@@ -54,7 +54,8 @@ final class RenderProfReport {
             .append(" transRender=").append(ms(localAcc[Dx12RenderProf.TRANSLUCENT_RENDER] * inv)).append("ms")
             .append(" pt=").append(ms(localAcc[Dx12RenderProf.PARTICLES] * inv)).append("ms")
             .append(" items=").append(ms(localAcc[Dx12RenderProf.ITEMS] * inv)).append("ms")
-            .append(" animTex=").append(ms(localAcc[Dx12RenderProf.ANIM_TEXTURES] * inv)).append("ms")
+            // ANIM_TEXTURES fires at 20 Hz tick rate; dividing by all render frames n dilutes per-tick cost.
+            .append(" animTexAvg=").append(ms(localAcc[Dx12RenderProf.ANIM_TEXTURES] * inv)).append("ms")
             .append(" guiPrep=").append(ms(localAcc[Dx12RenderProf.GUI_PREPARE] * inv)).append("ms")
             .append(" weather=").append(ms(localAcc[Dx12RenderProf.WEATHER] * inv)).append("ms");
         for (int i = 0; i < Dx12RenderProf.WAVE_COUNT; i++) {

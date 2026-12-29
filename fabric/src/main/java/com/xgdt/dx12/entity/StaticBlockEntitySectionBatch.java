@@ -1,7 +1,6 @@
 package com.xgdt.dx12.entity;
 
 import com.xgdt.dx12.dx12.Dx12GpuBlockEntitiesNative;
-import com.xgdt.dx12.dx12.Dx12GpuEntitiesNative;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.ArrayList;
@@ -26,7 +25,6 @@ final class StaticBlockEntitySectionBatch {
     boolean uploadedToBeEngine = false;
     final StaticBeSectionVerify.SectionState skipState = new StaticBeSectionVerify.SectionState();
     int uniformPass = -1;
-    private static ByteBuffer uploadScratch;
     private static ByteBuffer beUploadScratch;
     byte[] packedRecords;
     int[] passes;
@@ -87,34 +85,7 @@ final class StaticBlockEntitySectionBatch {
             unregisterNativeIfNeeded();
             return false;
         }
-        if (GpuBeConfig.ENABLED && mgr.isBeEngineReady()) {
-            if (tryUploadBeEngine(mgr)) {
-                return true;
-            }
-        }
-        if (!Dx12GpuEntitiesNative.isLibraryLoaded()) {
-            unregisterNativeIfNeeded();
-            return false;
-        }
-        if (this.nativeRegistered && this.uploadedToBeEngine) {
-            Dx12GpuBlockEntitiesNative.removeSection(this.sectionKey);
-            this.nativeRegistered = false;
-            this.uploadedToBeEngine = false;
-        }
-        int needed = this.partCount * StaticBlockEntityCache.PART_BYTES;
-        if (uploadScratch == null || uploadScratch.capacity() < needed) {
-            int cap = Math.max(needed, 64 * StaticBlockEntityCache.PART_BYTES);
-            uploadScratch = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN);
-        }
-        uploadScratch.clear();
-        uploadScratch.put(this.packedRecords, 0, needed);
-        if (Dx12GpuEntitiesNative.uploadStaticSection(
-                this.sectionKey, this.ox, this.oy, this.oz, this.uniformPass,
-                uploadScratch, 0, this.partCount)) {
-            mgr.markStaticPendingUpload();
-            this.uploadedNative = true;
-            this.nativeRegistered = true;
-            this.uploadedToBeEngine = false;
+        if (GpuBeConfig.ENABLED && mgr.isBeEngineReady() && tryUploadBeEngine(mgr)) {
             return true;
         }
         unregisterNativeIfNeeded();
@@ -128,15 +99,11 @@ final class StaticBlockEntitySectionBatch {
             beUploadScratch = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN);
         }
         GpuBePalette palette = GpuBePalette.getInstance();
-        if (!palette.packFrom96B(this.packedRecords, this.partCount, beUploadScratch)) {
+        if (!palette.packFrom64B(this.packedRecords, this.partCount, beUploadScratch, mgr.getGeometryCache())) {
             return false;
         }
         if (!palette.syncToNative()) {
             return false;
-        }
-        if (this.nativeRegistered && !this.uploadedToBeEngine && Dx12GpuEntitiesNative.isLibraryLoaded()) {
-            Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
-            this.nativeRegistered = false;
         }
         float localMinX = (this.minX - this.ox) - 0.125f;
         float localMinY = (this.minY - this.oy);
@@ -158,14 +125,8 @@ final class StaticBlockEntitySectionBatch {
     }
 
     private void unregisterNativeIfNeeded() {
-        if (this.nativeRegistered) {
-            if (this.uploadedToBeEngine) {
-                if (Dx12GpuBlockEntitiesNative.isLibraryLoaded()) {
-                    Dx12GpuBlockEntitiesNative.removeSection(this.sectionKey);
-                }
-            } else if (Dx12GpuEntitiesNative.isLibraryLoaded()) {
-                Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
-            }
+        if (this.nativeRegistered && this.uploadedToBeEngine && Dx12GpuBlockEntitiesNative.isLibraryLoaded()) {
+            Dx12GpuBlockEntitiesNative.removeSection(this.sectionKey);
         }
         this.nativeRegistered = false;
         this.uploadedNative = false;

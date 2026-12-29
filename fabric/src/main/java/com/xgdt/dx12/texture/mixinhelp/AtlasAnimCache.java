@@ -31,6 +31,7 @@ public final class AtlasAnimCache {
     boolean[] spriteValid;
     boolean[] spriteInterp;
     Identifier[] spriteIds;
+    final AtlasAnimFrameCache frameCache = new AtlasAnimFrameCache();
     private Long2IntOpenHashMap frameSlotCache;
     private long lastCacheGen = Long.MIN_VALUE;
 
@@ -39,6 +40,7 @@ public final class AtlasAnimCache {
             if (this.frameSlotCache != null) {
                 this.frameSlotCache.clear();
             }
+            this.frameCache.resetSlots();
             this.lastCacheGen = cacheGen;
         }
     }
@@ -64,7 +66,10 @@ public final class AtlasAnimCache {
     public void ensureSpriteCache(
             List<TextureAtlasSprite> allSprites,
             List<SpriteContents.AnimationState> states) {
-        if (this.cachedStatesRef == states && this.spriteX != null) {
+        if (this.cachedStatesRef == states
+                && this.spriteX != null
+                && this.spriteX.length == states.size()
+                && this.frameCache.matches(states)) {
             return;
         }
         int n = states.size();
@@ -122,6 +127,7 @@ public final class AtlasAnimCache {
         this.spriteInterp = interp;
         this.spriteIds = ids;
         this.cachedStatesRef = states;
+        this.frameCache.rebuild(states);
         if (this.frameSlotCache != null) {
             this.frameSlotCache.clear();
         }
@@ -138,6 +144,7 @@ public final class AtlasAnimCache {
         this.spriteValid = null;
         this.spriteInterp = null;
         this.spriteIds = null;
+        this.frameCache.clear();
         if (this.frameSlotCache != null) {
             this.frameSlotCache.clear();
         }

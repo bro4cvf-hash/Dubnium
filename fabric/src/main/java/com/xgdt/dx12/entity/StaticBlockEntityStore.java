@@ -281,14 +281,13 @@ final class StaticBlockEntityStore {
                 m.put("samplePass", e.uniformPass);
                 m.put("sampleParts", e.partCount);
                 m.put("sampleTx", e.baseTx[0] + "," + e.baseTy[0] + "," + e.baseTz[0]);
+                int sfb = readIntLE(r, 56), ms = readIntLE(r, 60);
                 m.put("sampleTint", String.format("0x%08X", readIntLE(r, 48)));
-                m.put("sampleSkin", readIntLE(r, 56));
-                m.put("sampleFlags", String.format("0x%X", readIntLE(r, 60)));
-                m.put("sampleIdxCount", readIntLE(r, 68));
-                m.put("sampleUv", StaticBlockEntityCache.getFloatLE(r, 76) + ","
-                    + StaticBlockEntityCache.getFloatLE(r, 80) + ","
-                    + StaticBlockEntityCache.getFloatLE(r, 84) + ","
-                    + StaticBlockEntityCache.getFloatLE(r, 88));
+                m.put("sampleSkin", sfb & 0xFFF);
+                m.put("sampleFlags", String.format("0x%X", (sfb >>> 12) & 0xFFF));
+                m.put("sampleBias", (sfb >>> 24) & 0x7F);
+                m.put("sampleMeshId", ms & 0xFFFF);
+                m.put("sampleSpriteId", (ms >>> 16) & 0xFFFF);
             }
         }
         StringBuilder dbg = new StringBuilder();
@@ -297,16 +296,17 @@ final class StaticBlockEntityStore {
             if (shown++ >= 16) break;
             dbg.append(e.wx).append(',').append(e.wy).append(',').append(e.wz)
                 .append(":tag").append(e.modelTypeTag).append(":p").append(e.partCount).append(":u").append(e.uniformPass);
-            for (int pi = 0; pi < e.partCount && pi < 4; pi++) {
-                int b = pi * StaticBlockEntityCache.PART_BYTES;
-                dbg.append(" [p").append(pi).append(" m=");
-                for (int k = 0; k < 12; k++) dbg.append(k > 0 ? "," : "").append(StaticBlockEntityCache.getFloatLE(e.records, b + k * 4));
-                dbg.append(" sk=").append(readIntLE(e.records, b + 56)).append(" fl=").append(readIntLE(e.records, b + 60))
-                    .append(" bi=").append(readIntLE(e.records, b + 64)).append(" ic=").append(readIntLE(e.records, b + 68))
-                    .append(" bv=").append(readIntLE(e.records, b + 72)).append(" lt=").append(readIntLE(e.records, b + 52))
-                    .append(" uv=").append(StaticBlockEntityCache.getFloatLE(e.records, b + 76)).append(',').append(StaticBlockEntityCache.getFloatLE(e.records, b + 80))
-                    .append(',').append(StaticBlockEntityCache.getFloatLE(e.records, b + 84)).append(',').append(StaticBlockEntityCache.getFloatLE(e.records, b + 88))
-                    .append(" bias=").append(readIntLE(e.records, b + 92)).append(']');
+            if (e.records != null) {
+                for (int pi = 0; pi < e.partCount && pi < 4; pi++) {
+                    int b = pi * StaticBlockEntityCache.PART_BYTES;
+                    if (b + StaticBlockEntityCache.PART_BYTES > e.records.length) break;
+                    int sfb = readIntLE(e.records, b + 56), ms = readIntLE(e.records, b + 60);
+                    dbg.append(" [p").append(pi).append(" m=");
+                    for (int k = 0; k < 12; k++) dbg.append(k > 0 ? "," : "").append(StaticBlockEntityCache.getFloatLE(e.records, b + k * 4));
+                    dbg.append(" sk=").append(sfb & 0xFFF).append(" fl=").append((sfb >>> 12) & 0xFFF)
+                        .append(" bias=").append((sfb >>> 24) & 0x7F).append(" lt=").append(readIntLE(e.records, b + 52))
+                        .append(" mesh=").append(ms & 0xFFFF).append(" spr=").append((ms >>> 16) & 0xFFFF).append(']');
+                }
             }
             dbg.append(';');
         }

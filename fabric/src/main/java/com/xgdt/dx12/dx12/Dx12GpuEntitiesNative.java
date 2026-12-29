@@ -28,6 +28,8 @@ public final class Dx12GpuEntitiesNative {
                                             ByteBuffer idxSrc, int idxSrcOffset, int dstIndexOffset, int indexCount);
     public static native void flushMeshUploads(long cmdCtx);
     public static native void prepareFrame(long cmdCtx, long lightmapViewHandle, long shadowTexViewHandle);
+    public static native boolean syncMeshesRange(ByteBuffer meshes16, int srcOffset, int dstStart, int count);
+    public static native boolean syncSpritesRange(ByteBuffer sprites16, int srcOffset, int dstStart, int count);
 
     public static native int registerSkin(long textureViewHandle);
     public static native void unregisterSkin(int skinSlot);
@@ -41,29 +43,4 @@ public final class Dx12GpuEntitiesNative {
     public static native int getActiveSkinCount();
     public static native int getArenaUsedVertices();
     public static native String getLastError();
-
-    public static native boolean uploadStaticSection(long sectionKey, float ox, float oy, float oz, int passMode,
-                                                     ByteBuffer partInstances, int byteOffset, int instanceCount);
-    public static native void removeStaticSection(long sectionKey);
-    public static native void clearStaticSections();
-    public static native void renderStaticSections(long cmdCtx, double camX, double camY, double camZ,
-                                                   long lightmapViewHandle, boolean hasDepth, boolean flipY,
-                                                   int width, int height);
-    public static native int getStaticSectionCount();
-    public static native int getStaticInstanceCount();
-
-    public static native int evalPartPoseBatch(ByteBuffer roots, int rootOff, int rootCount,
-                                                 ByteBuffer cmds, int cmdOff, int cmdCount,
-                                                 ByteBuffer outInst, int outOff, int outCap,
-                                                 boolean useTrigCache);
-    public static native int renderPoseBatch(long cmdCtx, int passMode,
-                                               ByteBuffer roots, int rootOff, int rootCount,
-                                               ByteBuffer cmds, int cmdOff, int cmdCount,
-                                               long lightmapViewHandle, boolean hasDepth, boolean flipY,
-                                               int width, int height, boolean useTrigCache);
-    public static native int cullEntitiesBatch(ByteBuffer inputs, int inputOff, int count,
-                                                 double camX, double camY, double camZ,
-                                                 ByteBuffer frustumPlanes96, int frustumOff,
-                                                 float inflate, float renderDistBlocks,
-                                                 ByteBuffer outVisible, int outOff);
 }

@@ -189,6 +189,24 @@ void writeFrameBufferSrvsLocked(ID3D12Device* dev, UINT slot, UINT passIdx) {
     idxSrv.Buffer.StructureByteStride = sizeof(uint32_t);
     dev->CreateShaderResourceView(gState.indexArena.Get(), &idxSrv,
         descCpu(base + kDescIndexArena));
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC meshSrv{};
+    meshSrv.Format = DXGI_FORMAT_UNKNOWN;
+    meshSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    meshSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    meshSrv.Buffer.NumElements = static_cast<UINT>(kMaxMeshes);
+    meshSrv.Buffer.StructureByteStride = sizeof(GpuEntityMeshDesc);
+    dev->CreateShaderResourceView(gState.meshBuf.Get(), &meshSrv,
+        descCpu(base + kDescMeshes));
+
+    D3D12_SHADER_RESOURCE_VIEW_DESC spSrv{};
+    spSrv.Format = DXGI_FORMAT_UNKNOWN;
+    spSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
+    spSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    spSrv.Buffer.NumElements = static_cast<UINT>(kMaxSprites);
+    spSrv.Buffer.StructureByteStride = sizeof(GpuEntitySprite);
+    dev->CreateShaderResourceView(gState.spriteBuf.Get(), &spSrv,
+        descCpu(base + kDescSprites));
 }
 
 SharedArenaInfo getSharedArenaInfo() {
@@ -196,8 +214,12 @@ SharedArenaInfo getSharedArenaInfo() {
     SharedArenaInfo info{};
     info.vertexArena = gState.vertexArena.Get();
     info.indexArena = gState.indexArena.Get();
+    info.meshBuf = gState.meshBuf.Get();
+    info.spriteBuf = gState.spriteBuf.Get();
     info.maxVertices = gState.maxArenaVertices;
     info.maxIndices = gState.maxArenaIndices;
+    info.maxMeshes = kMaxMeshes;
+    info.maxSprites = kMaxSprites;
     info.maxSkinSlots = gState.maxSkinSlots;
     info.tier1Mode = gState.tier1Mode.load(std::memory_order_relaxed);
     info.ready = gState.ready;
@@ -216,28 +238,23 @@ void prepareExternalRead(CommandContext* ctx) {
         appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
         if (bCount > 0) ctx->commandList->ResourceBarrier(bCount, barriers);
     }
-    D3D12_RESOURCE_BARRIER ab[2] = {};
+    D3D12_RESOURCE_BARRIER ab[4] = {};
     UINT nb = 0;
-    if (gState.vertexArena && gState.vertexState != kVertexArenaReadState) {
+    auto pushRead = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
+        if (!res || cur == dst) return;
         ab[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
         ab[nb].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        ab[nb].Transition.pResource = gState.vertexArena.Get();
+        ab[nb].Transition.pResource = res;
         ab[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        ab[nb].Transition.StateBefore = gState.vertexState;
-        ab[nb].Transition.StateAfter = kVertexArenaReadState;
-        gState.vertexState = kVertexArenaReadState;
+        ab[nb].Transition.StateBefore = cur;
+        ab[nb].Transition.StateAfter = dst;
+        cur = dst;
         ++nb;
-    }
-    if (gState.indexArena && gState.indexState != kIndexArenaReadState) {
-        ab[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-        ab[nb].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        ab[nb].Transition.pResource = gState.indexArena.Get();
-        ab[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-        ab[nb].Transition.StateBefore = gState.indexState;
-        ab[nb].Transition.StateAfter = kIndexArenaReadState;
-        gState.indexState = kIndexArenaReadState;
-        ++nb;
-    }
+    };
+    pushRead(gState.vertexArena.Get(), gState.vertexState, kVertexArenaReadState);
+    pushRead(gState.indexArena.Get(), gState.indexState, kIndexArenaReadState);
+    pushRead(gState.meshBuf.Get(), gState.meshState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    pushRead(gState.spriteBuf.Get(), gState.spriteState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     if (nb > 0) ctx->commandList->ResourceBarrier(nb, ab);
 }
 
@@ -259,7 +276,7 @@ void prepareFrame(CommandContext* ctx, Dx12Object* lightmapView, Dx12Object* sha
     if (shadowTexView && shadowTexView->sourceTexture) {
         transitionTextureTo(ctx, shadowTexView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
-    D3D12_RESOURCE_BARRIER ab[4] = {};
+    D3D12_RESOURCE_BARRIER ab[5] = {};
     UINT nb = 0;
     auto push = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
         if (!res || cur == dst) return;
@@ -273,7 +290,8 @@ void prepareFrame(CommandContext* ctx, Dx12Object* lightmapView, Dx12Object* sha
     };
     push(gState.vertexArena.Get(), gState.vertexState, kVertexArenaReadState);
     push(gState.indexArena.Get(), gState.indexState, kIndexArenaReadState);
-    push(gState.staticInstanceBuf.Get(), gState.staticInstanceState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    push(gState.meshBuf.Get(), gState.meshState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    push(gState.spriteBuf.Get(), gState.spriteState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
     push(gState.shadowIndexBuf.Get(), gState.shadowIdxState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
     if (nb > 0) ctx->commandList->ResourceBarrier(nb, ab);
 }

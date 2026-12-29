@@ -15,7 +15,7 @@ import org.junit.jupiter.api.Test;
  */
 final class GpuEntityRoutingAndMathTest {
 
-    private static final int STRIDE = 96;
+    private static final int STRIDE = 64;
     private static final float INV_16 = 1.0f / 16.0f;
 
     @Test

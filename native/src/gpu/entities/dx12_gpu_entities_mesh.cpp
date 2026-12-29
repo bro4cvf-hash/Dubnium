@@ -129,89 +129,83 @@ void appendPendingSkinTransitionsLocked(CommandContext* ctx,
     gState.pendingSkinTransitions.clear();
 }
 
+bool syncMeshesRange(const GpuEntityMeshDesc* meshes, int dstStart, int count) {
+    if (!meshes || dstStart < 0 || count <= 0 || dstStart + count > kMaxMeshes) return false;
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    if (!gState.ready || !gState.meshBuf) return false;
+    if (gState.meshDescs.size() < static_cast<size_t>(kMaxMeshes)) {
+        gState.meshDescs.resize(static_cast<size_t>(kMaxMeshes), GpuEntityMeshDesc{});
+    }
+    std::memcpy(gState.meshDescs.data() + dstStart, meshes, static_cast<size_t>(count) * sizeof(GpuEntityMeshDesc));
+    ID3D12Resource* src = nullptr;
+    uint64_t srcOff = 0;
+    const size_t bytes = static_cast<size_t>(count) * sizeof(GpuEntityMeshDesc);
+    if (!stageBytesLocked(meshes, bytes, 16, src, srcOff)) return false;
+    gState.pendingCopies.push_back({ src, srcOff, gState.meshBuf.Get(),
+        static_cast<uint64_t>(dstStart) * sizeof(GpuEntityMeshDesc), static_cast<uint64_t>(bytes) });
+    return true;
+}
+
+bool syncSpritesRange(const GpuEntitySprite* sprites, int dstStart, int count) {
+    if (!sprites || dstStart < 0 || count <= 0 || dstStart + count > kMaxSprites) return false;
+    std::lock_guard<std::mutex> lock(gState.mutex);
+    if (!gState.ready || !gState.spriteBuf) return false;
+    ID3D12Resource* src = nullptr;
+    uint64_t srcOff = 0;
+    const size_t bytes = static_cast<size_t>(count) * sizeof(GpuEntitySprite);
+    if (!stageBytesLocked(sprites, bytes, 16, src, srcOff)) return false;
+    gState.pendingCopies.push_back({ src, srcOff, gState.spriteBuf.Get(),
+        static_cast<uint64_t>(dstStart) * sizeof(GpuEntitySprite), static_cast<uint64_t>(bytes) });
+    return true;
+}
+
 void flushMeshUploads(CommandContext* ctx) {
     if (!ctx || !ctx->commandList) return;
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) return;
-
     syncCommandListGeneration(ctx);
     ensureBootstrapUploadsLocked(ctx);
-
     ID3D12GraphicsCommandList* list = ctx->commandList;
-
     if (gState.pendingCopies.empty()) {
         if (!gState.pendingSkinTransitions.empty()) {
             D3D12_RESOURCE_BARRIER barriers[64] = {};
             UINT bCount = 0;
             appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
-            if (bCount > 0) {
-                list->ResourceBarrier(bCount, barriers);
-            }
+            if (bCount > 0) list->ResourceBarrier(bCount, barriers);
         }
         return;
     }
-
-    bool touchVerts = false;
-    bool touchIdx = false;
-    bool touchStatic = false;
+    bool touchVerts = false, touchIdx = false, touchMesh = false, touchSprite = false;
     for (const auto& c : gState.pendingCopies) {
         if (c.dst == gState.vertexArena.Get()) touchVerts = true;
         else if (c.dst == gState.indexArena.Get()) touchIdx = true;
-        else if (gState.staticInstanceBuf && c.dst == gState.staticInstanceBuf.Get()) touchStatic = true;
+        else if (c.dst == gState.meshBuf.Get()) touchMesh = true;
+        else if (c.dst == gState.spriteBuf.Get()) touchSprite = true;
     }
-
     auto flushBarriers = [&](D3D12_RESOURCE_STATES dstVert, D3D12_RESOURCE_STATES dstIdx,
-                             D3D12_RESOURCE_STATES dstStatic, bool drainSkins) {
+                             D3D12_RESOURCE_STATES dstTbl, bool drainSkins) {
         D3D12_RESOURCE_BARRIER b[64] = {};
         UINT n = 0;
-        if (touchVerts && gState.vertexArena && gState.vertexState != dstVert) {
+        auto pushB = [&](ID3D12Resource* r, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
+            if (!r || cur == dst) return;
             b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[n].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            b[n].Transition.pResource = gState.vertexArena.Get();
+            b[n].Transition.pResource = r;
             b[n].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            b[n].Transition.StateBefore = gState.vertexState;
-            b[n].Transition.StateAfter = dstVert;
-            gState.vertexState = dstVert;
-            ++n;
-        }
-        if (touchIdx && gState.indexArena && gState.indexState != dstIdx) {
-            b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[n].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            b[n].Transition.pResource = gState.indexArena.Get();
-            b[n].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            b[n].Transition.StateBefore = gState.indexState;
-            b[n].Transition.StateAfter = dstIdx;
-            gState.indexState = dstIdx;
-            ++n;
-        }
-        if (touchStatic && gState.staticInstanceBuf && gState.staticInstanceState != dstStatic) {
-            b[n].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-            b[n].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-            b[n].Transition.pResource = gState.staticInstanceBuf.Get();
-            b[n].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-            b[n].Transition.StateBefore = gState.staticInstanceState;
-            b[n].Transition.StateAfter = dstStatic;
-            gState.staticInstanceState = dstStatic;
-            ++n;
-        }
-        if (drainSkins && !gState.pendingSkinTransitions.empty()) {
-            appendPendingSkinTransitionsLocked(ctx, b, n, 64);
-        }
+            b[n].Transition.StateBefore = cur; b[n].Transition.StateAfter = dst;
+            cur = dst; ++n;
+        };
+        if (touchVerts) pushB(gState.vertexArena.Get(), gState.vertexState, dstVert);
+        if (touchIdx) pushB(gState.indexArena.Get(), gState.indexState, dstIdx);
+        if (touchMesh) pushB(gState.meshBuf.Get(), gState.meshState, dstTbl);
+        if (touchSprite) pushB(gState.spriteBuf.Get(), gState.spriteState, dstTbl);
+        if (drainSkins && !gState.pendingSkinTransitions.empty()) appendPendingSkinTransitionsLocked(ctx, b, n, 64);
         if (n > 0) list->ResourceBarrier(n, b);
     };
-
-    flushBarriers(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_DEST,
-        D3D12_RESOURCE_STATE_COPY_DEST, false);
-
-    for (const auto& c : gState.pendingCopies) {
-        list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
-    }
+    flushBarriers(D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_DEST, false);
+    for (const auto& c : gState.pendingCopies) list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
     gState.pendingCopies.clear();
     gState.pendingUploadRanges[gState.activeUploadSlot % kFrameSlots].clear();
-
-    flushBarriers(kVertexArenaReadState, kIndexArenaReadState,
-        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, true);
-
+    flushBarriers(kVertexArenaReadState, kIndexArenaReadState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, true);
     markSlotUsed(gState.activeUploadSlot);
     UINT nextSlot = (ctx->currentListSlot + 1) % kFrameSlots;
     gState.activeUploadSlot = nextSlot;

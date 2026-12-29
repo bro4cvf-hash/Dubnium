@@ -1,5 +1,6 @@
 package com.xgdt.dx12.gui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.xgdt.dx12.dx12.Dx12Backend;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Category;
@@ -178,18 +179,18 @@ final class VideoSettingsController {
         }
         switch (row.kind) {
             case BOOLEAN -> {
-                if (button == 0) {
+                if (button == InputConstants.MOUSE_BUTTON_LEFT) {
                     row.setValue(!(Boolean) row.option.get());
                     playClick(minecraft);
                 }
             }
             case CYCLE -> {
-                boolean backwards = button == 1 || minecraft.hasShiftDown();
+                boolean backwards = button == InputConstants.MOUSE_BUTTON_RIGHT || minecraft.hasShiftDown();
                 row.cycle(backwards);
                 playClick(minecraft);
             }
             case SLIDER -> {
-                if (button == 0) {
+                if (button == InputConstants.MOUSE_BUTTON_LEFT) {
                     int sliderX = row.sliderX(lay, font);
                     int sliderEnd = sliderX + VideoSettingsLayout.SLIDER_WIDTH;
                     if (mx >= sliderX - 6 && mx <= sliderEnd + 6) {
@@ -226,6 +227,6 @@ final class VideoSettingsController {
     }
 
     static boolean isPrimaryClick(MouseButtonEvent event) {
-        return event.button() == 0;
+        return event.button() == InputConstants.MOUSE_BUTTON_LEFT;
     }
 }

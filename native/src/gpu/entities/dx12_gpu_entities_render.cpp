@@ -28,7 +28,6 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     // Snapshots captured under gState.mutex so command recording executes lock-free.
     ID3D12GraphicsCommandList* list = ctx->commandList;
     ID3D12RootSignature* rootSig = nullptr;
-    bool useUnivRootSig = false;
     ID3D12CommandSignature* cmdSig = nullptr;
     ID3D12PipelineState* pullPso = nullptr;
     ID3D12PipelineState* iaPso = nullptr;
@@ -46,41 +45,6 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     int instBase = 0, nZero = 0, nSmall = 0, nMed0 = 0, nMed1 = 0, nMed2 = 0, nLarge = 0;
     uint32_t maxSmallIdx = 0, maxMed0Idx = 0, maxMed1Idx = 0, maxMed2Idx = 0;
     uint64_t indirectByteOffset = 0;
-
-    // Classify (and partition mixed batches) outside gState.mutex on caller's instances array.
-    auto classify = [&](int cnt) {
-        nSmall = nMed0 = nMed1 = nMed2 = nLarge = nZero = 0;
-        maxSmallIdx = maxMed0Idx = maxMed1Idx = maxMed2Idx = 0;
-        for (int i = 0; i < cnt; ++i) {
-            uint32_t ic = instances[i].indexCount;
-            if (ic == 0) ++nZero;
-            else if (ic <= kPullCubeIndices) { ++nSmall; if (ic > maxSmallIdx) maxSmallIdx = ic; }
-            else if (ic <= kPullMed0Indices) { ++nMed0; if (ic > maxMed0Idx) maxMed0Idx = ic; }
-            else if (ic <= kPullMed1Indices) { ++nMed1; if (ic > maxMed1Idx) maxMed1Idx = ic; }
-            else if (ic <= kPullMaxIndices) { ++nMed2; if (ic > maxMed2Idx) maxMed2Idx = ic; }
-            else ++nLarge;
-        }
-    };
-    static thread_local std::vector<GpuEntityPartInstance> sScratch;
-    auto partition = [&](int cnt, int total) {
-        sScratch.resize(static_cast<size_t>(total));
-        GpuEntityPartInstance* sc = sScratch.data();
-        int wS = 0, w0 = nSmall, w1 = w0 + nMed0, w2 = w1 + nMed1, wL = w2 + nMed2;
-        for (int i = 0; i < cnt; ++i) {
-            uint32_t ic = instances[i].indexCount;
-            if (ic == 0) continue;
-            if (ic <= kPullCubeIndices) sc[wS++] = instances[i];
-            else if (ic <= kPullMed0Indices) sc[w0++] = instances[i];
-            else if (ic <= kPullMed1Indices) sc[w1++] = instances[i];
-            else if (ic <= kPullMaxIndices) sc[w2++] = instances[i];
-            else sc[wL++] = instances[i];
-        }
-    };
-    classify(instanceCount);
-    int nTotal = nSmall + nMed0 + nMed1 + nMed2 + nLarge;
-    if (nTotal == 0) return;
-    bool isHomogeneous = (nZero == 0) && (nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal || nMed2 == nTotal || nLarge == nTotal);
-    if (!isHomogeneous) partition(instanceCount, nTotal);
 
     {
         TimedLockGuard lock(gState.mutex, kMtxEntities);
@@ -114,7 +78,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         }
 
         UINT passIdx = gState.frameDescCursor[slot];
-        if (passIdx >= kStaticPassIdx) {
+        if (passIdx >= kMaxFramePasses) {
             setErr("gpu_entities frame descriptor passes exhausted for frame slot");
             return;
         }
@@ -122,19 +86,57 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
 
         int remaining = gState.maxInstances - gState.partInstanceCursor[slot];
         if (remaining <= 0) { setErr("partInstanceRing exhausted for frame slot"); return; }
-        if (instanceCount > remaining) {
-            classify(remaining);
-            nTotal = nSmall + nMed0 + nMed1 + nMed2 + nLarge;
-            if (nTotal == 0) return;
-            isHomogeneous = (nZero == 0) && (nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal || nMed2 == nTotal || nLarge == nTotal);
-            if (!isHomogeneous) partition(remaining, nTotal);
+        int cnt = (instanceCount > remaining) ? remaining : instanceCount;
+
+        const GpuEntityMeshDesc* meshTable = gState.meshDescs.data();
+        const size_t meshTableSize = gState.meshDescs.size();
+        auto lookupMesh = [&](const GpuDynamicPartInstance& inst) -> GpuEntityMeshDesc {
+            uint32_t mid = inst.meshAndSprite & 0xFFFFu;
+            return (mid < meshTableSize) ? meshTable[mid] : GpuEntityMeshDesc{};
+        };
+
+        // Single-pass prefix count outside UPLOAD memory (zero scratch vector).
+        for (int i = 0; i < cnt; ++i) {
+            uint32_t ic = lookupMesh(instances[i]).indexCount;
+            if (ic == 0) ++nZero;
+            else if (ic <= kPullCubeIndices) { ++nSmall; if (ic > maxSmallIdx) maxSmallIdx = ic; }
+            else if (ic <= kPullMed0Indices) { ++nMed0; if (ic > maxMed0Idx) maxMed0Idx = ic; }
+            else if (ic <= kPullMed1Indices) { ++nMed1; if (ic > maxMed1Idx) maxMed1Idx = ic; }
+            else if (ic <= kPullMaxIndices) { ++nMed2; if (ic > maxMed2Idx) maxMed2Idx = ic; }
+            else ++nLarge;
         }
+        int nTotal = nSmall + nMed0 + nMed1 + nMed2 + nLarge;
+        if (nTotal == 0) return;
+
+        bool isHomogeneous = (nZero == 0) &&
+            (nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal || nMed2 == nTotal || nLarge == nTotal);
 
         instBase = gState.partInstanceCursor[slot];
         gState.partInstanceCursor[slot] += nTotal;
-        GpuEntityPartInstance* instDst = gState.partInstancePtr[slot] + instBase;
-        const GpuEntityPartInstance* src = isHomogeneous ? instances : sScratch.data();
-        std::memcpy(instDst, src, static_cast<size_t>(nTotal) * sizeof(GpuEntityPartInstance));
+        GpuDynamicPartInstance* instDst = gState.partInstancePtr[slot] + instBase;
+        const GpuDynamicPartInstance* cachedSrc = instances;
+
+        if (isHomogeneous) {
+            std::memcpy(instDst, instances, static_cast<size_t>(nTotal) * sizeof(GpuDynamicPartInstance));
+        } else {
+            // Scatter into cached CPU scratch before one sequential burst memcpy to WC UPLOAD memory.
+            // Direct random writes across 5 WC pointers flush write-combining buffers (~6x slower).
+            static thread_local std::vector<GpuDynamicPartInstance> sScatter;
+            sScatter.resize(static_cast<size_t>(nTotal));
+            GpuDynamicPartInstance* sc = sScatter.data();
+            int wS = 0, w0 = nSmall, w1 = w0 + nMed0, w2 = w1 + nMed1, wL = w2 + nMed2;
+            for (int i = 0; i < cnt; ++i) {
+                uint32_t ic = lookupMesh(instances[i]).indexCount;
+                if (ic == 0) continue;
+                if (ic <= kPullCubeIndices) sc[wS++] = instances[i];
+                else if (ic <= kPullMed0Indices) sc[w0++] = instances[i];
+                else if (ic <= kPullMed1Indices) sc[w1++] = instances[i];
+                else if (ic <= kPullMaxIndices) sc[w2++] = instances[i];
+                else sc[wL++] = instances[i];
+            }
+            std::memcpy(instDst, sc, static_cast<size_t>(nTotal) * sizeof(GpuDynamicPartInstance));
+            cachedSrc = sc;
+        }
 
         // 3. Populate a disjoint per-pass descriptor block so earlier passes keep their lightmap SRV.
         // Cache CPU handle per (slot, passIdx) to skip redundant CopyDescriptorsSimple.
@@ -193,15 +195,15 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
 
                 GpuEntityDrawCmd* cmdDst = gState.indirectArgPtr[slot] + cmdBase;
                 int largeLocalStart = nSmall + nMed0 + nMed1 + nMed2;
-                const GpuEntityPartInstance* srcLarge = src + largeLocalStart;
+                const GpuDynamicPartInstance* srcLarge = cachedSrc + largeLocalStart;
                 for (int i = 0; i < nLarge; ++i) {
-                    const GpuEntityPartInstance& inst = srcLarge[i];
+                    const GpuEntityMeshDesc md = lookupMesh(srcLarge[i]);
                     GpuEntityDrawCmd& cmd = cmdDst[i];
                     cmd.instanceIdx = static_cast<uint32_t>(instBase + largeLocalStart + i);
-                    cmd.draw.IndexCountPerInstance = inst.indexCount;
+                    cmd.draw.IndexCountPerInstance = md.indexCount;
                     cmd.draw.InstanceCount = 1u;
-                    cmd.draw.StartIndexLocation = inst.baseIndex;
-                    cmd.draw.BaseVertexLocation = inst.baseVertex;
+                    cmd.draw.StartIndexLocation = md.baseIndex;
+                    cmd.draw.BaseVertexLocation = md.baseVertex;
                     cmd.draw.StartInstanceLocation = 0u;
                 }
             }
@@ -211,7 +213,6 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
         int depthIdx = hasDepth ? 1 : 0;
         rootSig = gState.rootSig.Get();
-        useUnivRootSig = gState.useUnivRootSig;
         cmdSig = gState.cmdSig.Get();
         pullPso = gState.entityPullPso[passMode][depthIdx][revZ].Get();
         iaPso = gState.entityPso[passMode][depthIdx][revZ].Get();
@@ -235,17 +236,10 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     bindTopology(ctx, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     bindViewportAndScissor(ctx, static_cast<UINT>(width), static_cast<UINT>(height));
 
-    const UINT constRootIdx = useUnivRootSig ? 0u : 1u;
-    if (useUnivRootSig) {
-        list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
-        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-        list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
-    } else {
-        list->SetGraphicsRootConstantBufferView(0, frameCbvAddr);
-        list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
-        list->SetGraphicsRootDescriptorTable(3, frameDescGpu);
-        list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
-    }
+    constexpr UINT constRootIdx = 0u;
+    list->SetGraphicsRootConstantBufferView(1, frameCbvAddr);
+    list->SetGraphicsRootDescriptorTable(2, frameDescGpu);
+    list->SetGraphicsRootDescriptorTable(4, bindlessDescGpu);
 
     // Fast path: 1 DrawInstanced vertex-pulling call per sub-bucket (zero ExecuteIndirect!)
     if (nSmall > 0 || nMed0 > 0 || nMed1 > 0 || nMed2 > 0) {
@@ -302,7 +296,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;
     ctx->topologyCache = D3D_PRIMITIVE_TOPOLOGY_UNDEFINED;
-    ctx->rootCbvCacheValid[useUnivRootSig ? 1 : 0] = false;
+    ctx->rootCbvCacheValid[1] = false;
     ctx->srvTableCacheValid = false;
     ctx->srvTableRootIndex = UINT_MAX;
     if (width > 0 && height > 0) {

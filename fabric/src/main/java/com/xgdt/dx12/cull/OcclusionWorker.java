@@ -76,7 +76,16 @@ final class OcclusionWorker {
     private OcclusionWorker() {}
 
     static long getEntityPacked(int id) {
-        return entityStateSnapshot.get(id);
+        Int2LongOpenHashMap snap = entityStateSnapshot;
+        if (snap == null || snap.isEmpty()) {
+            return 0L;
+        }
+        return snap.get(id);
+    }
+
+    static boolean hasEntitySnapshot() {
+        Int2LongOpenHashMap snap = entityStateSnapshot;
+        return snap != null && !snap.isEmpty();
     }
 
     static long getBePacked(long key) {

@@ -8,29 +8,90 @@ import org.joml.Matrix4fc;
  * Direct pass/shadow staging buffers and scratch sort buffer for {@link GpuEntityManager}.
  */
 final class GpuEntityBuffers {
+    static final int INITIAL_PART_CAP = 4096;
+    static final int INITIAL_SHADOW_CAP = 1024;
+
     final ByteBuffer[] passBuffers = new ByteBuffer[GpuEntityManager.PASS_COUNT];
     final int[] passCounts = new int[GpuEntityManager.PASS_COUNT];
+    private final int maxPartCap;
+    private final int maxShadowCap;
     ByteBuffer sortScratch;
-    final ByteBuffer shadowInstances;
+    ByteBuffer shadowInstances;
     final ByteBuffer frameUniforms =
         ByteBuffer.allocateDirect(GpuEntityManager.FRAME_UNIFORMS_BYTES).order(ByteOrder.LITTLE_ENDIAN);
-    final int[] sortIdx;
-    final int[] sortTmp;
-    final float[] sortDistSq;
+    int[] sortIdx;
+    int[] sortTmp;
+    float[] sortDistSq;
     int shadowCount;
 
     GpuEntityBuffers(int maxPart, int maxShadow) {
+        this.maxPartCap = Math.max(1, maxPart);
+        this.maxShadowCap = Math.max(1, maxShadow);
+        int initPart = Math.min(INITIAL_PART_CAP, this.maxPartCap);
+        int initShadow = Math.min(INITIAL_SHADOW_CAP, this.maxShadowCap);
+        int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
         for (int p = 0; p < GpuEntityManager.PASS_COUNT; p++) {
-            this.passBuffers[p] = ByteBuffer.allocateDirect(maxPart * GpuEntityManager.PART_INSTANCE_BYTES)
+            this.passBuffers[p] = ByteBuffer.allocateDirect(initPart * partBytes)
                 .order(ByteOrder.LITTLE_ENDIAN);
         }
-        this.sortScratch = ByteBuffer.allocateDirect(maxPart * GpuEntityManager.PART_INSTANCE_BYTES)
+        this.sortScratch = ByteBuffer.allocateDirect(initPart * partBytes)
             .order(ByteOrder.LITTLE_ENDIAN);
-        this.shadowInstances = ByteBuffer.allocateDirect(maxShadow * GpuEntityManager.SHADOW_INSTANCE_BYTES)
+        this.shadowInstances = ByteBuffer.allocateDirect(initShadow * GpuEntityManager.SHADOW_INSTANCE_BYTES)
             .order(ByteOrder.LITTLE_ENDIAN);
-        this.sortIdx = new int[maxPart];
-        this.sortTmp = new int[maxPart];
-        this.sortDistSq = new float[maxPart];
+        this.sortIdx = new int[initPart];
+        this.sortTmp = new int[initPart];
+        this.sortDistSq = new float[initPart];
+    }
+
+    ByteBuffer ensurePassCapacity(int pass, int extraParts) {
+        ByteBuffer buf = this.passBuffers[pass];
+        int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
+        int needBytes = extraParts * partBytes;
+        if (buf.remaining() >= needBytes) return buf;
+        int curCap = buf.capacity() / partBytes;
+        int needed = this.passCounts[pass] + extraParts;
+        if (needed > this.maxPartCap) return null;
+        int newCap = curCap;
+        while (newCap < needed) {
+            newCap = (int) Math.min((long) this.maxPartCap, (long) newCap * 2L);
+            if (newCap == curCap) break;
+        }
+        if (newCap < needed) return null;
+        ByteBuffer grown = ByteBuffer.allocateDirect(newCap * partBytes).order(ByteOrder.LITTLE_ENDIAN);
+        buf.flip();
+        grown.put(buf);
+        this.passBuffers[pass] = grown;
+        return grown;
+    }
+
+    private ByteBuffer ensureShadowCapacity(int extraShadows) {
+        int stride = GpuEntityManager.SHADOW_INSTANCE_BYTES;
+        if (this.shadowInstances.remaining() >= extraShadows * stride) return this.shadowInstances;
+        int needed = this.shadowCount + extraShadows;
+        if (needed > this.maxShadowCap) return null;
+        int newCap = this.shadowInstances.capacity() / stride;
+        while (newCap < needed) {
+            newCap = (int) Math.min((long) this.maxShadowCap, (long) newCap * 2L);
+        }
+        ByteBuffer grown = ByteBuffer.allocateDirect(newCap * stride).order(ByteOrder.LITTLE_ENDIAN);
+        this.shadowInstances.flip();
+        grown.put(this.shadowInstances);
+        this.shadowInstances = grown;
+        return grown;
+    }
+
+    void ensureSortCapacity(int count) {
+        if (this.sortIdx.length < count) {
+            int cap = Math.max(count, this.sortIdx.length * 2);
+            this.sortIdx = new int[cap];
+            this.sortTmp = new int[cap];
+            this.sortDistSq = new float[cap];
+        }
+        int needBytes = count * GpuEntityManager.PART_INSTANCE_BYTES;
+        if (this.sortScratch.capacity() < needBytes) {
+            int capBytes = Math.max(needBytes, this.sortScratch.capacity() * 2);
+            this.sortScratch = ByteBuffer.allocateDirect(capBytes).order(ByteOrder.LITTLE_ENDIAN);
+        }
     }
 
     void reset() {
@@ -46,10 +107,10 @@ final class GpuEntityBuffers {
     boolean emitSectionUniform(byte[] packedRecords, float[] baseTx, float[] baseTy, float[] baseTz,
                                int pass, int partCount, float secDx, float secDy, float secDz) {
         if (pass < 0 || pass >= GpuEntityManager.PASS_COUNT || partCount <= 0) return false;
-        ByteBuffer dst = this.passBuffers[pass];
+        ByteBuffer dst = ensurePassCapacity(pass, partCount);
+        if (dst == null) return false;
         int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
         int totalBytes = partCount * partBytes;
-        if (dst.remaining() < totalBytes) return false;
         int startPos = dst.position();
         dst.put(packedRecords, 0, totalBytes);
         for (int i = 0; i < partCount; i++) {
@@ -65,9 +126,9 @@ final class GpuEntityBuffers {
     boolean emitPrebakedUniform(byte[] records, float[] baseTx, float[] baseTy, float[] baseTz,
                                 int pass, int partCount, float dx, float dy, float dz) {
         if (pass < 0 || pass >= GpuEntityManager.PASS_COUNT) return false;
-        ByteBuffer dst = this.passBuffers[pass];
+        ByteBuffer dst = ensurePassCapacity(pass, partCount);
+        if (dst == null) return false;
         int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
-        if (dst.remaining() < partCount * partBytes) return false;
         for (int i = 0; i < partCount; i++) {
             int outPos = dst.position();
             dst.put(records, i * partBytes, partBytes);
@@ -89,8 +150,8 @@ final class GpuEntityBuffers {
         int partBytes = GpuEntityManager.PART_INSTANCE_BYTES;
         for (int i = 0; i < partCount; i++) {
             int pass = passes[i];
-            ByteBuffer dst = (pass >= 0 && pass < GpuEntityManager.PASS_COUNT) ? this.passBuffers[pass] : null;
-            if (dst == null || dst.remaining() < partBytes) {
+            ByteBuffer dst = (pass >= 0 && pass < GpuEntityManager.PASS_COUNT) ? ensurePassCapacity(pass, 1) : null;
+            if (dst == null) {
                 this.passCounts[0] = sC; this.passBuffers[0].position(sP);
                 this.passCounts[1] = cC; this.passBuffers[1].position(cP);
                 this.passCounts[2] = tC; this.passBuffers[2].position(tP);
@@ -111,10 +172,10 @@ final class GpuEntityBuffers {
 
     boolean writeShadow(Matrix4fc pose, float minX, float maxX, float y,
                         float minZ, float maxZ, float radius, float alpha) {
-        if (this.shadowCount >= GpuEntityConfig.MAX_SHADOWS) {
+        ByteBuffer buf = ensureShadowCapacity(1);
+        if (buf == null) {
             return false;
         }
-        ByteBuffer buf = this.shadowInstances;
         buf.putFloat(pose.m00()).putFloat(pose.m10()).putFloat(pose.m20()).putFloat(pose.m30());
         buf.putFloat(pose.m01()).putFloat(pose.m11()).putFloat(pose.m21()).putFloat(pose.m31());
         buf.putFloat(pose.m02()).putFloat(pose.m12()).putFloat(pose.m22()).putFloat(pose.m32());

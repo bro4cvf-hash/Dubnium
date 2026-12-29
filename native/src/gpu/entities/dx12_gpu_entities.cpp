@@ -47,16 +47,17 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
 
     // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex).
     scene::ensureSharedCore();
-    gState.useUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
+    const bool hasUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
     gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
     gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
-    if (!gState.useBindlessHeap) {
+    if (!hasUnivRootSig || !gState.useBindlessHeap) {
         static bool sWarned = false;
         if (!sWarned) {
             sWarned = true;
-            fprintf(stderr, "[dx12-entities] dx12_scene bindlessHeap unavailable\n");
+            fprintf(stderr, "[dx12-entities] dx12_scene shared core unavailable (univRootSig=%d bindlessHeap=%d)\n",
+                hasUnivRootSig ? 1 : 0, gState.useBindlessHeap ? 1 : 0);
         }
-        setErr("dx12_scene bindlessHeap unavailable for gpu_entities");
+        setErr("dx12_scene shared core unavailable for gpu_entities");
         return false;
     }
 
@@ -67,8 +68,24 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_vertex_arena");
     gState.indexArena = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, ibBytes,
         D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_index_arena");
-    if (!gState.vertexArena || !gState.indexArena) return false;
+    gState.meshBuf = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT,
+        static_cast<uint64_t>(kMaxMeshes) * sizeof(GpuEntityMeshDesc),
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_meshes");
+    gState.spriteBuf = createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT,
+        static_cast<uint64_t>(kMaxSprites) * sizeof(GpuEntitySprite),
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_entities_sprites");
+    if (!gState.vertexArena || !gState.indexArena || !gState.meshBuf || !gState.spriteBuf) return false;
+    gState.meshDescs.assign(static_cast<size_t>(kMaxMeshes), GpuEntityMeshDesc{});
     gState.vertexArenaGpuVa = gState.vertexArena->GetGPUVirtualAddress(); gState.indexArenaGpuVa = gState.indexArena->GetGPUVirtualAddress();
+    // Initialize shared sprite slot 0 to identity rect (0, 0, 1, 1).
+    {
+        const GpuEntitySprite identitySprite{ 0.0f, 0.0f, 1.0f, 1.0f };
+        ID3D12Resource* src = nullptr;
+        uint64_t srcOff = 0;
+        if (stageBytesLocked(&identitySprite, sizeof(identitySprite), 16, src, srcOff)) {
+            gState.pendingCopies.push_back({ src, srcOff, gState.spriteBuf.Get(), 0, sizeof(identitySprite) });
+        }
+    }
 
     // 2. 1x1 white fallback TEXTURE2D + staging upload buffer (shared from dx12_scene when ready)
     if (gState.useSharedWhiteTex) {
@@ -130,14 +147,12 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
     }
 
     // 4. 4-slot mapped UPLOAD rings (stagingRing[s] is lazily allocated on first uploadMesh())
-    uint64_t partRingBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityPartInstance);
-    uint64_t shadowRingBytes = static_cast<uint64_t>(gState.maxShadows) * sizeof(GpuShadowInstance);
-    uint64_t indirectBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityDrawCmd);
+    const uint64_t partRingBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuDynamicPartInstance);
+    const uint64_t shadowRingBytes = static_cast<uint64_t>(gState.maxShadows) * sizeof(GpuShadowInstance);
+    const uint64_t indirectBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityDrawCmd);
     D3D12_RANGE noRead{ 0, 0 };
-
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.stagingRing[s].Reset();
-        gState.stagingPtr[s] = nullptr;
+        gState.stagingRing[s].Reset(); gState.stagingPtr[s] = nullptr;
         gState.partInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, partRingBytes,
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_part_ring");
         gState.shadowInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, shadowRingBytes,
@@ -147,27 +162,19 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         gState.frameUniformBuf[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD,
             static_cast<uint64_t>(kMaxFrameCbvSlots) * sizeof(GpuEntityFrameUniforms),
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_frame_cb");
-
         if (!gState.partInstanceRing[s] || !gState.shadowInstanceRing[s] ||
-            !gState.indirectArgRing[s] || !gState.frameUniformBuf[s]) {
-            return false;
-        }
-
+            !gState.indirectArgRing[s] || !gState.frameUniformBuf[s]) return false;
         if (FAILED(gState.partInstanceRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.partInstancePtr[s]))) ||
             FAILED(gState.shadowInstanceRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.shadowInstancePtr[s]))) ||
             FAILED(gState.indirectArgRing[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.indirectArgPtr[s]))) ||
             FAILED(gState.frameUniformBuf[s]->Map(0, &noRead, reinterpret_cast<void**>(&gState.frameUniformPtr[s])))) {
-            setErr("Map UPLOAD ring failed");
-            return false;
+            setErr("Map UPLOAD ring failed"); return false;
         }
-        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress(); gState.stagingCursor[s] = 0;
-        gState.slotPendingFence[s] = 0;
-        gState.partInstanceCursor[s] = 0;
-        gState.shadowInstanceCursor[s] = 0;
-        gState.indirectArgCursor[s] = 0;
-        gState.frameUniformCursor[s] = 0;
-        gState.activeFrameCbvSlot[s] = 0;
-        gState.frameDescCursor[s] = 0;
+        gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress();
+        gState.stagingCursor[s] = 0; gState.slotPendingFence[s] = 0;
+        gState.partInstanceCursor[s] = 0; gState.shadowInstanceCursor[s] = 0;
+        gState.indirectArgCursor[s] = 0; gState.frameUniformCursor[s] = 0;
+        gState.activeFrameCbvSlot[s] = 0; gState.frameDescCursor[s] = 0;
     }
 
     // 5. Verify SHADER_VISIBLE descriptor heap (scene bindlessHeap or fallback drawHeap)
@@ -228,15 +235,14 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
 
     gState.ready = true;
     std::fprintf(stderr,
-        "[dx12-entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u univRootSig=%s bindlessHeap=%s sharedWhiteTex=%s\n",
+        "[dx12-entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u bindlessHeap=%s sharedWhiteTex=%s\n",
         gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
         gState.maxSkinSlots,
-        gState.useUnivRootSig ? "true" : "false",
         gState.useBindlessHeap ? "true" : "false",
         gState.useSharedWhiteTex ? "true" : "false");
-    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u univRootSig=%d bindlessHeap=%d sharedWhiteTex=%d",
+    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u bindlessHeap=%d sharedWhiteTex=%d",
         gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
-        gState.maxSkinSlots, gState.useUnivRootSig ? 1 : 0, gState.useBindlessHeap ? 1 : 0, gState.useSharedWhiteTex ? 1 : 0);
+        gState.maxSkinSlots, gState.useBindlessHeap ? 1 : 0, gState.useSharedWhiteTex ? 1 : 0);
     return true;
 }
 
@@ -245,35 +251,15 @@ void shutdown() {
     gState.ready = false;
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        if (gState.stagingRing[s] && gState.stagingPtr[s]) {
-            gState.stagingRing[s]->Unmap(0, nullptr);
-            gState.stagingPtr[s] = nullptr;
-        }
-        if (gState.partInstanceRing[s] && gState.partInstancePtr[s]) {
-            gState.partInstanceRing[s]->Unmap(0, nullptr);
-            gState.partInstancePtr[s] = nullptr;
-        }
-        if (gState.shadowInstanceRing[s] && gState.shadowInstancePtr[s]) {
-            gState.shadowInstanceRing[s]->Unmap(0, nullptr);
-            gState.shadowInstancePtr[s] = nullptr;
-        }
-        if (gState.indirectArgRing[s] && gState.indirectArgPtr[s]) {
-            gState.indirectArgRing[s]->Unmap(0, nullptr);
-            gState.indirectArgPtr[s] = nullptr;
-        }
-        if (gState.frameUniformBuf[s] && gState.frameUniformPtr[s]) {
-            gState.frameUniformBuf[s]->Unmap(0, nullptr);
-            gState.frameUniformPtr[s] = nullptr;
-        }
-        for (auto& ob : gState.overflow[s]) {
-            if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
-        }
+        if (gState.stagingRing[s] && gState.stagingPtr[s]) { gState.stagingRing[s]->Unmap(0, nullptr); gState.stagingPtr[s] = nullptr; }
+        if (gState.partInstanceRing[s] && gState.partInstancePtr[s]) { gState.partInstanceRing[s]->Unmap(0, nullptr); gState.partInstancePtr[s] = nullptr; }
+        if (gState.shadowInstanceRing[s] && gState.shadowInstancePtr[s]) { gState.shadowInstanceRing[s]->Unmap(0, nullptr); gState.shadowInstancePtr[s] = nullptr; }
+        if (gState.indirectArgRing[s] && gState.indirectArgPtr[s]) { gState.indirectArgRing[s]->Unmap(0, nullptr); gState.indirectArgPtr[s] = nullptr; }
+        if (gState.frameUniformBuf[s] && gState.frameUniformPtr[s]) { gState.frameUniformBuf[s]->Unmap(0, nullptr); gState.frameUniformPtr[s] = nullptr; }
+        for (auto& ob : gState.overflow[s]) { if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr); }
         gState.overflow[s].clear();
-        gState.stagingRing[s].Reset();
-        gState.partInstanceRing[s].Reset();
-        gState.shadowInstanceRing[s].Reset();
-        gState.indirectArgRing[s].Reset();
-        gState.frameUniformBuf[s].Reset();
+        gState.stagingRing[s].Reset(); gState.partInstanceRing[s].Reset();
+        gState.shadowInstanceRing[s].Reset(); gState.indirectArgRing[s].Reset(); gState.frameUniformBuf[s].Reset();
     }
     for (auto& ob : gState.overflowPool) {
         if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
@@ -327,12 +313,12 @@ void shutdown() {
     gState.rootSig.Reset();
     gState.tier1Mode.store(false, std::memory_order_relaxed);
     gState.maxSkinSlots = kBindlessSkinCount;
-    gState.useUnivRootSig = false;
     gState.useBindlessHeap = false;
     gState.useSharedWhiteTex = false;
-    shutdownStaticSectionsLocked();
     gState.shadowIndexStaging.Reset(); gState.shadowIndexBuf.Reset();
     gState.whiteTexStaging.Reset(); gState.whiteTex.Reset();
+    gState.meshDescs.clear();
+    gState.spriteBuf.Reset(); gState.meshBuf.Reset();
     gState.indexArena.Reset(); gState.vertexArena.Reset();
     gState.lastCmdCtx = nullptr;
     gState.lastCmdFence = UINT64_MAX;

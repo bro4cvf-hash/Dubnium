@@ -14,7 +14,7 @@ import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4fc;
 
 /**
- * Retained static block entity instance cache for pre-baked 96B {@link GpuEntityManager} records
+ * Retained static block entity instance cache for pre-baked 64B {@link GpuEntityManager} records
  * (single/double chests, ender chests, closed shulker boxes, idle bells, skulls, lecterns).
  * Cache hits emit directly with {@code +(wx - camX, wy - camY, wz - camZ)}, skipping extraction,
  * submit, {@code setupAnim}, texture lookup, and {@code ModelPart} traversal.
@@ -27,7 +27,7 @@ public final class StaticBlockEntityCache {
     public static final int PART_BYTES = GpuEntityManager.PART_INSTANCE_BYTES;
     public static final long DECORATED_POT_SETTLE_TICKS = 20L;
 
-    // Row-major 4x3 affine matrix translation offsets inside GpuEntityPartInstance (96B).
+    // Row-major 4x3 affine matrix translation offsets inside GpuDynamicPartInstance (64B).
     public static final int OFF_M03 = 12;
     public static final int OFF_M13 = 28;
     public static final int OFF_M23 = 44;

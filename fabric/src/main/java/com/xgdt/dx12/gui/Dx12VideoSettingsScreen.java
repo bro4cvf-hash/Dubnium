@@ -1,5 +1,6 @@
 package com.xgdt.dx12.gui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.xgdt.dx12.gui.VideoSettingsCapabilities.Capabilities;
 import com.xgdt.dx12.gui.VideoSettingsTypes.Category;
 import com.xgdt.dx12.gui.VideoSettingsTypes.ListItem;
@@ -158,11 +159,11 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
         double mx = event.x();
         double my = event.y();
         int button = event.button();
-        if (button != 0 && button != 1) {
+        if (button != InputConstants.MOUSE_BUTTON_LEFT && button != InputConstants.MOUSE_BUTTON_RIGHT) {
             return super.mouseClicked(event, doubleClick);
         }
         VideoSettingsLayout lay = this.layout;
-        if (button == 0) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT) {
             if (!this.search.isEmpty() && VideoSettingsLayout.isInside(mx, my,
                 lay.searchClearX, lay.searchClearY, lay.searchClearSize, lay.searchClearSize)) {
                 this.search = "";
@@ -264,7 +265,7 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
 
     @Override
     public boolean keyPressed(KeyEvent event) {
-        if (event.hasControlDown() && event.key() == 70) {
+        if (event.hasControlDown() && event.key() == InputConstants.KEY_F) {
             this.searchFocused = true;
             return true;
         }
@@ -275,16 +276,16 @@ public class Dx12VideoSettingsScreen extends VideoSettingsScreen {
                 this.scroll = 0;
                 return true;
             }
-            if (event.key() == 259 && !this.search.isEmpty()) {
+            if (event.key() == InputConstants.KEY_BACKSPACE && !this.search.isEmpty()) {
                 this.search = this.search.substring(0, this.search.length() - 1);
                 this.scroll = 0;
                 return true;
             }
-            if (event.key() == 257 || event.key() == 335) {
+            if (event.key() == InputConstants.KEY_RETURN || event.key() == InputConstants.KEY_NUMPADENTER) {
                 this.searchFocused = false;
                 return true;
             }
-        } else if (event.key() == 47) {
+        } else if (event.key() == InputConstants.KEY_SLASH) {
             this.searchFocused = true;
             return true;
         }

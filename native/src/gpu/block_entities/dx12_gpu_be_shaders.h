@@ -24,20 +24,6 @@ struct GpuBeBasis {
     float4 r2;
 };
 
-struct GpuBeMeshDesc {
-    uint baseIndex;
-    uint indexCount;
-    int baseVertex;
-    uint flags;
-};
-
-struct GpuEntityVertexPull {
-    float px, py, pz;
-    float u, v;
-    uint packedNormal;
-    uint _r0, _r1;
-};
-
 cbuffer FrameCB : register(b0) {
     row_major float4x4 viewProj;
     float4 frustumPlanes[6];
@@ -68,7 +54,7 @@ cbuffer DrawConst : register(b1) {
 
 StructuredBuffer<GpuBeInstance> gInstances : register(t0, space0);
 StructuredBuffer<GpuBeBasis> gBases : register(t1, space0);
-StructuredBuffer<GpuBeMeshDesc> gMeshes : register(t2, space0);
+StructuredBuffer<GpuEntityMeshDesc> gMeshes : register(t2, space0);
 StructuredBuffer<float4> gSprites : register(t3, space0);
 StructuredBuffer<GpuEntityVertexPull> gVertexArena : register(t4, space0);
 StructuredBuffer<uint> gIndexArena : register(t5, space0);
@@ -98,33 +84,12 @@ struct VSOut {
     nointerpolation uint instFlags : TEXCOORD5;
 };
 
-float4 unpackTintArgb8(uint c) {
-    return float4(
-        ((c >> 16) & 0xFFu) * (1.0 / 255.0),
-        ((c >>  8) & 0xFFu) * (1.0 / 255.0),
-        (c & 0xFFu)         * (1.0 / 255.0),
-        ((c >> 24) & 0xFFu) * (1.0 / 255.0)
-    );
-}
-
-float3 unpackSnorm8Normal(uint p) {
-    int nx = (int)(p << 24) >> 24;
-    int ny = (int)(p << 16) >> 24;
-    int nz = (int)(p <<  8) >> 24;
-    return float3(
-        max(-1.0, (float)nx * (1.0 / 127.0)),
-        max(-1.0, (float)ny * (1.0 / 127.0)),
-        max(-1.0, (float)nz * (1.0 / 127.0))
-    );
-}
-
 VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     GpuBeInstance inst = gInstances[instOffset + iid];
     uint instIdxCount = (inst.spriteAndIdx >> 16) & 0xFFFFu;
     if (vid >= instIdxCount) {
-        float nanVal = asfloat(0x7fc00000u);
         VSOut o;
-        o.pos = float4(nanVal, nanVal, nanVal, 1.0);
+        o.pos = float4(0.0, 0.0, 0.0, 0.0);
         o.tint = float4(0.0, 0.0, 0.0, 0.0);
         o.uv = float2(0.0, 0.0);
         o.lmUv = float2(0.0, 0.0);
@@ -141,7 +106,7 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     uint lsf = inst.lightSkinFlags;
 
     GpuBeBasis basis = gBases[basisId];
-    GpuBeMeshDesc mesh = gMeshes[meshId];
+    GpuEntityMeshDesc mesh = gMeshes[meshId];
     uint localIdx = gIndexArena[mesh.baseIndex + vid];
     GpuEntityVertexPull v = gVertexArena[(uint)(mesh.baseVertex + (int)localIdx)];
 
@@ -154,22 +119,12 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         dot(basis.r2.xyz, lp) + t.z
     );
 
-    float4 clipPos = mul(float4(relPos, 1.0), viewProj);
     uint biasBucket = inst.biasBucket & 0x7Fu;
     if ((lsf & kInstShulkerLidBias) != 0u && biasBucket == 0u) {
         biasBucket = 16u;
     }
-    if (biasBucket != 0u) {
-        float bias = (float)biasBucket * 2.0e-6;
-        if ((flags & kFrameReverseZ) != 0u) {
-            clipPos.z *= (1.0 - bias);
-        } else {
-            clipPos.z = min(clipPos.z * (1.0 + bias), clipPos.w);
-        }
-    }
-    if ((flags & kFrameFlipY) != 0u) {
-        clipPos.y = -clipPos.y;
-    }
+    float4 clipPos = applyBiasAndFlip(mul(float4(relPos, 1.0), viewProj),
+        biasBucket, flags, kFrameReverseZ, kFrameFlipY);
 
     float3 wn = float3(
         dot(basis.r0.xyz, ln),
@@ -179,24 +134,14 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
     float wnLenSq = dot(wn, wn);
     wn = (wnLenSq > 1e-8) ? (wn * rsqrt(wnLenSq)) : float3(0.0, 1.0, 0.0);
 
-    float entityLight = 1.0;
-    if ((lsf & kInstEmissive) == 0u) {
-        float l0 = max(0.0, dot(wn, lightDir0.xyz));
-        float l1 = max(0.0, dot(wn, lightDir1.xyz));
-        entityLight = min(1.0, (l0 + l1) * 0.6 + 0.4);
-    }
-
+    float entityLight = evalEntityLight(wn, lightDir0.xyz, lightDir1.xyz, (lsf & kInstEmissive) != 0u);
     float2 lm = float2(lsf & 0xFFu, (lsf >> 8) & 0xFFu);
     float2 uv = float2(v.u, v.v);
     if ((lsf & kInstSpriteUv) != 0u) {
         float4 sp = gSprites[spriteId];
         uv = lerp(sp.xy, sp.zw, uv);
     }
-
-    float fogFactor = 0.0;
-    if ((flags & kFrameEnableFog) != 0u && fogEnd > fogStart && fogColor.a > 0.0) {
-        fogFactor = saturate((length(relPos) - fogStart) / (fogEnd - fogStart)) * fogColor.a;
-    }
+    float fogFactor = evalFog(length(relPos), flags, kFrameEnableFog, fogStart, fogEnd, fogColor.a);
 
     uint rawSkin = (lsf >> 16) & 0xFFFu;
     VSOut o;
@@ -223,9 +168,9 @@ float4 shadeBeColor(float4 col, VSOut i) {
 float4 sampleBePoint(uint skinIdx, float2 uv) {
     if (uniformSkin != 0xFFFFFFFFu) {
         uint uIdx = min(uniformSkin, (uint)(BE_SKIN_TEX_SLOTS - 1));
-        return gSkinTex[uIdx].SampleLevel(gPointSampler, uv, 0.0);
+        return sampleSkinPoint(gSkinTex[uIdx], gPointSampler, uv);
     }
-    return gSkinTex[NonUniformResourceIndex(skinIdx)].SampleLevel(gPointSampler, uv, 0.0);
+    return sampleSkinPoint(gSkinTex[NonUniformResourceIndex(skinIdx)], gPointSampler, uv);
 }
 
 float4 PSMainOpaque(VSOut i) : SV_TARGET {

@@ -8,8 +8,6 @@
 
 #include "dx12_device.h"
 #include "dx12_gpu_entities.h"
-#include "dx12_gpu_entities_cull.h"
-#include "dx12_gpu_entities_pose.h"
 
 namespace ge = dx12mc::gpu_entities;
 
@@ -111,6 +109,24 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_unregisterS
     ge::unregisterSkin(skinIndex);
 }
 
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_syncMeshesRange(
+    JNIEnv* env, jclass, jobject buf, jint srcOffset, jint dstStart, jint count) {
+    if (count <= 0) return JNI_TRUE;
+    jlong avail = 0;
+    const uint8_t* ptr = directBufferPtr(env, buf, srcOffset, avail);
+    if (!ptr || avail < static_cast<jlong>(count) * static_cast<jlong>(sizeof(ge::GpuEntityMeshDesc))) return JNI_FALSE;
+    return ge::syncMeshesRange(reinterpret_cast<const ge::GpuEntityMeshDesc*>(ptr), dstStart, count) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_syncSpritesRange(
+    JNIEnv* env, jclass, jobject buf, jint srcOffset, jint dstStart, jint count) {
+    if (count <= 0) return JNI_TRUE;
+    jlong avail = 0;
+    const uint8_t* ptr = directBufferPtr(env, buf, srcOffset, avail);
+    if (!ptr || avail < static_cast<jlong>(count) * static_cast<jlong>(sizeof(ge::GpuEntitySprite))) return JNI_FALSE;
+    return ge::syncSpritesRange(reinterpret_cast<const ge::GpuEntitySprite*>(ptr), dstStart, count) ? JNI_TRUE : JNI_FALSE;
+}
+
 JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_setFrameUniforms(
     JNIEnv* env, jclass, jlong ctx, jobject buf, jint srcOffset) {
     jlong avail = 0;
@@ -163,49 +179,6 @@ JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_getArenaUse
     return static_cast<jint>(ge::getArenaUsedVertices());
 }
 
-JNIEXPORT jboolean JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_uploadStaticSection(
-    JNIEnv* env, jclass, jlong sectionKey, jfloat ox, jfloat oy, jfloat oz, jint passMode,
-    jobject instBuf, jint srcOffset, jint instanceCount) {
-    if (instanceCount <= 0) {
-        ge::removeStaticSection(static_cast<uint64_t>(sectionKey));
-        return JNI_FALSE;
-    }
-    jlong avail = 0;
-    const uint8_t* ptr = directBufferPtr(env, instBuf, srcOffset, avail);
-    if (!ptr) return JNI_FALSE;
-    jlong needed = static_cast<jlong>(instanceCount) * static_cast<jlong>(sizeof(ge::GpuEntityPartInstance));
-    if (avail < needed) return JNI_FALSE;
-    return ge::uploadStaticSection(static_cast<uint64_t>(sectionKey), ox, oy, oz, passMode,
-        reinterpret_cast<const ge::GpuEntityPartInstance*>(ptr), instanceCount) ? JNI_TRUE : JNI_FALSE;
-}
-
-JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_removeStaticSection(
-    JNIEnv*, jclass, jlong sectionKey) {
-    ge::removeStaticSection(static_cast<uint64_t>(sectionKey));
-}
-
-JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_clearStaticSections(
-    JNIEnv*, jclass) {
-    ge::clearStaticSections();
-}
-
-JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_renderStaticSections(
-    JNIEnv*, jclass, jlong ctx, jdouble camX, jdouble camY, jdouble camZ,
-    jlong lightmapViewHandle, jboolean hasDepth, jboolean flipY, jint width, jint height) {
-    ge::renderStaticSections(toCtx(ctx), camX, camY, camZ,
-        toObj(lightmapViewHandle), hasDepth == JNI_TRUE, flipY == JNI_TRUE, width, height);
-}
-
-JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_getStaticSectionCount(
-    JNIEnv*, jclass) {
-    return static_cast<jint>(ge::getStaticSectionCount());
-}
-
-JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_getStaticInstanceCount(
-    JNIEnv*, jclass) {
-    return static_cast<jint>(ge::getStaticInstanceCount());
-}
-
 JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_getLastError(
     JNIEnv* env, jclass) {
     const std::string& err = ge::getLastError();
@@ -234,113 +207,6 @@ JNIEXPORT jint JNICALL Java_com_xgdt_dx12_entity_GpuEntityManager_sortTranslucen
         &alreadySorted);
     if (!ok) return -1;
     return alreadySorted ? 0 : 1;
-}
-
-JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_evalPartPoseBatch(
-    JNIEnv* env, jclass,
-    jobject rootsBuf, jint rootOff, jint rootCount,
-    jobject cmdsBuf, jint cmdOff, jint cmdCount,
-    jobject outInstBuf, jint outOff, jint outCap,
-    jboolean useTrigCache) {
-    if (rootCount < 0 || cmdCount < 0 || outCap < 0) return -1;
-    if (cmdCount == 0) return 0;
-
-    jlong rootsAvail = 0, cmdsAvail = 0, outAvail = 0;
-    const uint8_t* rootsPtr = (rootCount > 0) ? directBufferPtr(env, rootsBuf, rootOff, rootsAvail) : nullptr;
-    if (rootCount > 0 && (!rootsPtr || rootsAvail < static_cast<jlong>(rootCount) * 12LL * static_cast<jlong>(sizeof(float)))) {
-        return -1;
-    }
-    const uint8_t* cmdsPtr = directBufferPtr(env, cmdsBuf, cmdOff, cmdsAvail);
-    if (!cmdsPtr || cmdsAvail < static_cast<jlong>(cmdCount) * static_cast<jlong>(sizeof(ge::GpuPartPoseCmd))) {
-        return -1;
-    }
-    const uint8_t* outPtr = (outCap > 0) ? directBufferPtr(env, outInstBuf, outOff, outAvail) : nullptr;
-    if (outCap > 0 && (!outPtr || outAvail < static_cast<jlong>(outCap) * static_cast<jlong>(sizeof(ge::GpuEntityPartInstance)))) {
-        return -1;
-    }
-
-    thread_local ge::PoseEvalScratch scratch;
-    const float* roots = reinterpret_cast<const float*>(rootsPtr);
-    const ge::GpuPartPoseCmd* cmds = reinterpret_cast<const ge::GpuPartPoseCmd*>(cmdsPtr);
-    ge::GpuEntityPartInstance* outInst = reinterpret_cast<ge::GpuEntityPartInstance*>(const_cast<uint8_t*>(outPtr));
-    return static_cast<jint>(useTrigCache == JNI_TRUE
-        ? ge::evalPartPoseBatchCached(roots, rootCount, cmds, cmdCount, outInst, outCap, scratch, nullptr)
-        : ge::evalPartPoseBatch(roots, rootCount, cmds, cmdCount, outInst, outCap, scratch));
-}
-
-JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_renderPoseBatch(
-    JNIEnv* env, jclass, jlong ctx, jint passMode,
-    jobject rootsBuf, jint rootOff, jint rootCount,
-    jobject cmdsBuf, jint cmdOff, jint cmdCount,
-    jlong lightmapViewHandle, jboolean hasDepth, jboolean flipY, jint width, jint height,
-    jboolean useTrigCache) {
-    if (rootCount < 0 || cmdCount < 0) return -1;
-    if (cmdCount == 0) return 0;
-
-    jlong rootsAvail = 0, cmdsAvail = 0;
-    const uint8_t* rootsPtr = (rootCount > 0) ? directBufferPtr(env, rootsBuf, rootOff, rootsAvail) : nullptr;
-    if (rootCount > 0 && (!rootsPtr || rootsAvail < static_cast<jlong>(rootCount) * 12LL * static_cast<jlong>(sizeof(float)))) {
-        return -1;
-    }
-    const uint8_t* cmdsPtr = directBufferPtr(env, cmdsBuf, cmdOff, cmdsAvail);
-    if (!cmdsPtr || cmdsAvail < static_cast<jlong>(cmdCount) * static_cast<jlong>(sizeof(ge::GpuPartPoseCmd))) {
-        return -1;
-    }
-
-    thread_local ge::PoseEvalScratch scratch;
-    thread_local std::vector<ge::GpuEntityPartInstance> instBuf;
-    if (static_cast<int>(instBuf.size()) < cmdCount) {
-        instBuf.resize(static_cast<size_t>(cmdCount));
-    }
-
-    const float* roots = reinterpret_cast<const float*>(rootsPtr);
-    const ge::GpuPartPoseCmd* cmds = reinterpret_cast<const ge::GpuPartPoseCmd*>(cmdsPtr);
-    int emitted = useTrigCache == JNI_TRUE
-        ? ge::evalPartPoseBatchCached(roots, rootCount, cmds, cmdCount, instBuf.data(), cmdCount, scratch, nullptr)
-        : ge::evalPartPoseBatch(roots, rootCount, cmds, cmdCount, instBuf.data(), cmdCount, scratch);
-    if (emitted <= 0) return static_cast<jint>(emitted);
-
-    if (passMode == ge::kPassTranslucent && emitted > 1) {
-        size_t bytes = static_cast<size_t>(emitted) * sizeof(ge::GpuEntityPartInstance);
-        uint8_t* raw = reinterpret_cast<uint8_t*>(instBuf.data());
-        ge::sortTranslucentBackToFront(raw, bytes, raw, bytes, emitted, nullptr);
-    }
-
-    ge::renderParts(toCtx(ctx), passMode, instBuf.data(), emitted,
-        toObj(lightmapViewHandle), hasDepth == JNI_TRUE, flipY == JNI_TRUE, width, height);
-    return static_cast<jint>(emitted);
-}
-
-JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_cullEntitiesBatch(
-    JNIEnv* env, jclass,
-    jobject inputsBuf, jint inputOff, jint count,
-    jdouble camX, jdouble camY, jdouble camZ,
-    jobject frustumBuf, jint frustumOff,
-    jfloat inflate, jfloat renderDistBlocks,
-    jobject outVisibleBuf, jint outOff) {
-    if (count < 0) return -1;
-    if (count == 0) return 0;
-
-    jlong inAvail = 0, frustumAvail = 0, outAvail = 0;
-    const uint8_t* inPtr = directBufferPtr(env, inputsBuf, inputOff, inAvail);
-    if (!inPtr || inAvail < static_cast<jlong>(count) * static_cast<jlong>(sizeof(ge::EntityCullInput))) {
-        return -1;
-    }
-    const uint8_t* frustumPtr = directBufferPtr(env, frustumBuf, frustumOff, frustumAvail);
-    if (!frustumPtr || frustumAvail < static_cast<jlong>(sizeof(ge::CullFrustumPlanes))) {
-        return -1;
-    }
-    const uint8_t* outPtr = directBufferPtr(env, outVisibleBuf, outOff, outAvail);
-    if (!outPtr || outAvail < static_cast<jlong>(count)) {
-        return -1;
-    }
-
-    ge::CullFrustumPlanes planes{};
-    std::memcpy(&planes, frustumPtr, sizeof(ge::CullFrustumPlanes));
-    return static_cast<jint>(ge::cullEntitiesBatch(
-        reinterpret_cast<const ge::EntityCullInput*>(inPtr), count,
-        camX, camY, camZ, planes, inflate, renderDistBlocks,
-        const_cast<uint8_t*>(outPtr)));
 }
 
 }  // extern "C"

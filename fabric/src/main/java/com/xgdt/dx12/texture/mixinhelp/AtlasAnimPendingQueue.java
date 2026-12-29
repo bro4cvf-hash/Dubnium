@@ -36,7 +36,7 @@ final class AtlasAnimPendingQueue {
         if (b == null || !b.active) {
             return;
         }
-        if (b.isValid()) {
+        if (b.isValid() && b.cacheGen == Dx12GpuAnimTexNative.getCacheGeneration()) {
             dispatchRange(encoder, b, b.cursor, b.total);
         }
         b.clear();

@@ -14,39 +14,28 @@ namespace dx12mc::gpu_be {
 
 namespace {
 
-void writeBufSrv(ID3D12Device* dev, ID3D12Resource* res, UINT count, UINT stride,
-                 D3D12_CPU_DESCRIPTOR_HANDLE dst) {
-    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
-    d.Format = DXGI_FORMAT_UNKNOWN;
-    d.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    d.Buffer.NumElements = count;
-    d.Buffer.StructureByteStride = stride;
-    dev->CreateShaderResourceView(res, &d, dst);
-}
+using gpu_d3d::writeStructuredBufSrv;
 
 void ensureStaticDescriptorsLocked(ID3D12Device* dev, UINT slot, const gpu_entities::SharedArenaInfo& arena) {
     if (!gState.staticDescsWritten[slot]) {
-        writeBufSrv(dev, gState.instanceBuf.Get(), (UINT)gState.maxInstances, sizeof(GpuBeInstance), descCpu(slot, kDescGfxInstances));
-        writeBufSrv(dev, gState.basisBuf.Get(), (UINT)kMaxBases, sizeof(GpuBeBasis), descCpu(slot, kDescGfxBases));
-        writeBufSrv(dev, gState.meshBuf.Get(), (UINT)kMaxMeshes, sizeof(GpuBeMeshDesc), descCpu(slot, kDescGfxMeshes));
-        writeBufSrv(dev, gState.spriteBuf.Get(), (UINT)kMaxSprites, sizeof(GpuBeSprite), descCpu(slot, kDescGfxSprites));
-        writeBufSrv(dev, gState.sectionBuf.Get(), (UINT)gState.maxDrawRanges, sizeof(GpuBeSectionDesc), descCpu(slot, kDescCullSections));
+        writeStructuredBufSrv(dev, gState.instanceBuf.Get(), (UINT)gState.maxInstances, sizeof(GpuBeInstance), descCpu(slot, kDescGfxInstances));
+        writeStructuredBufSrv(dev, gState.basisBuf.Get(), (UINT)kMaxBases, sizeof(GpuBeBasis), descCpu(slot, kDescGfxBases));
+        writeStructuredBufSrv(dev, gState.sectionBuf.Get(), (UINT)gState.maxDrawRanges, sizeof(GpuBeSectionDesc), descCpu(slot, kDescCullSections));
 
-        D3D12_UNORDERED_ACCESS_VIEW_DESC argsUav{};
-        argsUav.Format = DXGI_FORMAT_UNKNOWN;
-        argsUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        argsUav.Buffer.NumElements = static_cast<UINT>(kBePassCount * gState.maxDrawRanges);
-        argsUav.Buffer.StructureByteStride = sizeof(GpuBeDrawCmd);
-        dev->CreateUnorderedAccessView(gState.indirectArgsBuf.Get(), nullptr, &argsUav, descCpu(slot, kDescCullArgsUav));
-
-        D3D12_UNORDERED_ACCESS_VIEW_DESC cntUav{};
-        cntUav.Format = DXGI_FORMAT_R32_TYPELESS;
-        cntUav.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
-        cntUav.Buffer.NumElements = kCountBufferBytes / 4u;
-        cntUav.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
-        dev->CreateUnorderedAccessView(gState.countsBuf.Get(), nullptr, &cntUav, descCpu(slot, kDescCullCntUav));
+        gpu_d3d::writeStructuredBufUav(dev, gState.indirectArgsBuf.Get(),
+            static_cast<UINT>(kBePassCount * gState.maxDrawRanges), sizeof(GpuBeDrawCmd),
+            descCpu(slot, kDescCullArgsUav));
+        gpu_d3d::writeRawBufUav(dev, gState.countsBuf.Get(), kCountBufferBytes / 4u,
+            descCpu(slot, kDescCullCntUav));
         gState.staticDescsWritten[slot] = true;
+    }
+    if (arena.meshBuf && gState.cachedMeshBuf[slot] != arena.meshBuf) {
+        writeStructuredBufSrv(dev, arena.meshBuf, (UINT)arena.maxMeshes, sizeof(gpu_entities::GpuEntityMeshDesc), descCpu(slot, kDescGfxMeshes));
+        gState.cachedMeshBuf[slot] = arena.meshBuf;
+    }
+    if (arena.spriteBuf && gState.cachedSpriteBuf[slot] != arena.spriteBuf) {
+        writeBufSrv(dev, arena.spriteBuf, (UINT)arena.maxSprites, sizeof(gpu_entities::GpuEntitySprite), descCpu(slot, kDescGfxSprites));
+        gState.cachedSpriteBuf[slot] = arena.spriteBuf;
     }
     if (arena.vertexArena && gState.cachedVertArena[slot] != arena.vertexArena) {
         writeBufSrv(dev, arena.vertexArena, (UINT)arena.maxVertices, sizeof(gpu_entities::GpuEntityVertex), descCpu(slot, kDescGfxVertArena));
@@ -160,7 +149,8 @@ bool prepareAndCull(CommandContext* ctx,
                     float maxDistBlocks) {
     if (!ctx || !ctx->commandList || ctx->inRenderPass || !gState.readyAtomic.load(std::memory_order_acquire)) return false;
     gpu_entities::SharedArenaInfo arena = gpu_entities::getSharedArenaInfo();
-    if (!arena.ready || !arena.vertexArena || !arena.indexArena) return false;
+    if (!arena.ready || !arena.vertexArena || !arena.indexArena || !arena.meshBuf || !arena.spriteBuf) return false;
+    gpu_entities::flushMeshUploads(ctx);
     gpu_entities::prepareExternalRead(ctx);
 
     ID3D12GraphicsCommandList* list = ctx->commandList;

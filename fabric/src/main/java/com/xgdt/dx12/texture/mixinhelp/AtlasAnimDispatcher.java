@@ -1,15 +1,12 @@
 package com.xgdt.dx12.texture.mixinhelp;
 
-import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuAnimTexNative;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
-import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.texture.GpuAnimTexConfig;
-import it.unimi.dsi.fastutil.ints.Int2ObjectMap;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.List;
@@ -26,6 +23,10 @@ public final class AtlasAnimDispatcher {
 
     private static final int UPDATE_STRUCT_BYTES = 48;
     private static final int MIN_DIRTY_FOR_GPU = Math.max(1, Integer.getInteger("dx12.gpuAnimTexMinDirty", 1));
+    // Default true: MinecraftClientTickProfMixin drains AtlasAnimPendingQueue on every unpaused
+    // renderFrame HEAD while Batch.isValid() and cacheGen checks guard atlasTex lifetime and reloads.
+    private static final boolean DEFER_SLICE_0 =
+        Boolean.parseBoolean(System.getProperty("dx12.animDeferSlice0", "true"));
 
     private static boolean nativeInitAttempted;
     private static boolean errorLogged;
@@ -82,6 +83,7 @@ public final class AtlasAnimDispatcher {
             return false;
         }
         if (mips <= 0) {
+            // Defensive guard for uninitialized atlases only (mipmapLevels: 0 still has mipLevelCount == 1).
             return true;
         }
 
@@ -99,15 +101,27 @@ public final class AtlasAnimDispatcher {
             int staggerFrames = AnimTexStagger.DEFAULT_FRAMES;
             AtlasAnimPendingQueue.flushExistingForCache(encoder, cache);
             if (!AnimTexStagger.shouldStagger(outIdx, staggerFrames)) {
+                if (DEFER_SLICE_0) {
+                    AtlasAnimPendingQueue.enqueue(
+                        cache, atlasTex, Dx12GpuAnimTexNative.getCacheGeneration(),
+                        mips, outIdx, 0, outIdx,
+                        srcASlots, srcBSlots, dstX, dstY, dstW, dstH, dstPad, flags, blends,
+                        interpOrder, lastInterpCount, stepOrder, lastStepCount);
+                    return true;
+                }
                 return dispatchMipsRange(encoder, atlasTex.handle(), mips, 0, outIdx);
             }
             int sliceSize = AnimTexStagger.computeSliceCount(outIdx, staggerFrames);
-            if (!dispatchMipsRange(encoder, atlasTex.handle(), mips, 0, sliceSize)) {
-                return false;
+            int startCursor = 0;
+            if (!DEFER_SLICE_0) {
+                if (!dispatchMipsRange(encoder, atlasTex.handle(), mips, 0, sliceSize)) {
+                    return false;
+                }
+                startCursor = sliceSize;
             }
             AtlasAnimPendingQueue.enqueue(
                 cache, atlasTex, Dx12GpuAnimTexNative.getCacheGeneration(),
-                mips, outIdx, sliceSize, sliceSize,
+                mips, outIdx, startCursor, sliceSize,
                 srcASlots, srcBSlots, dstX, dstY, dstW, dstH, dstPad, flags, blends,
                 interpOrder, lastInterpCount, stepOrder, lastStepCount);
             return true;
@@ -134,6 +148,8 @@ public final class AtlasAnimDispatcher {
         int[] cachedX = null, cachedY = null, cachedW = null, cachedH = null, cachedPad = null;
         boolean[] cachedValid = null, cachedInterp = null;
         Identifier[] cachedIds = null;
+        AtlasAnimFrameCache frameCache = cache.frameCache;
+        int[] frameOffsets = null, frameCounts = null, frameTimes = null;
 
         // Single pass over states: lazily sync cache generation on first dirty sprite and
         // partition interpolated vs step indices into reusable scratch arrays.
@@ -155,6 +171,9 @@ public final class AtlasAnimDispatcher {
                 cachedValid = cache.spriteValid;
                 cachedInterp = cache.spriteInterp;
                 cachedIds = cache.spriteIds;
+                frameOffsets = frameCache.frameOffsets;
+                frameCounts = frameCache.frameCounts;
+                frameTimes = frameCache.frameTimes;
             }
             if (!cachedValid[i]) {
                 return -1;
@@ -162,28 +181,17 @@ public final class AtlasAnimDispatcher {
             if (animFilter != null && cachedIds[i] != null && !animFilter.test(cachedIds[i])) {
                 continue;
             }
-            Object animInfo = AnimTexHandles.VH_STATE_ANIM_INFO.get(state);
-            @SuppressWarnings("unchecked")
-            List<Object> frames = (List<Object>) AnimTexHandles.VH_ANIM_FRAMES.get(animInfo);
-            if (frames == null || frames.isEmpty()) {
+            int frameCount = frameCounts[i];
+            if (frameCount == 0) {
                 continue;
             }
             int frameIdx = (int) AnimTexHandles.VH_STATE_FRAME.get(state);
             int subFrame = (int) AnimTexHandles.VH_STATE_SUB_FRAME.get(state);
-            if (frameIdx < 0 || frameIdx >= frames.size()) {
+            if (frameIdx < 0 || frameIdx >= frameCount) {
                 return -1;
             }
-            @SuppressWarnings("unchecked")
-            Int2ObjectMap<GpuTextureView> texMap =
-                (Int2ObjectMap<GpuTextureView>) AnimTexHandles.VH_STATE_FRAME_TEXTURES.get(state);
-            if (texMap == null) {
-                return -1;
-            }
-
-            Object curFrame = frames.get(frameIdx);
-            int curIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(curFrame);
-            int curTime = (int) AnimTexHandles.VH_FRAME_TIME.get(curFrame);
-            int slotA = resolveViewSlot(cache, texMap.get(curIndex));
+            int flatA = frameOffsets[i] + frameIdx;
+            int slotA = frameCache.resolveSlot(cache, state, flatA);
             if (slotA < 0) {
                 return -1;
             }
@@ -193,12 +201,12 @@ public final class AtlasAnimDispatcher {
             int flag = 0;
             float blend = 0.0f;
             if (isInterp) {
-                Object nextFrame = frames.get((frameIdx + 1) % frames.size());
-                int nextIndex = (int) AnimTexHandles.VH_FRAME_INDEX.get(nextFrame);
-                slotB = resolveViewSlot(cache, texMap.get(nextIndex));
+                int nextIdx = (frameIdx + 1) < frameCount ? (frameIdx + 1) : 0;
+                slotB = frameCache.resolveSlot(cache, state, frameOffsets[i] + nextIdx);
                 if (slotB < 0) {
                     return -1;
                 }
+                int curTime = frameTimes[flatA];
                 flag = 1;
                 blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
                 interpOrder[interpCount++] = outIdx;
@@ -224,13 +232,6 @@ public final class AtlasAnimDispatcher {
 
     private static int lastInterpCount;
     private static int lastStepCount;
-
-    private static int resolveViewSlot(AtlasAnimCache cache, GpuTextureView view) {
-        if (!(view instanceof Dx12GpuTextureView dxView) || dxView.isClosed() || dxView.handle() == 0L) {
-            return -1;
-        }
-        return cache.resolveFrameSlot(dxView.handle());
-    }
 
     /** Drains one staggered slice per pending atlas (call before any render pass is active). */
     public static void drainPendingStaggered() {

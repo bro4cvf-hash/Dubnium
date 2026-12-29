@@ -38,11 +38,11 @@ bool sortTranslucentBackToFront(const uint8_t* src, size_t srcByteCap,
     if (outAlreadySorted) *outAlreadySorted = false;
     if (count < 0 || !src || !dst) return false;
 
-    constexpr size_t kRecordBytes = sizeof(GpuEntityPartInstance);
-    static_assert(kRecordBytes == 96, "GpuEntityPartInstance must be 96 bytes");
-    static_assert(offsetof(GpuEntityPartInstance, m03) == 12, "m03 offset must be 12");
-    static_assert(offsetof(GpuEntityPartInstance, m13) == 28, "m13 offset must be 28");
-    static_assert(offsetof(GpuEntityPartInstance, m23) == 44, "m23 offset must be 44");
+    constexpr size_t kRecordBytes = sizeof(GpuDynamicPartInstance);
+    static_assert(kRecordBytes == 64, "GpuDynamicPartInstance must be 64 bytes");
+    static_assert(offsetof(GpuDynamicPartInstance, m03) == 12, "m03 offset must be 12");
+    static_assert(offsetof(GpuDynamicPartInstance, m13) == 28, "m13 offset must be 28");
+    static_assert(offsetof(GpuDynamicPartInstance, m23) == 44, "m23 offset must be 44");
 
     if (static_cast<size_t>(count) > std::numeric_limits<size_t>::max() / kRecordBytes) {
         return false;

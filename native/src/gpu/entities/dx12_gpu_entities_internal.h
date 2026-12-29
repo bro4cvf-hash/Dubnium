@@ -29,7 +29,6 @@ inline constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB
 inline constexpr UINT kBindlessSkinCount = kMaxBindlessSkins;  // 4096 [0..4095]
 inline constexpr UINT kTier1SkinSlots = 128u;  // D3D12 Tier 1 max SRVs per table (space1)
 inline constexpr UINT kMaxFramePasses = 16;  // disjoint descriptor blocks per frame slot
-inline constexpr UINT kStaticPassIdx = kMaxFramePasses - 1;  // reserved exclusively for staticInstanceBuf SRV
 inline constexpr UINT kMaxFrameCbvSlots = 32;  // disjoint 256B FrameCB blocks per frame slot (Root CBV, not drawHeap)
 inline constexpr UINT kFrameDescStride = 8;  // per pass block: t0..t5 + headroom
 inline constexpr UINT kFrameDescCount = kFrameSlots * kMaxFramePasses * kFrameDescStride;  // 512
@@ -44,6 +43,8 @@ inline constexpr UINT kDescShadowInsts   = 2;  // t2, space0 (VS)
 inline constexpr UINT kDescShadowTex     = 3;  // t3, space0 (PS)
 inline constexpr UINT kDescVertexArena   = 4;  // t4, space0 (VS vertex-pulling SRV)
 inline constexpr UINT kDescIndexArena    = 5;  // t5, space0 (VS vertex-pulling SRV)
+inline constexpr UINT kDescMeshes        = 6;  // t6, space0 (shared GpuEntityMeshDesc[4096])
+inline constexpr UINT kDescSprites       = 7;  // t7, space0 (shared GpuEntitySprite[4096])
 
 // Combined read states so vertex-pulling (SRV) and ExecuteIndirect (IA) share zero barriers.
 inline constexpr D3D12_RESOURCE_STATES kVertexArenaReadState =
@@ -102,15 +103,6 @@ struct DeferredSkinFree {
     uint64_t fenceValue = 0;
 };
 
-struct StaticSection {
-    uint64_t sectionKey = 0;
-    float ox = 0.0f, oy = 0.0f, oz = 0.0f;
-    int passMode = kPassOpaque;
-    int gpuOffset = 0;
-    int count = 0;
-    uint32_t maxIdxCount = 0;
-};
-
 struct State {
     std::mutex mutex;
     bool ready = false;
@@ -130,9 +122,12 @@ struct State {
     std::vector<DeferredRangeFree> idxDeferredFrees;
     int usedIndices = 0;
 
-    // Persistent GPU geometry arena
+    // Persistent GPU geometry arena + shared mesh/sprite tables
     ComPtr<ID3D12Resource> vertexArena;
     ComPtr<ID3D12Resource> indexArena;
+    ComPtr<ID3D12Resource> meshBuf;
+    ComPtr<ID3D12Resource> spriteBuf;
+    std::vector<GpuEntityMeshDesc> meshDescs;
     D3D12_GPU_VIRTUAL_ADDRESS vertexArenaGpuVa = 0;
     D3D12_GPU_VIRTUAL_ADDRESS indexArenaGpuVa = 0;
 
@@ -189,6 +184,8 @@ struct State {
     UINT frameDescCursor[kFrameSlots] = {};
     D3D12_RESOURCE_STATES vertexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES indexState = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES meshState = D3D12_RESOURCE_STATE_COMMON;
+    D3D12_RESOURCE_STATES spriteState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES whiteTexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES shadowIdxState = D3D12_RESOURCE_STATE_COMMON;
 
@@ -207,21 +204,9 @@ struct State {
     std::vector<int> pendingSkinTransitions;
     int activeSkinCount = 0;
 
-    // Persistent DEFAULT VRAM arena for static closed block entities (chests/shulkers)
-    ComPtr<ID3D12Resource> staticInstanceBuf;
-    D3D12_RESOURCE_STATES staticInstanceState = D3D12_RESOURCE_STATE_COMMON;
-    std::vector<FreeBlock> staticFreeList;
-    std::vector<DeferredRangeFree> staticDeferredFrees;
-    int staticUsedInstances = 0;
-    int maxStaticInstances = 262144;
-    std::unordered_map<uint64_t, StaticSection> staticSections;
-    std::atomic<uint32_t> staticSectionCount{0};
-    ID3D12Resource* cachedStaticSrvBuf[kFrameSlots] = {};
-
     // Root signature, CommandSignature & PSOs
     std::atomic<bool> tier1Mode{false};
     UINT maxSkinSlots = kBindlessSkinCount;  // 4096 on Tier 2+, 128 on Tier 1
-    bool useUnivRootSig = false;
     bool useBindlessHeap = false;
     bool useSharedWhiteTex = false;
     ComPtr<ID3D12RootSignature> rootSig;
@@ -270,9 +255,6 @@ void writeFrameBufferSrvsLocked(ID3D12Device* dev, UINT slot, UINT passIdx);
 void appendPendingSkinTransitionsLocked(CommandContext* ctx,
     D3D12_RESOURCE_BARRIER* barriers, UINT& bCount, UINT maxBarriers);
 
-void shutdownStaticSectionsLocked();
-
-bool createEntityRootSignatureLocked(ID3D12Device* dev);
 bool createRootSigAndPipelines(ID3D12Device* dev);
 bool renderPartsTier1IfNeeded(CommandContext* ctx, int passMode,
     const GpuEntityPartInstance* instances, int instanceCount,

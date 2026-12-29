@@ -66,6 +66,7 @@
         "LightmapSkipMixin",
         "SignTextCullingMixin",
         "StagedVertexBufferPerfMixin",
+        "StagedVertexBufferPoolMixin",
         "FontAsciiFastMixin",
         "StringWidthCacheMixin",
         "FormattedBidiAsciiMixin",
@@ -202,7 +203,8 @@
         "PalettedStorageAccessors$SingleValuePaletteAccessor",
         "PalettedContainerFastMixin",
         "EntityShouldRenderFastMixin",
-        "ClientLevelEntityTickProfMixin"
+        "ClientLevelEntityTickProfMixin",
+        "SoundEngineDeviceThrottleMixin"
     ],
     "injectors": {
         "defaultRequire": 1

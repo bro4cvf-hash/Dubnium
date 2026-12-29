@@ -111,12 +111,20 @@ void renderThreadFinishFrame(
         (unsigned long long)gCtx.queueFenceValue, bbIdx,
         (int)dlssHandledPresent, (int)fgHandledPresent);
     if (!dlssHandledPresent && !fgHandledPresent) {
-        const double tPresentStart = nowMs();
+        const double tPresentStart = sProf ? nowMs() : 0.0;
+        const ULONGLONG tPresentStartTick = sProf ? 0ULL : GetTickCount64();
         presentSurface(s ? s : getActiveSurface(), bbIdx);
-        const double presentElapsedMs = nowMs() - tPresentStart;
+        double presentElapsedMs = 0.0;
+        ULONGLONG nowTick = 0ULL;
+        if (sProf) {
+            presentElapsedMs = nowMs() - tPresentStart;
+        } else {
+            nowTick = GetTickCount64();
+            presentElapsedMs = (double)(nowTick - tPresentStartTick);
+        }
         if (presentElapsedMs > 50.0) {
             static std::atomic<ULONGLONG> sLastSlowPresentLogMs{0};
-            const ULONGLONG now = GetTickCount64();
+            const ULONGLONG now = sProf ? GetTickCount64() : nowTick;
             ULONGLONG prev = sLastSlowPresentLogMs.load(std::memory_order_relaxed);
             if (now - prev >= 2000 && sLastSlowPresentLogMs.compare_exchange_strong(prev, now)) {
                 const UINT64 qf = gCtx.queueFenceValue.load(std::memory_order_relaxed);

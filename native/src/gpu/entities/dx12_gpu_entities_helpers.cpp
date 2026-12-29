@@ -80,9 +80,10 @@ void syncCommandListGeneration(CommandContext* ctx) {
         gState.lastCmdSlot = ctx->currentListSlot;
         gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
         gState.indexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.meshState = D3D12_RESOURCE_STATE_COMMON;
+        gState.spriteState = D3D12_RESOURCE_STATE_COMMON;
         gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
         gState.shadowIdxState = D3D12_RESOURCE_STATE_COMMON;
-        gState.staticInstanceState = D3D12_RESOURCE_STATE_COMMON;
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
         gState.partInstanceCursor[slot] = 0;
@@ -279,13 +280,13 @@ bool renderPartsTier1IfNeeded(CommandContext* ctx, int passMode,
     }
     bool needsSplit = false;
     for (int i = 0; i < instanceCount; ++i) {
-        if (instances[i].skinIndex >= kTier1SkinSlots) { needsSplit = true; break; }
+        if ((instances[i].skinFlagsBias & kSkinIndexMask) >= kTier1SkinSlots) { needsSplit = true; break; }
     }
     if (!needsSplit) return false;
     static bool sWarnedOob = false;
     std::vector<UINT> windows;
     for (int i = 0; i < instanceCount; ++i) {
-        UINT raw = instances[i].skinIndex;
+        UINT raw = instances[i].skinFlagsBias & kSkinIndexMask;
         UINT win = (raw < maxSlots) ? (raw & ~(kTier1SkinSlots - 1u)) : 0u;
         if (raw >= maxSlots && !sWarnedOob) {
             sWarnedOob = true;
@@ -293,16 +294,17 @@ bool renderPartsTier1IfNeeded(CommandContext* ctx, int passMode,
         }
         if (std::find(windows.begin(), windows.end(), win) == windows.end()) windows.push_back(win);
     }
-    std::vector<GpuEntityPartInstance> chunk;
+    std::vector<GpuDynamicPartInstance> chunk;
     chunk.reserve(static_cast<size_t>(instanceCount));
     for (UINT win : windows) {
         chunk.clear();
         for (int i = 0; i < instanceCount; ++i) {
-            UINT raw = instances[i].skinIndex;
+            UINT raw = instances[i].skinFlagsBias & kSkinIndexMask;
             UINT instWin = (raw < maxSlots) ? (raw & ~(kTier1SkinSlots - 1u)) : 0u;
             if (instWin != win) continue;
-            GpuEntityPartInstance inst = instances[i];
-            inst.skinIndex = (raw < maxSlots) ? (raw & (kTier1SkinSlots - 1u)) : 0u;
+            GpuDynamicPartInstance inst = instances[i];
+            UINT mapped = (raw < maxSlots) ? (raw & (kTier1SkinSlots - 1u)) : 0u;
+            inst.skinFlagsBias = (inst.skinFlagsBias & ~kSkinIndexMask) | mapped;
             chunk.push_back(inst);
         }
         if (!chunk.empty()) {

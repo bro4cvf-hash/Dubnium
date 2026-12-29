@@ -12,22 +12,14 @@ inline const char* kEntityShaderSrc = R"(
 #ifndef ENTITY_SKIN_TEX_SLOTS
 #define ENTITY_SKIN_TEX_SLOTS 4096
 #endif
-struct GpuEntityPartInstance {
+struct GpuDynamicPartInstance {
     float4 m0;
     float4 m1;
     float4 m2;
     uint tintColor;
     uint lightOverlay;
-    uint skinIndex;
-    uint flags;
-    uint baseIndex;
-    uint indexCount;
-    int baseVertex;
-    float uvU0;
-    float uvV0;
-    float uvU1;
-    float uvV1;
-    uint entityBiasBucket;
+    uint skinFlagsBias; // skinIndex[0..11] | flags[12..23] | biasBucket[24..30] | 0[31]
+    uint meshAndSprite; // meshId[0..15] | spriteId[16..31]
 };
 
 cbuffer FrameCB : register(b0) {
@@ -52,21 +44,12 @@ cbuffer DrawConst : register(b1) {
     float secDz;
 };
 
-struct GpuEntityVertexPull {
-    float px;
-    float py;
-    float pz;
-    float u;
-    float v;
-    uint packedNormal;
-    uint _r0;
-    uint _r1;
-};
-
-StructuredBuffer<GpuEntityPartInstance> gPartInstances : register(t0, space0);
+StructuredBuffer<GpuDynamicPartInstance> gPartInstances : register(t0, space0);
 Texture2D gLightmap : register(t1, space0);
 StructuredBuffer<GpuEntityVertexPull> gVertexArena : register(t4, space0);
 StructuredBuffer<uint> gIndexArena : register(t5, space0);
+StructuredBuffer<GpuEntityMeshDesc> gMeshes : register(t6, space0);
+StructuredBuffer<float4> gSprites : register(t7, space0);
 Texture2D gSkinTex[ENTITY_SKIN_TEX_SLOTS] : register(t0, space1);
 
 SamplerState gPointSampler  : register(s0);
@@ -100,51 +83,22 @@ struct VSOut {
     nointerpolation float4 ovOverlay : TEXCOORD6;
 };
 
-// MC 26.2 submit.tintedColor() is ARGB8 (0xAARRGGBB).
-float4 unpackTintArgb8(uint c) {
-    return float4(
-        ((c >> 16) & 0xFFu) * (1.0 / 255.0),
-        ((c >>  8) & 0xFFu) * (1.0 / 255.0),
-        (c & 0xFFu)         * (1.0 / 255.0),
-        ((c >> 24) & 0xFFu) * (1.0 / 255.0)
-    );
-}
-
-float3 unpackSnorm8Normal(uint p) {
-    int nx = (int)(p << 24) >> 24;
-    int ny = (int)(p << 16) >> 24;
-    int nz = (int)(p <<  8) >> 24;
-    return float3(
-        max(-1.0, (float)nx * (1.0 / 127.0)),
-        max(-1.0, (float)ny * (1.0 / 127.0)),
-        max(-1.0, (float)nz * (1.0 / 127.0))
-    );
-}
-
-VSOut evalEntityVertex(GpuEntityPartInstance inst, float3 lp, float2 uv, float3 ln) {
+VSOut evalEntityVertex(GpuDynamicPartInstance inst, float3 lp, float2 uv, float3 ln) {
     VSOut o;
+    uint skinIndex  = inst.skinFlagsBias & 0xFFFu;
+    uint instFlags  = (inst.skinFlagsBias >> 12) & 0xFFFu;
+    uint biasBucket = (inst.skinFlagsBias >> 24) & 0x7Fu;
+    uint spriteId   = (inst.meshAndSprite >> 16) & 0xFFFFu;
+
     float3 relPos = float3(
         dot(inst.m0.xyz, lp) + inst.m0.w,
         dot(inst.m1.xyz, lp) + inst.m1.w,
         dot(inst.m2.xyz, lp) + inst.m2.w
     );
 
-    float4 clipPos = mul(float4(relPos, 1.0), viewProj);
-    uint biasBucket = inst.entityBiasBucket & 0x7Fu;
-    if (biasBucket != 0u) {
-        // Deterministic per-entity clip-Z tie-breaker (1..127 * 2e-6, max 0.0254%).
-        // Shared across every layer of an entity (body, wool, armor, eyes, EQUAL glint)
-        // to eliminate coplanar Z-fighting when overlapping identical-height mobs (e.g. sheep).
-        float bias = (float)biasBucket * 2.0e-6;
-        if ((asuint(flagsRaw) & kFrameReverseZ) != 0u) {
-            clipPos.z *= (1.0 - bias);
-        } else {
-            clipPos.z = min(clipPos.z * (1.0 + bias), clipPos.w);
-        }
-    }
-    if ((asuint(flagsRaw) & kFrameFlipY) != 0u) {
-        clipPos.y = -clipPos.y;
-    }
+    uint fFlags = asuint(flagsRaw);
+    float4 clipPos = applyBiasAndFlip(mul(float4(relPos, 1.0), viewProj),
+        biasBucket, fFlags, kFrameReverseZ, kFrameFlipY);
 
     float3 wn = float3(
         dot(inst.m0.xyz, ln),
@@ -154,64 +108,44 @@ VSOut evalEntityVertex(GpuEntityPartInstance inst, float3 lp, float2 uv, float3 
     float wnLenSq = dot(wn, wn);
     wn = (wnLenSq > 1e-8) ? (wn * rsqrt(wnLenSq)) : float3(0.0, 1.0, 0.0);
 
-    float entityLight = 1.0;
-    if ((inst.flags & kInstEmissive) == 0u) {
-        // lightDir0/1 are pre-normalized on CPU in setFrameUniforms.
-        float l0 = max(0.0, dot(wn, lightDir0.xyz));
-        float l1 = max(0.0, dot(wn, lightDir1.xyz));
-        entityLight = min(1.0, (l0 + l1) * 0.6 + 0.4);
-    }
+    float entityLight = evalEntityLight(wn, lightDir0.xyz, lightDir1.xyz, (instFlags & kInstEmissive) != 0u);
+    float2 lm = float2(inst.lightOverlay & 0xFFu, (inst.lightOverlay >> 8) & 0xFFu);
+    float4 ovOverlay = evalOverlay((inst.lightOverlay >> 16) & 0xFFFFu);
+    float fogFactor = evalFog(length(relPos), fFlags, kFrameEnableFog, fogStart, fogEnd, fogColor.a);
 
-    uint lmU = inst.lightOverlay & 0xFFu;
-    uint lmV = (inst.lightOverlay >> 8) & 0xFFu;
-    float2 lm = float2(lmU, lmV);
-
-    uint ovPack = (inst.lightOverlay >> 16) & 0xFFFFu;
-    uint ovU = ovPack & 0xFFu;
-    uint ovV = (ovPack >> 8) & 0xFFu;
-    float4 ovOverlay = float4(0.0, 0.0, 0.0, 0.0);
-    if (ovV < 8u && ovV > 0u) {
-        ovOverlay = float4(1.0, 0.0, 0.0, 0.5);
-    } else if (ovU > 0u) {
-        ovOverlay = float4(1.0, 1.0, 1.0, saturate((float)ovU / 15.0));
-    }
-
-    float viewDist = length(relPos);
-    uint fFlags = asuint(flagsRaw);
-    float fogFactor = 0.0;
-    if ((fFlags & kFrameEnableFog) != 0u && fogEnd > fogStart && fogColor.a > 0.0) {
-        fogFactor = saturate((viewDist - fogStart) / (fogEnd - fogStart)) * fogColor.a;
+    if ((instFlags & kInstSpriteUv) != 0u) {
+        float4 sp = gSprites[spriteId];
+        uv = lerp(sp.xy, sp.zw, uv);
     }
 
     o.pos = clipPos;
     o.tint = unpackTintArgb8(inst.tintColor);
-    o.uv = ((inst.flags & kInstSpriteUv) != 0u)
-        ? lerp(float2(inst.uvU0, inst.uvV0), float2(inst.uvU1, inst.uvV1), uv)
-        : uv;
+    o.uv = uv;
     o.lmUv = clamp(lm * (1.0 / 256.0) + (0.5 / 16.0), 0.5 / 16.0, 15.5 / 16.0);
     o.fogFactor = fogFactor;
     o.entityLit = entityLight;
-    o.skinIndex = min(inst.skinIndex, (uint)(ENTITY_SKIN_TEX_SLOTS - 1));
-    o.flags = inst.flags;
+    o.skinIndex = min(skinIndex, (uint)(ENTITY_SKIN_TEX_SLOTS - 1));
+    o.flags = instFlags;
     o.ovOverlay = ovOverlay;
     return o;
 }
 
 VSOut VSMain(VSIn input) {
-    GpuEntityPartInstance inst = gPartInstances[instanceIdx];
+    GpuDynamicPartInstance inst = gPartInstances[instanceIdx];
     return evalEntityVertex(inst, input.pos, input.uv, input.normal.xyz);
 }
 
 VSOut VSMainPull(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
-    GpuEntityPartInstance inst = gPartInstances[instanceIdx + iid];
+    GpuDynamicPartInstance inst = gPartInstances[instanceIdx + iid];
     inst.m0.w += secDx;
     inst.m1.w += secDy;
     inst.m2.w += secDz;
-    if (vid >= inst.indexCount) {
-        // Emit quiet NaN position so any padded triangle is cleanly discarded with no w=0 clip artifacts.
-        float nanVal = asfloat(0x7fc00000u);
+    uint meshId = inst.meshAndSprite & 0xFFFFu;
+    GpuEntityMeshDesc mesh = gMeshes[meshId];
+    if (vid >= mesh.indexCount) {
+        // Degenerate zero-area w=0 clip discard (replaces quiet NaN).
         VSOut o;
-        o.pos = float4(nanVal, nanVal, nanVal, 1.0);
+        o.pos = float4(0.0, 0.0, 0.0, 0.0);
         o.tint = float4(0.0, 0.0, 0.0, 0.0);
         o.uv = float2(0.0, 0.0);
         o.lmUv = float2(0.0, 0.0);
@@ -223,8 +157,8 @@ VSOut VSMainPull(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         return o;
     }
 
-    uint localIdx = gIndexArena[inst.baseIndex + vid];
-    uint vIdx = (uint)(inst.baseVertex + (int)localIdx);
+    uint localIdx = gIndexArena[mesh.baseIndex + vid];
+    uint vIdx = (uint)(mesh.baseVertex + (int)localIdx);
     GpuEntityVertexPull v = gVertexArena[vIdx];
     return evalEntityVertex(inst, float3(v.px, v.py, v.pz), float2(v.u, v.v),
         unpackSnorm8Normal(v.packedNormal));
@@ -244,7 +178,7 @@ float4 shadeEntityColor(float4 col, VSOut i) {
 }
 
 float4 sampleEntityPoint(uint skinIdx, float2 uv) {
-    return gSkinTex[NonUniformResourceIndex(skinIdx)].SampleLevel(gPointSampler, uv, 0.0);
+    return sampleSkinPoint(gSkinTex[NonUniformResourceIndex(skinIdx)], gPointSampler, uv);
 }
 
 float4 PSMainOpaque(VSOut i) : SV_TARGET {

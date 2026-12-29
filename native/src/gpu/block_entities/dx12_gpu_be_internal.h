@@ -3,6 +3,8 @@
 // Internal state and shared helpers for dx12_gpu_block_entities TUs.
 
 #include "dx12_gpu_be.h"
+#include "dx12_gpu_common.h"
+#include "dx12_gpu_d3d.h"
 #include "dx12_scene.h"
 #include "dx12_timed_lock.h"
 
@@ -48,10 +50,7 @@ inline constexpr uint32_t kBucketMed0  = 72u;
 inline constexpr uint32_t kBucketMed1  = 144u;
 inline constexpr uint32_t kBucketMed2  = 256u;
 
-struct FreeBlock {
-    int offset = 0;
-    int count = 0;
-};
+using gpu_common::FreeBlock;
 
 struct DeferredRangeFree {
     int offset = 0;
@@ -65,12 +64,6 @@ struct PendingCopy {
     ID3D12Resource* dst = nullptr;
     uint64_t dstOffset = 0;
     uint64_t size = 0;
-};
-
-struct OverflowBuf {
-    ComPtr<ID3D12Resource> res;
-    uint64_t size = 0;
-    void* mapped = nullptr;
 };
 
 struct DrawRangeEntry {
@@ -95,19 +88,15 @@ struct State {
     int maxInstances = kDefaultMaxInstances;
     int maxDrawRanges = kMaxDrawRanges;
 
-    // Persistent DEFAULT VRAM buffers
+    // Persistent DEFAULT VRAM buffers (meshBuf/spriteBuf are owned by gpu_entities shared arena)
     ComPtr<ID3D12Resource> instanceBuf;
     ComPtr<ID3D12Resource> basisBuf;
-    ComPtr<ID3D12Resource> meshBuf;
-    ComPtr<ID3D12Resource> spriteBuf;
     ComPtr<ID3D12Resource> sectionBuf;
     ComPtr<ID3D12Resource> indirectArgsBuf;
     ComPtr<ID3D12Resource> countsBuf;
 
     D3D12_RESOURCE_STATES instanceState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES basisState = D3D12_RESOURCE_STATE_COMMON;
-    D3D12_RESOURCE_STATES meshState = D3D12_RESOURCE_STATE_COMMON;
-    D3D12_RESOURCE_STATES spriteState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES sectionState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES indirectArgsState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES countsState = D3D12_RESOURCE_STATE_COMMON;
@@ -124,14 +113,8 @@ struct State {
     GpuBeFrameUniforms lastUniforms{};
     bool hasUniforms = false;
 
-    // Upload staging ring + overflow pool
-    ComPtr<ID3D12Resource> stagingRing[kFrameSlots];
-    uint8_t* stagingPtr[kFrameSlots] = {};
-    uint64_t stagingCursor[kFrameSlots] = {};
-    uint64_t slotPendingFence[kFrameSlots] = {};
-    std::vector<OverflowBuf> overflow[kFrameSlots];
-    std::vector<OverflowBuf> overflowPool;
-    uint64_t overflowPoolBytes = 0;
+    // Upload staging ring + best-fit overflow pool (shared gpu_d3d::StagingRing)
+    gpu_d3d::StagingRing staging;
     UINT activeUploadSlot = 0;
     std::vector<PendingCopy> pendingCopies;
     std::atomic<bool> hasPendingCopyFlag{false};
@@ -157,6 +140,8 @@ struct State {
     bool staticDescsWritten[kFrameSlots] = {};
     ID3D12Resource* cachedVertArena[kFrameSlots] = {};
     ID3D12Resource* cachedIdxArena[kFrameSlots] = {};
+    ID3D12Resource* cachedMeshBuf[kFrameSlots] = {};
+    ID3D12Resource* cachedSpriteBuf[kFrameSlots] = {};
     uint64_t cachedLightmapCpu[kFrameSlots] = {};
     ID3D12Resource* cachedHizRes[kFrameSlots] = {};
 
@@ -180,8 +165,10 @@ struct State {
 extern State gState;
 
 void setErr(const std::string& msg);
-uint64_t alignUp(uint64_t v, uint64_t a);
-void normalizeVec3(float v[3]);
+using gpu_common::alignUp;
+using gpu_common::normalizeVec3;
+using gpu_common::coalesceFreeList;
+using gpu_common::allocFromFreeList;
 ComPtr<ID3D12Resource> createBufferRes(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
     uint64_t sizeBytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState,
     const char* name);
@@ -196,14 +183,11 @@ void queueBarrier(D3D12_RESOURCE_BARRIER* arr, UINT& count, ID3D12Resource* res,
     D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst);
 
 void recycleStagingSlotIfDoneLocked(UINT slot);
-bool ensureStagingSlotAllocatedLocked(UINT slot);
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,
     ID3D12Resource*& outRes, uint64_t& outOffset);
 void flushCopiesLocked(CommandContext* ctx);
 
-void coalesceFreeList(std::vector<FreeBlock>& list);
 void reclaimInstFreesLocked();
-int allocFromFreeList(std::vector<FreeBlock>& list, int count, int& usedCount);
 
 bool createPipelines(ID3D12Device* dev);
 void clearSectionsLocked();

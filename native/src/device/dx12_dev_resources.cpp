@@ -158,9 +158,37 @@ Dx12Object* createBuffer(int usage, long long size, std::string& err) {
     if (usedPlaced && SUCCEEDED(hr) && obj->resource) {
         obj->placedHandle = placedHandle;
     } else {
+        static const double sQpcToMs = []() {
+            LARGE_INTEGER f{};
+            QueryPerformanceFrequency(&f);
+            return f.QuadPart > 0 ? 1000.0 / static_cast<double>(f.QuadPart) : 0.0;
+        }();
+        LARGE_INTEGER qpcStart{}, qpcEnd{};
+        QueryPerformanceCounter(&qpcStart);
         hr = gCtx.device->CreateCommittedResource(
             &heap, D3D12_HEAP_FLAG_NONE, &desc, initialStateFor(heapType),
             nullptr, IID_PPV_ARGS(&obj->resource));
+        QueryPerformanceCounter(&qpcEnd);
+        const double dtMs = static_cast<double>(qpcEnd.QuadPart - qpcStart.QuadPart) * sQpcToMs;
+        if (dtMs >= 1.0) {
+            static std::atomic<ULONGLONG> sLastLogMs{0};
+            const ULONGLONG nowMs = GetTickCount64();
+            ULONGLONG prevMs = sLastLogMs.load(std::memory_order_relaxed);
+            if (nowMs - prevMs >= 250 &&
+                sLastLogMs.compare_exchange_strong(prevMs, nowMs, std::memory_order_relaxed)) {
+                size_t freeBufBytes = 0;
+                {
+                    std::lock_guard<std::mutex> lk(gFreeBufferMutex);
+                    freeBufBytes = gFreeBufferBytes;
+                }
+                dbgLog("[AllocSlow] CreateCommittedResource dt=%.2fms heapType=%d size=%llu usedPlaced=%d freeBufferBytes=%zu",
+                    dtMs,
+                    static_cast<int>(heapType),
+                    static_cast<unsigned long long>(desc.Width),
+                    usedPlaced ? 1 : 0,
+                    freeBufBytes);
+            }
+        }
     }
     if (FAILED(hr)) {
         err = "CreateCommittedResource(buffer): " + hrText(hr);

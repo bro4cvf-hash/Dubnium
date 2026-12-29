@@ -1,6 +1,7 @@
 // CommandSignature and entity/shadow PSO matrix creation for dx12_gpu_entities.
 
 #include "dx12_gpu_entities_internal.h"
+#include "dx12_gpu_entities_hlsl_common.h"
 #include "dx12_gpu_entities_shaders_a.h"
 #include "dx12_gpu_entities_shaders_b.h"
 
@@ -11,12 +12,17 @@
 namespace dx12mc::gpu_entities {
 
 bool createRootSigAndPipelines(ID3D12Device* dev) {
-    if (!createEntityRootSignatureLocked(dev)) return false;
+    ID3D12RootSignature* univRs = scene::getUniversalRootSignature();
+    if (!univRs) {
+        setErr("Universal root signature unavailable for gpu_entities");
+        return false;
+    }
+    gState.rootSig = univRs;
 
     // Command signature: 24-byte stride (1 root constant instanceIdx + DrawIndexed)
     D3D12_INDIRECT_ARGUMENT_DESC args[2] = {};
     args[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
-    args[0].Constant.RootParameterIndex = gState.useUnivRootSig ? 0u : 1u;
+    args[0].Constant.RootParameterIndex = 0u;
     args[0].Constant.DestOffsetIn32BitValues = 0;
     args[0].Constant.Num32BitValuesToSet = 1;
 
@@ -39,11 +45,12 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
         { nullptr, nullptr }
     };
     const D3D_SHADER_MACRO* entDefines = isTier1 ? tier1Defines : nullptr;
-    auto entVs = compileShader(kEntityShaderSrc, "VSMain", "vs_5_1", "gpu_entities_vs", entDefines);
-    auto entPullVs = compileShader(kEntityShaderSrc, "VSMainPull", "vs_5_1", "gpu_entities_pull_vs", entDefines);
-    auto entOpaquePs = compileShader(kEntityShaderSrc, "PSMainOpaque", "ps_5_1", "gpu_entities_opaque_ps", entDefines);
-    auto entCutoutPs = compileShader(kEntityShaderSrc, "PSMainCutout", "ps_5_1", "gpu_entities_cutout_ps", entDefines);
-    auto entGlintPs = compileShader(kEntityShaderSrc, "PSGlintMain", "ps_5_1", "gpu_entities_glint_ps", entDefines);
+    const std::string entShaderSrc = std::string(kEntityHlslCommon) + kEntityShaderSrc;
+    auto entVs = compileShader(entShaderSrc.c_str(), "VSMain", "vs_5_1", "gpu_entities_vs", entDefines);
+    auto entPullVs = compileShader(entShaderSrc.c_str(), "VSMainPull", "vs_5_1", "gpu_entities_pull_vs", entDefines);
+    auto entOpaquePs = compileShader(entShaderSrc.c_str(), "PSMainOpaque", "ps_5_1", "gpu_entities_opaque_ps", entDefines);
+    auto entCutoutPs = compileShader(entShaderSrc.c_str(), "PSMainCutout", "ps_5_1", "gpu_entities_cutout_ps", entDefines);
+    auto entGlintPs = compileShader(entShaderSrc.c_str(), "PSGlintMain", "ps_5_1", "gpu_entities_glint_ps", entDefines);
     auto shdVs = compileShader(kShadowShaderSrc, "VSMain", "vs_5_1", "gpu_shadows_vs");
     auto shdPs = compileShader(kShadowShaderSrc, "PSMain", "ps_5_1", "gpu_shadows_ps");
     if (!entVs || !entPullVs || !entOpaquePs || !entCutoutPs || !entGlintPs || !shdVs || !shdPs) return false;
@@ -67,7 +74,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 gpsd.InputLayout = { entLayout, _countof(entLayout) };
                 gpsd.SampleMask = UINT_MAX;
                 gpsd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-                gpsd.RasterizerState.CullMode = (pass == kPassOpaque || pass == kPassDecal)
+                gpsd.RasterizerState.CullMode = (pass == kPassOpaque || pass == kPassDecal || pass == kPassCutoutCull)
                     ? D3D12_CULL_MODE_BACK
                     : D3D12_CULL_MODE_NONE;
                 if (pass == kPassDecal) {
@@ -125,7 +132,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                     gpsd.DepthStencilState.DepthEnable = FALSE;
                 }
 
-                const char* entRsId = isTier1 ? "gpu_entities_v10_t1" : "gpu_entities_v10";
+                const char* entRsId = isTier1 ? "gpu_entities_v12_t1" : "gpu_entities_v12";
                 const size_t entRsIdLen = std::strlen(entRsId);
                 const uint32_t tierBit = isTier1 ? 0x200u : 0u;
                 const uint32_t entVariant = tierBit | static_cast<uint32_t>((pass << 2) | (hasDepth << 1) | revZ);

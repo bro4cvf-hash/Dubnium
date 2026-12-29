@@ -16,7 +16,7 @@ public final class GpuBePalette {
     public static final int SPRITE_BYTES = 16;
     public static final int FRAME_UNIFORMS_BYTES = 256;
     public static final int MAX_ENTRIES = 65535;
-    public static final int PART_BYTES_96 = 96;
+    public static final int PART_BYTES_64 = 64;
 
     // GpuBeInstance lightSkinFlags bits (offset 16)
     public static final int BE_FLAG_CUTOUT_DISCARD = 1 << 28;
@@ -46,6 +46,11 @@ public final class GpuBePalette {
 
     private int basisCount, meshCount, spriteCount;
     private int syncedBasisCount, syncedMeshCount, syncedSpriteCount;
+
+    public GpuBePalette() {
+        // Reserve sprite slot 0 as identity rect (0, 0, 1, 1) matching native gSprites[0].
+        internSprite(0.0f, 0.0f, 1.0f, 1.0f);
+    }
 
     public int getBasisCount() { return this.basisCount; }
     public int getMeshCount() { return this.meshCount; }
@@ -120,52 +125,47 @@ public final class GpuBePalette {
      * 32-byte {@code GpuBeInstance} records inside {@code out32B} (little-endian).
      * Returns {@code false} if any palette overflows {@value #MAX_ENTRIES} or {@code out32B} is too small.
      */
-    public boolean packFrom96B(byte[] records96, int partCount, ByteBuffer out32B) {
-        if (partCount <= 0 || records96 == null || out32B == null
-                || records96.length < partCount * PART_BYTES_96
+    public boolean packFrom64B(byte[] records64, int partCount, ByteBuffer out32B,
+                               GpuEntityGeometryCache geomCache) {
+        if (partCount <= 0 || records64 == null || out32B == null
+                || records64.length < partCount * PART_BYTES_64
                 || out32B.capacity() < partCount * INSTANCE_BYTES) {
             return false;
         }
         out32B.clear();
         for (int i = 0; i < partCount; i++) {
-            int s = i * PART_BYTES_96;
-            float m00 = getFloatLE(records96, s);
-            float m01 = getFloatLE(records96, s + 4);
-            float m02 = getFloatLE(records96, s + 8);
-            float tx  = getFloatLE(records96, s + 12);
-            float m10 = getFloatLE(records96, s + 16);
-            float m11 = getFloatLE(records96, s + 20);
-            float m12 = getFloatLE(records96, s + 24);
-            float ty  = getFloatLE(records96, s + 28);
-            float m20 = getFloatLE(records96, s + 32);
-            float m21 = getFloatLE(records96, s + 36);
-            float m22 = getFloatLE(records96, s + 40);
-            float tz  = getFloatLE(records96, s + 44);
+            int s = i * PART_BYTES_64;
+            float m00 = getFloatLE(records64, s);
+            float m01 = getFloatLE(records64, s + 4);
+            float m02 = getFloatLE(records64, s + 8);
+            float tx  = getFloatLE(records64, s + 12);
+            float m10 = getFloatLE(records64, s + 16);
+            float m11 = getFloatLE(records64, s + 20);
+            float m12 = getFloatLE(records64, s + 24);
+            float ty  = getFloatLE(records64, s + 28);
+            float m20 = getFloatLE(records64, s + 32);
+            float m21 = getFloatLE(records64, s + 36);
+            float m22 = getFloatLE(records64, s + 40);
+            float tz  = getFloatLE(records64, s + 44);
 
-            int tintColor    = getIntLE(records96, s + 48);
-            int lightOverlay = getIntLE(records96, s + 52);
-            int skinIndex    = getIntLE(records96, s + 56);
-            int flags        = getIntLE(records96, s + 60);
-            int baseIndex    = getIntLE(records96, s + 64);
-            int indexCount   = getIntLE(records96, s + 68);
-            int baseVertex   = getIntLE(records96, s + 72);
-            float u0 = getFloatLE(records96, s + 76);
-            float v0 = getFloatLE(records96, s + 80);
-            float u1 = getFloatLE(records96, s + 84);
-            float v1 = getFloatLE(records96, s + 88);
-            int rawBias = getIntLE(records96, s + 92);
+            int tintColor     = getIntLE(records64, s + 48);
+            int lightOverlay  = getIntLE(records64, s + 52);
+            int skinFlagsBias = getIntLE(records64, s + 56);
+            int meshAndSprite = getIntLE(records64, s + 60);
 
-            if (skinIndex < 0 || skinIndex > 4095 || indexCount < 0 || indexCount > 0xFFFF) {
+            int skinIndex  = skinFlagsBias & 0xFFF;
+            int flags      = (skinFlagsBias >>> 12) & 0xFFF;
+            int biasBucket = (skinFlagsBias >>> 24) & 0x7F;
+            int meshId     = meshAndSprite & 0xFFFF;
+            int spriteId   = (meshAndSprite >>> 16) & 0xFFFF;
+            int indexCount = (geomCache != null) ? geomCache.getMeshIndexCount(meshId) : 0;
+
+            if (meshId >= MAX_ENTRIES || spriteId >= MAX_ENTRIES || indexCount < 0 || indexCount > 0xFFFF) {
                 return false;
             }
             int basisId = internBasis(m00, m01, m02, m10, m11, m12, m20, m21, m22);
             if (basisId < 0) return false;
-            int meshId = internMesh(baseIndex, indexCount, baseVertex, 0);
-            if (meshId < 0) return false;
-            int spriteId = internSprite(u0, v0, u1, v1);
-            if (spriteId < 0) return false;
 
-            int biasBucket = rawBias & 0x7F;
             int lightSkinFlags = (lightOverlay & 0xFFFF) | ((skinIndex & 0xFFF) << 16);
             if ((flags & GpuEntityPassRouter.FLAG_CUTOUT_DISCARD) != 0) lightSkinFlags |= BE_FLAG_CUTOUT_DISCARD;
             if ((flags & GpuEntityPassRouter.FLAG_EMISSIVE) != 0)       lightSkinFlags |= BE_FLAG_EMISSIVE;
@@ -183,6 +183,17 @@ public final class GpuBePalette {
             out32B.putInt(d + 28,   biasBucket);
         }
         out32B.position(0).limit(partCount * INSTANCE_BYTES);
+        return true;
+    }
+
+    public boolean syncSpritesToNative() {
+        if (this.spriteCount <= this.syncedSpriteCount) return true;
+        int start = this.syncedSpriteCount;
+        int count = this.spriteCount - start;
+        if (!com.xgdt.dx12.dx12.Dx12GpuEntitiesNative.syncSpritesRange(this.spriteBuf, start * SPRITE_BYTES, start, count)) {
+            return false;
+        }
+        this.syncedSpriteCount = this.spriteCount;
         return true;
     }
 
@@ -225,6 +236,7 @@ public final class GpuBePalette {
         this.syncedBasisCount = 0;
         this.syncedMeshCount = 0;
         this.syncedSpriteCount = 0;
+        internSprite(0.0f, 0.0f, 1.0f, 1.0f);
     }
 
     /**

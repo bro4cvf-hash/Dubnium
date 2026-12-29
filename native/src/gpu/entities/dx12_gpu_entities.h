@@ -16,6 +16,7 @@
 #endif
 
 #include <d3d12.h>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -50,25 +51,48 @@ static constexpr uint32_t kEntityFlagDepthBias      = 1u << 5;
 static constexpr uint32_t kEntityFlagGlint          = 1u << 6;
 static constexpr uint32_t kEntityFlagArmorGlint     = 1u << 7;
 
-// 96-byte per-part instance record (affine 3x4 model-to-camera matrix + attributes + draw range + sprite UV rect).
-struct GpuEntityPartInstance {
-    float m00, m01, m02, m03;      // row 0 of affine model-to-camera matrix
-    float m10, m11, m12, m13;      // row 1
-    float m20, m21, m22, m23;      // row 2
-    uint32_t tintColor;            // ARGB8 packed (MC 26.2 submit.tintedColor(): 0xAARRGGBB)
-    uint32_t lightOverlay;         // (lmU & 0xFF) | ((lmV & 0xFF) << 8) | ((ovU & 0xFF) << 16) | ((ovV & 0xFF) << 24)
-    uint32_t skinIndex;            // index into bindless Texture2D gSkinTex[4096] : register(t0, space1)
-    uint32_t flags;                // bit0=cutoutDiscard, bit1=noBackfaceCull, bit2=emissive, bit3=translucent, bit4=spriteUv, bit5=depthBias
+// 16-byte shared mesh descriptor palette entry.
+struct GpuEntityMeshDesc {
     uint32_t baseIndex;
     uint32_t indexCount;
     int32_t baseVertex;
-    float uvU0;                    // sprite UV remap min U (used when kEntityFlagSpriteUv is set)
-    float uvV0;                    // sprite UV remap min V
-    float uvU1;                    // sprite UV remap max U
-    float uvV1;                    // sprite UV remap max V
-    uint32_t entityBiasBucket;     // 0 = none (block entities), 1..127 = per-entity clip-Z tie-breaker
+    uint32_t flags;
 };
-static_assert(sizeof(GpuEntityPartInstance) == 96, "GpuEntityPartInstance must be 96 bytes");
+static_assert(sizeof(GpuEntityMeshDesc) == 16, "GpuEntityMeshDesc must be 16 bytes");
+
+// 16-byte shared sprite UV rectangle palette entry.
+struct GpuEntitySprite {
+    float u0, v0, u1, v1;
+};
+static_assert(sizeof(GpuEntitySprite) == 16, "GpuEntitySprite must be 16 bytes");
+
+// Bit layout helpers for GpuDynamicPartInstance::skinFlagsBias & meshAndSprite.
+static constexpr uint32_t kSkinIndexMask = 0xFFFu;
+static constexpr uint32_t kInstFlagsShift = 12u;
+static constexpr uint32_t kInstFlagsMask  = 0xFFFu;
+static constexpr uint32_t kBiasBucketShift = 24u;
+static constexpr uint32_t kBiasBucketMask  = 0x7Fu;
+
+// 64-byte compact per-part dynamic instance record.
+struct GpuDynamicPartInstance {
+    float m00, m01, m02, m03;      // row 0 of affine model-to-camera matrix
+    float m10, m11, m12, m13;      // row 1
+    float m20, m21, m22, m23;      // row 2
+    uint32_t tintColor;            // ARGB8 packed (0xAARRGGBB)
+    uint32_t lightOverlay;         // lmU[0..7] | lmV[8..15] | ovU[16..23] | ovV[24..31]
+    uint32_t skinFlagsBias;        // skinIndex[0..11] | flags[12..23] | biasBucket[24..30] | 0[31]
+    uint32_t meshAndSprite;        // meshId[0..15] | spriteId[16..31]
+};
+static_assert(sizeof(GpuDynamicPartInstance) == 64, "GpuDynamicPartInstance must be 64 bytes");
+static_assert(offsetof(GpuDynamicPartInstance, m03) == 12, "m03 offset must be 12");
+static_assert(offsetof(GpuDynamicPartInstance, m13) == 28, "m13 offset must be 28");
+static_assert(offsetof(GpuDynamicPartInstance, m23) == 44, "m23 offset must be 44");
+static_assert(offsetof(GpuDynamicPartInstance, tintColor) == 48, "tintColor offset must be 48");
+static_assert(offsetof(GpuDynamicPartInstance, lightOverlay) == 52, "lightOverlay offset must be 52");
+static_assert(offsetof(GpuDynamicPartInstance, skinFlagsBias) == 56, "skinFlagsBias offset must be 56");
+static_assert(offsetof(GpuDynamicPartInstance, meshAndSprite) == 60, "meshAndSprite offset must be 60");
+
+using GpuEntityPartInstance = GpuDynamicPartInstance;
 
 // 80-byte per-shadow instance record.
 struct GpuShadowInstance {
@@ -118,8 +142,10 @@ static constexpr int kPassCutoutCull    = 5;  // cutout with backface cull enabl
 // Defaults
 static constexpr int kDefaultMaxArenaVertices = 1048576;  // 1M verts = 32 MB
 static constexpr int kDefaultMaxArenaIndices  = 2097152;  // 2M indices = 8 MB
-static constexpr int kDefaultMaxInstances     = 65536;    // 65K parts = 6.0 MB/slot
+static constexpr int kDefaultMaxInstances     = 65536;    // 65K parts = 4.0 MB/slot
 static constexpr int kDefaultMaxShadows       = 8192;     // 8K shadows = 640 KB/slot
+static constexpr int kMaxMeshes               = 4096;     // 4K * 16B = 64 KB
+static constexpr int kMaxSprites              = 4096;     // 4K * 16B = 64 KB
 static constexpr uint32_t kMaxBindlessSkins   = 4096;
 
 // ---------------------------------------------------------------------------
@@ -181,20 +207,7 @@ int getActiveSkinCount();
 int getArenaUsedVertices();
 const std::string& getLastError();
 
-// Persistent DEFAULT VRAM section buffers for static closed block entities (chests, shulkers).
-// Zero per-frame CPU->GPU instance upload when sections are unchanged; only a 16B root constant
-// (gpuOffset, secOx - camX, secOy - camY, secOz - camZ) is pushed per visible section.
-bool uploadStaticSection(uint64_t sectionKey, float ox, float oy, float oz, int passMode,
-                         const GpuEntityPartInstance* instances, int instanceCount);
-void removeStaticSection(uint64_t sectionKey);
-void clearStaticSections();
-void renderStaticSections(CommandContext* ctx, double camX, double camY, double camZ,
-                          Dx12Object* lightmapView, bool hasDepth, bool flipY,
-                          int width, int height);
-int getStaticSectionCount();
-int getStaticInstanceCount();
-
-// Stable back-to-front sort of 96-byte GpuEntityPartInstance records by squared
+// Stable back-to-front sort of 64-byte GpuDynamicPartInstance records by squared
 // camera-relative translation distance (m03^2 + m13^2 + m23^2, descending).
 // Supports src == dst and overlapping ranges via a reusable thread-local scratch buffer.
 // When outAlreadySorted != nullptr and input is already sorted descending, sets
@@ -205,12 +218,20 @@ bool sortTranslucentBackToFront(const uint8_t* src, size_t srcByteCap,
                                 int count,
                                 bool* outAlreadySorted = nullptr);
 
-// Read-only view of shared geometry arena & skin table for dedicated renderers (e.g. dx12_gpu_block_entities).
+// Synchronize a contiguous range of the shared gMeshes (16B) / gSprites (16B) tables.
+bool syncMeshesRange(const GpuEntityMeshDesc* meshes, int dstStart, int count);
+bool syncSpritesRange(const GpuEntitySprite* sprites, int dstStart, int count);
+
+// Read-only view of shared geometry arena, mesh/sprite tables & skin table for dedicated renderers (e.g. dx12_gpu_block_entities).
 struct SharedArenaInfo {
     ID3D12Resource* vertexArena = nullptr;
     ID3D12Resource* indexArena = nullptr;
+    ID3D12Resource* meshBuf = nullptr;
+    ID3D12Resource* spriteBuf = nullptr;
     int maxVertices = 0;
     int maxIndices = 0;
+    int maxMeshes = 0;
+    int maxSprites = 0;
     uint32_t maxSkinSlots = 0;
     bool tier1Mode = false;
     bool ready = false;
