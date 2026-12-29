@@ -2,12 +2,16 @@
 
 // Internal state and shared helpers for dx12_gpu_items TUs.
 
+#include "dx12_gpu_common.h"
+#include "dx12_gpu_d3d.h"
+#include "dx12_gpu_entities.h"
 #include "dx12_gpu_items.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_scene.h"
 
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -21,7 +25,7 @@ using Microsoft::WRL::ComPtr;
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-inline constexpr UINT kFrameSlots = 4;
+inline constexpr UINT kFrameSlots = scene::kSceneFrameSlots;
 inline constexpr UINT kStagingSlotBytes = 4 * 1024 * 1024;  // 4 MB per staging slot
 inline constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB pooled overflow cap
 inline constexpr UINT kMaxBatchesPerFrame = 32;
@@ -74,15 +78,11 @@ struct PendingCopy {
     uint64_t byteCount = 0;
 };
 
-struct OverflowBuffer {
-    ComPtr<ID3D12Resource> res;
-    void* mapped = nullptr;
-    uint64_t size = 0;
-};
-
 struct State {
     std::mutex mutex;
     bool ready = false;
+    bool usingSharedArena = false;
+    std::atomic<bool> usingSharedArenaAtomic{false};
     std::string lastError;
 
     uint32_t maxVerts = kDefaultMaxVerts;
@@ -90,7 +90,6 @@ struct State {
     uint32_t maxInstances = kDefaultMaxInstances;
 
     UINT frameSlot = 0;
-    uint64_t slotPendingFence[kFrameSlots] = {};
 
     // Persistent geometry arena (DEFAULT heap)
     ComPtr<ID3D12Resource> vertexArena;
@@ -106,13 +105,8 @@ struct State {
     uint32_t usedVerts = 0;
     uint32_t usedIndices = 0;
 
-    // 3-slot upload staging ring for mesh uploads
-    ComPtr<ID3D12Resource> stagingRing[kFrameSlots];
-    uint8_t* stagingPtr[kFrameSlots] = {};
-    uint64_t stagingCursor[kFrameSlots] = {};
-    std::vector<OverflowBuffer> overflow[kFrameSlots];
-    std::vector<OverflowBuffer> overflowPool;
-    uint64_t overflowPoolBytes = 0;
+    // Upload staging ring (standalone fallback when gpu_entities shared arena is unavailable)
+    gpu_d3d::StagingRing staging;
     std::vector<PendingCopy> pendingCopies;
 
     // Per-frame instance & CBV rings
@@ -155,27 +149,16 @@ struct State {
 extern State gState;
 
 void setErr(const std::string& msg);
-uint64_t alignUp(uint64_t v, uint64_t a);
-void normalizeVec3(float v[3]);
-ComPtr<ID3D12Resource> createBuffer(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
-                                    UINT64 byteSize, D3D12_RESOURCE_STATES initState);
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-                               const char* label);
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index);
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index);
 bool ensureItemsHeapBound(CommandContext* ctx);
 UINT batchDescBase(UINT slot, UINT batchIdx);
-void ensureWhiteTexUploadedLocked(CommandContext* ctx);
 
-void coalesceFreeList(std::vector<FreeBlock>& list);
 void reclaimRangeFreesLocked(std::vector<FreeBlock>& freeList,
                              std::vector<DeferredRangeFree>& deferred,
                              uint32_t& usedCount,
                              uint64_t completed);
 void reclaimDeferredFreesLocked();
-bool allocFromFreeList(std::vector<FreeBlock>& list, uint32_t count,
-                       uint32_t& usedCount, uint32_t* outOffset);
-bool ensureStagingSlotAllocatedLocked(UINT slot);
 bool stageBytesLocked(const void* data, size_t size, uint64_t align,
                       ID3D12Resource*& outRes, uint64_t& outOffset);
 

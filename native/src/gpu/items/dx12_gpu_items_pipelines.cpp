@@ -23,16 +23,22 @@ bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
-    ComPtr<ID3DBlob> vsPull = compileShader(kItemShaderSrc, "VSMainPull", "vs_5_1", "gpu_items_vs_pull");
+    auto compile = [](const char* src, const char* entry, const char* target, const char* label) {
+        std::string err;
+        ComPtr<ID3DBlob> blob = gpu_d3d::compileShader(src, entry, target, label, nullptr, &err);
+        if (!blob && !err.empty()) setErr(err);
+        return blob;
+    };
+    ComPtr<ID3DBlob> vsPull = compile(kItemShaderSrc, "VSMainPull", "vs_5_1", "gpu_items_vs_pull");
     if (!vsPull) return false;
-    ComPtr<ID3DBlob> vsMega = compileShader(kItemShaderSrc, "VSMainMega", "vs_5_1", "gpu_items_vs_mega");
+    ComPtr<ID3DBlob> vsMega = compile(kItemShaderSrc, "VSMainMega", "vs_5_1", "gpu_items_vs_mega");
     if (!vsMega) return false;
 
     ComPtr<ID3DBlob> psBlobs[kPassCount];
-    psBlobs[kPassOpaque]      = compileShader(kItemShaderSrc, "PSMainOpaque",      "ps_5_1", "gpu_items_ps_opaque");
-    psBlobs[kPassCutout]      = compileShader(kItemShaderSrc, "PSMainCutout",      "ps_5_1", "gpu_items_ps_cutout");
-    psBlobs[kPassTranslucent] = compileShader(kItemShaderSrc, "PSMainTranslucent", "ps_5_1", "gpu_items_ps_translucent");
-    psBlobs[kPassGlint]       = compileShader(kItemShaderSrc, "PSMainGlint",       "ps_5_1", "gpu_items_ps_glint");
+    psBlobs[kPassOpaque]      = compile(kItemShaderSrc, "PSMainOpaque",      "ps_5_1", "gpu_items_ps_opaque");
+    psBlobs[kPassCutout]      = compile(kItemShaderSrc, "PSMainCutout",      "ps_5_1", "gpu_items_ps_cutout");
+    psBlobs[kPassTranslucent] = compile(kItemShaderSrc, "PSMainTranslucent", "ps_5_1", "gpu_items_ps_translucent");
+    psBlobs[kPassGlint]       = compile(kItemShaderSrc, "PSMainGlint",       "ps_5_1", "gpu_items_ps_glint");
     for (int p = 0; p < kPassCount; ++p) {
         if (!psBlobs[p]) return false;
     }
@@ -139,20 +145,12 @@ bool createPsosLocked(ID3D12Device* dev) {
 
 void shutdownLocked() {
     gState.ready = false;
+    gState.usingSharedArena = false;
+    gState.usingSharedArenaAtomic.store(false, std::memory_order_release);
+
+    gState.staging.reset();
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        if (gState.stagingRing[s] && gState.stagingPtr[s]) {
-            gState.stagingRing[s]->Unmap(0, nullptr);
-        }
-        gState.stagingPtr[s] = nullptr;
-        gState.stagingRing[s].Reset();
-        gState.stagingCursor[s] = 0;
-
-        for (auto& ob : gState.overflow[s]) {
-            if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
-        }
-        gState.overflow[s].clear();
-
         if (gState.instanceBuf[s] && gState.instancePtr[s]) {
             gState.instanceBuf[s]->Unmap(0, nullptr);
         }
@@ -169,7 +167,6 @@ void shutdownLocked() {
         gState.activeFrameCbvSlot[s] = 0;
 
         gState.batchCursor[s] = 0;
-        gState.slotPendingFence[s] = 0;
         gState.pendingUploadRanges[s].clear();
         for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
             gState.cachedAtlasCpu[s][b] = 0;
@@ -178,11 +175,6 @@ void shutdownLocked() {
             gState.cachedInstCnt[s][b] = 0;
         }
     }
-    for (auto& ob : gState.overflowPool) {
-        if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
-    }
-    gState.overflowPool.clear();
-    gState.overflowPoolBytes = 0;
 
     gState.pendingCopies.clear();
     gState.vertFreeList.clear();
@@ -194,6 +186,8 @@ void shutdownLocked() {
 
     gState.vertexArena.Reset();
     gState.indexArena.Reset();
+    gState.vertexArenaGpuVa = 0;
+    gState.indexArenaGpuVa = 0;
     gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
     gState.indexState = D3D12_RESOURCE_STATE_COMMON;
 

@@ -105,6 +105,7 @@ bool init(uint32_t maxVerts = kDefaultMaxVerts,
           uint32_t maxInstances = kDefaultMaxInstances);
 void shutdown();
 bool isReady();
+bool isUsingSharedArena();
 void beginFrame();
 
 // Sub-allocate a vertex+index range from the persistent item geometry arena.

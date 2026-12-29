@@ -97,8 +97,6 @@ struct TerrainState {
 
     // Persistent GPU resources
     bool sharedTerrain = false;
-    bool univRootSigActive = false;
-    bool useBindlessHeap = false;
     ComPtr<ID3D12Resource> vertexArena;
     ComPtr<ID3D12Resource> indexBuffer;
     ComPtr<ID3D12Resource> indexInitStaging;

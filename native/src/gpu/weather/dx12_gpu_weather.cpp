@@ -14,6 +14,15 @@ namespace dx12mc::gpu_weather {
 
 State gState;
 
+static D3D12_SHADER_RESOURCE_VIEW_DESC whiteTexSrvDesc() {
+    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    d.Texture2D.MipLevels = 1;
+    return d;
+}
+
 // ---------------------------------------------------------------------------
 // Public API
 // ---------------------------------------------------------------------------
@@ -55,7 +64,7 @@ bool init(uint32_t maxColumns) {
     const UINT64 cbvBytes = static_cast<UINT64>(kMaxFrameCbvSlots) * sizeof(GpuWeatherFrameUniforms);
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.columnBuf[s] = createUploadBuffer(dev, colBytes);
+        gState.columnBuf[s] = gpu_d3d::createUploadBuffer(dev, colBytes, "gpu_weather_columns");
         if (!gState.columnBuf[s]) {
             setErr("Failed to create gpu_weather column upload buffer");
             shutdownLocked();
@@ -70,7 +79,7 @@ bool init(uint32_t maxColumns) {
         }
         gState.columnPtr[s] = static_cast<GpuWeatherColumn*>(mapped);
 
-        gState.frameUniformBuf[s] = createUploadBuffer(dev, cbvBytes);
+        gState.frameUniformBuf[s] = gpu_d3d::createUploadBuffer(dev, cbvBytes, "gpu_weather_frame_cbv");
         if (!gState.frameUniformBuf[s]) {
             setErr("Failed to create gpu_weather frame uniform upload buffer");
             shutdownLocked();
@@ -90,15 +99,6 @@ bool init(uint32_t maxColumns) {
             gState.cachedColCount[s][b] = 0;
         }
     }
-
-    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex)
-    gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
-
-    gState.whiteSrvDesc = {};
-    gState.whiteSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    gState.whiteSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    gState.whiteSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    gState.whiteSrvDesc.Texture2D.MipLevels = 1;
 
     gState.ready = true;
     static bool sLoggedInit = false;
@@ -180,7 +180,7 @@ bool renderColumns(CommandContext* ctx,
         if (!dc.device) return false;
         ID3D12Device* dev = dc.device.Get();
 
-        ensureWhiteTexUploadedLocked(ctx);
+        scene::ensureWhiteTexUploaded(ctx->commandList);
 
         UINT slot = gState.frameSlot % kFrameSlots;
         UINT batchIdx = gState.batchCursor[slot];
@@ -245,7 +245,8 @@ bool renderColumns(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescWeatherTex), weatherTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                const D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrv = whiteTexSrvDesc();
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &whiteSrv,
                     descCpu(base + kDescWeatherTex));
             }
             gState.cachedWeatherCpu[slot][batchIdx] = weatherKey;
@@ -260,7 +261,8 @@ bool renderColumns(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                const D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrv = whiteTexSrvDesc();
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &whiteSrv,
                     descCpu(base + kDescLightmap));
             }
             gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;

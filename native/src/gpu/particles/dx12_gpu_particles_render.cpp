@@ -11,6 +11,15 @@
 
 namespace dx12mc::gpu_particles {
 
+static D3D12_SHADER_RESOURCE_VIEW_DESC whiteTexSrvDesc() {
+    D3D12_SHADER_RESOURCE_VIEW_DESC d{};
+    d.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    d.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    d.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    d.Texture2D.MipLevels = 1;
+    return d;
+}
+
 bool renderBatch(CommandContext* ctx,
                  const GpuParticleInstance* instances,
                  uint32_t count,
@@ -55,7 +64,7 @@ bool renderBatch(CommandContext* ctx,
         if (!dc.device) return false;
         ID3D12Device* dev = dc.device.Get();
 
-        ensureWhiteTexUploadedLocked(ctx);
+        scene::ensureWhiteTexUploaded(ctx->commandList);
 
         UINT slot = gState.frameSlot % kFrameSlots;
         UINT batchIdx = gState.batchCursor[slot];
@@ -130,7 +139,8 @@ bool renderBatch(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescAtlas), atlasTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                const D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrv = whiteTexSrvDesc();
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &whiteSrv,
                     descCpu(base + kDescAtlas));
             }
             gState.cachedAtlasCpu[slot][batchIdx] = atlasKey;
@@ -145,7 +155,8 @@ bool renderBatch(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                const D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrv = whiteTexSrvDesc();
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &whiteSrv,
                     descCpu(base + kDescLightmap));
             }
             gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;

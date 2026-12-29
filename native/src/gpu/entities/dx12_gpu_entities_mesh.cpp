@@ -13,7 +13,7 @@ int allocMesh(int vertexCount, int indexCount, int64_t* outVertexOffset, int64_t
     if (outIndexOffset) *outIndexOffset = -1;
     if (vertexCount <= 0 || indexCount <= 0) return -1;
 
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return -1;
 
     reclaimDeferredFreesLocked();
@@ -36,7 +36,7 @@ int allocMesh(int vertexCount, int indexCount, int64_t* outVertexOffset, int64_t
 }
 
 void freeMesh(int vertexOffset, int vertexCount, int indexOffset, int indexCount) {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return;
 
     DeviceContext& dc = deviceContextForJni();
@@ -52,7 +52,7 @@ void freeMesh(int vertexOffset, int vertexCount, int indexOffset, int indexCount
 
 bool uploadMesh(const void* vertData, size_t vertByteAvail, int dstVertexOffset, int vertexCount,
                 const void* idxData, size_t idxByteAvail, int dstIndexOffset, int indexCount) {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return false;
 
     if (vertexCount > 0) {
@@ -131,7 +131,7 @@ void appendPendingSkinTransitionsLocked(CommandContext* ctx,
 
 bool syncMeshesRange(const GpuEntityMeshDesc* meshes, int dstStart, int count) {
     if (!meshes || dstStart < 0 || count <= 0 || dstStart + count > kMaxMeshes) return false;
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready || !gState.meshBuf) return false;
     if (gState.meshDescs.size() < static_cast<size_t>(kMaxMeshes)) {
         gState.meshDescs.resize(static_cast<size_t>(kMaxMeshes), GpuEntityMeshDesc{});
@@ -148,7 +148,7 @@ bool syncMeshesRange(const GpuEntityMeshDesc* meshes, int dstStart, int count) {
 
 bool syncSpritesRange(const GpuEntitySprite* sprites, int dstStart, int count) {
     if (!sprites || dstStart < 0 || count <= 0 || dstStart + count > kMaxSprites) return false;
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready || !gState.spriteBuf) return false;
     ID3D12Resource* src = nullptr;
     uint64_t srcOff = 0;
@@ -161,7 +161,7 @@ bool syncSpritesRange(const GpuEntitySprite* sprites, int dstStart, int count) {
 
 void flushMeshUploads(CommandContext* ctx) {
     if (!ctx || !ctx->commandList) return;
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return;
     syncCommandListGeneration(ctx);
     ensureBootstrapUploadsLocked(ctx);
@@ -215,7 +215,7 @@ void flushMeshUploads(CommandContext* ctx) {
 int registerSkin(Dx12Object* texView) {
     if (!texView || texView->cpuHandle.ptr == 0) return -1;
 
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return -1;
 
     DeviceContext& dc = deviceContextForJni();
@@ -262,7 +262,7 @@ int registerSkin(Dx12Object* texView) {
 }
 
 void unregisterSkin(int skinIndex) {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return;
     if (skinIndex < 0 || static_cast<size_t>(skinIndex) >= gState.skins.size()) return;
 
@@ -293,7 +293,7 @@ bool setFrameUniforms(CommandContext* ctx, const GpuEntityFrameUniforms& uniform
     normalizeVec3(normalized.lightDir0);
     normalizeVec3(normalized.lightDir1);
 
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return false;
 
     syncCommandListGeneration(ctx);

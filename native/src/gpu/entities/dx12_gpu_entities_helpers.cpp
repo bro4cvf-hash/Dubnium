@@ -3,14 +3,9 @@
 #include "dx12_gpu_entities_internal.h"
 
 #include "dx12_device.h"
-#include "dx12_pso_cache.h"
-
-#include <d3dcompiler.h>
 
 #include <algorithm>
-#include <cmath>
 #include <cstdio>
-#include <cstring>
 
 namespace dx12mc::gpu_entities {
 
@@ -21,53 +16,6 @@ namespace dx12mc::gpu_entities {
 void setErr(const std::string& msg) {
     gState.lastError = msg;
     dbgLog("[gpu_entities] %s", msg.c_str());
-}
-
-uint64_t alignUp(uint64_t v, uint64_t a) {
-    return (v + (a - 1)) & ~(a - 1);
-}
-
-ComPtr<ID3D12Resource> createBufferRes(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
-    uint64_t sizeBytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState,
-    const char* name) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = heapType;
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = sizeBytes;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    rd.Flags = flags;
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            initState, nullptr, IID_PPV_ARGS(&res)))) {
-        setErr(std::string("CreateCommittedResource failed: ") + name);
-        return nullptr;
-    }
-    return res;
-}
-
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, defines, nullptr,
-        entry, target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
-    }
-    return blob;
 }
 
 void syncCommandListGeneration(CommandContext* ctx) {
@@ -82,7 +30,6 @@ void syncCommandListGeneration(CommandContext* ctx) {
         gState.indexState = D3D12_RESOURCE_STATE_COMMON;
         gState.meshState = D3D12_RESOURCE_STATE_COMMON;
         gState.spriteState = D3D12_RESOURCE_STATE_COMMON;
-        gState.whiteTexState = D3D12_RESOURCE_STATE_COMMON;
         gState.shadowIdxState = D3D12_RESOURCE_STATE_COMMON;
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
@@ -109,47 +56,24 @@ void transitionRes(ID3D12GraphicsCommandList* list, ID3D12Resource* res,
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    if (gState.useBindlessHeap) {
-        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
-        const UINT slot = (index < kBindlessSkinCount)
-            ? (scene::kBindlessEntitiesBase + index)
-            : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
-        h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
-        return h;
-    }
-    static bool sWarned = false;
-    if (!sWarned) {
-        sWarned = true;
-        fprintf(stderr, "[dx12-entities] descCpu called without scene bindlessHeap\n");
-    }
-    return {};
+    const UINT slot = (index < kBindlessSkinCount)
+        ? (scene::kBindlessEntitiesBase + index)
+        : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
+    return gpu_d3d::bindlessCpu(slot);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    if (gState.useBindlessHeap) {
-        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
-        const UINT slot = (index < kBindlessSkinCount)
-            ? (scene::kBindlessEntitiesBase + index)
-            : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
-        h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
-        return h;
-    }
-    static bool sWarned = false;
-    if (!sWarned) {
-        sWarned = true;
-        fprintf(stderr, "[dx12-entities] descGpu called without scene bindlessHeap\n");
-    }
-    return {};
+    const UINT slot = (index < kBindlessSkinCount)
+        ? (scene::kBindlessEntitiesBase + index)
+        : (scene::kBindlessEntitiesFrameBase + (index - kBindlessSkinCount));
+    return gpu_d3d::bindlessGpu(slot);
 }
 
 bool ensureEntitiesHeapBound(CommandContext* ctx) {
-    if (gState.useBindlessHeap) {
-        ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
-        if (!bh) return false;
-        bindSingleDescHeap(ctx, bh, false);
-        return true;
-    }
-    return ensureDrawHeapBound(ctx);
+    ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
+    if (!bh) return false;
+    bindSingleDescHeap(ctx, bh, false);
+    return true;
 }
 
 UINT frameDescBase(UINT slot, UINT passIdx) {
@@ -157,40 +81,11 @@ UINT frameDescBase(UINT slot, UINT passIdx) {
         ((slot % kFrameSlots) * kMaxFramePasses + (passIdx % kMaxFramePasses)) * kFrameDescStride;
 }
 
-void normalizeVec3(float v[3]) {
-    float lenSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-    if (lenSq > 1e-8f) {
-        float invLen = 1.0f / std::sqrt(lenSq);
-        v[0] *= invLen;
-        v[1] *= invLen;
-        v[2] *= invLen;
-    } else {
-        v[0] = 0.0f;
-        v[1] = 1.0f;
-        v[2] = 0.0f;
-    }
-}
-
 void markSlotUsed(UINT slot) {
     DeviceContext& dc = deviceContextForJni();
     if (slot < kFrameSlots) {
-        gState.slotPendingFence[slot] = dc.queueFenceValue + 1;
+        gState.staging.slotFence[slot] = dc.queueFenceValue + 1;
     }
-}
-
-void coalesceFreeList(std::vector<FreeBlock>& list) {
-    if (list.size() <= 1) return;
-    std::sort(list.begin(), list.end(),
-        [](const FreeBlock& a, const FreeBlock& b) { return a.offset < b.offset; });
-    size_t out = 0;
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (out > 0 && list[out - 1].offset + list[out - 1].count == list[i].offset) {
-            list[out - 1].count += list[i].count;
-        } else {
-            list[out++] = list[i];
-        }
-    }
-    list.resize(out);
 }
 
 void reclaimRangeFreesLocked(std::vector<FreeBlock>& freeList,
@@ -250,23 +145,6 @@ void reclaimDeferredFreesLocked() {
     }
 }
 
-int allocFromFreeList(std::vector<FreeBlock>& list, int count, int& usedCount) {
-    if (count <= 0) return -1;
-    for (size_t i = 0; i < list.size(); ++i) {
-        if (list[i].count >= count) {
-            int offset = list[i].offset;
-            list[i].offset += count;
-            list[i].count -= count;
-            if (list[i].count == 0) {
-                list.erase(list.begin() + static_cast<ptrdiff_t>(i));
-            }
-            usedCount += count;
-            return offset;
-        }
-    }
-    return -1;
-}
-
 bool renderPartsTier1IfNeeded(CommandContext* ctx, int passMode,
                               const GpuEntityPartInstance* instances, int instanceCount,
                               Dx12Object* lightmapView, bool hasDepth,
@@ -274,7 +152,7 @@ bool renderPartsTier1IfNeeded(CommandContext* ctx, int passMode,
     if (!gState.tier1Mode.load(std::memory_order_relaxed)) return false;
     UINT maxSlots = kTier1SkinSlots;
     {
-        std::lock_guard<std::mutex> lock(gState.mutex);
+        TimedLockGuard lock(gState.mutex, kMtxEntities);
         if (!gState.ready || !gState.tier1Mode.load(std::memory_order_relaxed)) return false;
         maxSlots = gState.maxSkinSlots;
     }

@@ -8,7 +8,6 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.network.chat.Component;
 
 /**
  * DX Support page: reads GPU DX12 / DX12 Ultimate capabilities and renders crisp rows.
@@ -159,8 +158,9 @@ final class VideoSettingsCapabilities {
 
     static int supportListTop(Font font, Capabilities caps, VideoSettingsLayout lay,
                               boolean chinese) {
-        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 34 : 24;
-        return Math.min(lay.headerBottom + bannerH + 6, lay.listBottom);
+        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 30 : 20;
+        return Math.min(lay.headerBottom + VideoSettingsLayout.GROUP_GAP + bannerH
+            + VideoSettingsLayout.GROUP_GAP, lay.listBottom);
     }
 
     static List<SupportEntry> supportEntries(Capabilities caps, boolean chinese) {
@@ -191,36 +191,35 @@ final class VideoSettingsCapabilities {
     }
 
     static void drawSupportPage(GuiGraphicsExtractor graphics, Font font, VideoSettingsLayout lay,
-                                VideoSettingsPalette pal, Capabilities caps,
-                                int scroll, int maxScroll, boolean chinese) {
-        int statusColor = !caps.available ? 0xFFF87171
-            : caps.fullySupportsUltimate() ? 0xFF4ADE80 : 0xFFFBBF24;
+                                Capabilities caps, int scroll, int maxScroll, boolean chinese) {
+        int statusColor = !caps.available ? VideoSettingsPalette.STATUS_ERR
+            : caps.fullySupportsUltimate() ? VideoSettingsPalette.STATUS_OK
+                : VideoSettingsPalette.WARN_TEXT;
         int bannerX = lay.listLeft;
-        int bannerY = lay.headerBottom + 6;
+        int bannerY = lay.headerBottom + VideoSettingsLayout.GROUP_GAP;
         int bannerW = lay.listRight - lay.listLeft;
-        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 28 : 18;
-        Dx12GlassUi.roundedRect(graphics, bannerX, bannerY, bannerW, bannerH, 6,
-            Dx12GlassUi.alphaMul(statusColor, 0.12f));
-        Dx12GlassUi.roundedOutline(graphics, bannerX, bannerY, bannerW, bannerH, 6,
-            Dx12GlassUi.alphaMul(statusColor, 0.35f));
-        graphics.text(font, supportHeadline(caps, chinese), bannerX + 9, bannerY + 5,
-            statusColor, false);
+        int bannerH = (caps.available && !caps.adapter.isEmpty()) ? 30 : 20;
+        graphics.fill(bannerX, bannerY, bannerX + bannerW, bannerY + bannerH,
+            VideoSettingsPalette.BG_DEFAULT);
+        graphics.fill(bannerX, bannerY, bannerX + 2, bannerY + bannerH, statusColor);
+        graphics.text(font, supportHeadline(caps, chinese),
+            bannerX + VideoSettingsLayout.ROW_PAD_X + 2, bannerY + 6, statusColor, true);
         if (caps.available && !caps.adapter.isEmpty()) {
-            graphics.text(font, font.plainSubstrByWidth(caps.adapter, bannerW - 18),
-                bannerX + 9, bannerY + 16, pal.textDim, false);
+            graphics.text(font, font.plainSubstrByWidth(caps.adapter, bannerW - 16),
+                bannerX + VideoSettingsLayout.ROW_PAD_X + 2, bannerY + 17,
+                VideoSettingsPalette.FG_DISABLED, true);
         }
 
         int listTop = supportListTop(font, caps, lay, chinese);
         List<SupportEntry> entries = supportEntries(caps, chinese);
 
-        graphics.enableScissor(lay.contentX + 1, listTop, lay.contentX + lay.contentW - 1, lay.listBottom);
+        graphics.enableScissor(lay.listLeft, listTop, lay.listRight, lay.listBottom);
         for (int i = 0; i < entries.size(); i++) {
-            int rowY = listTop + i * VideoSettingsLayout.ROW_PITCH - scroll;
-            if (rowY + VideoSettingsLayout.ROW_HEIGHT <= listTop || rowY >= lay.listBottom) {
+            int rowY = listTop + i * VideoSettingsLayout.ROW_H - scroll;
+            if (rowY + VideoSettingsLayout.ROW_H <= listTop || rowY >= lay.listBottom) {
                 continue;
             }
-            drawSupportEntry(graphics, font, pal, entries.get(i),
-                lay.listLeft, rowY, lay.listRight);
+            drawSupportEntry(graphics, font, entries.get(i), lay.listLeft, rowY, lay.listRight);
         }
         graphics.disableScissor();
 
@@ -228,33 +227,31 @@ final class VideoSettingsCapabilities {
     }
 
     private static void drawSupportEntry(GuiGraphicsExtractor graphics, Font font,
-                                         VideoSettingsPalette pal, SupportEntry entry,
-                                         int x, int y, int rowRight) {
+                                         SupportEntry entry, int x, int y, int rowRight) {
         if (entry.header()) {
-            int labelY = y + VideoSettingsLayout.ROW_HEIGHT - font.lineHeight - 4;
-            graphics.text(font, entry.label(), x + 3, labelY, pal.textMuted, false);
-            int lineX = x + 3 + font.width(entry.label()) + 7;
-            if (lineX < rowRight - 4) {
-                graphics.fill(lineX, labelY + font.lineHeight / 2,
-                    rowRight - 2, labelY + font.lineHeight / 2 + 1, pal.divider);
-            }
+            graphics.fill(x, y, rowRight, y + VideoSettingsLayout.ROW_H,
+                VideoSettingsPalette.BG_MEDIUM);
+            int labelY = y + (VideoSettingsLayout.ROW_H - font.lineHeight) / 2 + 1;
+            graphics.text(font, entry.label(), x + VideoSettingsLayout.ROW_PAD_X, labelY,
+                VideoSettingsPalette.THEME, true);
             return;
         }
-        Dx12GlassUi.roundedRect(graphics, x, y, rowRight - x, VideoSettingsLayout.ROW_HEIGHT,
-            VideoSettingsLayout.ROW_RADIUS, pal.rowBg);
-        int textY = y + (VideoSettingsLayout.ROW_HEIGHT - font.lineHeight) / 2 + 1;
-        graphics.text(font, entry.label(), x + VideoSettingsLayout.ROW_PAD_X, textY, pal.text, false);
+        graphics.fill(x, y, rowRight, y + VideoSettingsLayout.ROW_H,
+            VideoSettingsPalette.BG_DEFAULT);
+        int textY = y + (VideoSettingsLayout.ROW_H - font.lineHeight) / 2 + 1;
+        graphics.text(font, entry.label(), x + VideoSettingsLayout.ROW_PAD_X, textY,
+            VideoSettingsPalette.FG, true);
 
         int controlRight = rowRight - VideoSettingsLayout.ROW_PAD_X;
-        int iconColor = entry.supported() ? 0xFF4ADE80 : 0xFFF87171;
-        int iconSize = 10;
-        int iconX = controlRight - iconSize;
-        Dx12GlassUi.drawIcon(graphics,
-            entry.supported() ? GlassUiAtlas.Icon.CHECK : GlassUiAtlas.Icon.CROSS,
-            iconX, y + (VideoSettingsLayout.ROW_HEIGHT - iconSize) / 2, iconSize, iconColor);
+        String mark = entry.supported() ? "Yes" : "No";
+        int markColor = entry.supported()
+            ? VideoSettingsPalette.STATUS_OK : VideoSettingsPalette.STATUS_ERR;
+        int markX = controlRight - font.width(mark);
+        graphics.text(font, mark, markX, textY, markColor, true);
         if (!entry.value().isEmpty()) {
             graphics.text(font, entry.value(),
-                iconX - 7 - font.width(entry.value()), textY, pal.textDim, false);
+                markX - 8 - font.width(entry.value()), textY,
+                VideoSettingsPalette.FG_DISABLED, true);
         }
     }
 }

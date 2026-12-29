@@ -39,7 +39,7 @@ bool renderGlyphs(CommandContext* ctx,
         if (!dc.device) return false;
         ID3D12Device* dev = dc.device.Get();
 
-        ensureWhiteTexUploadedLocked(ctx);
+        scene::ensureWhiteTexUploaded(list);
 
         UINT slot = gState.frameSlot % kFrameSlots;
         UINT batchIdx = gState.glyphBatchCursor[slot];
@@ -104,7 +104,7 @@ bool renderGlyphs(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescFont), fontTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &gState.whiteSrvDesc,
                     descCpu(base + kDescFont));
             }
             gState.cachedFontCpu[slot][batchIdx] = fontKey;
@@ -119,7 +119,7 @@ bool renderGlyphs(CommandContext* ctx,
                 dev->CopyDescriptorsSimple(1, descCpu(base + kDescLightmap), lightmapTex->cpuHandle,
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
             } else {
-                dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+                dev->CreateShaderResourceView(scene::getWhiteTex(), &gState.whiteSrvDesc,
                     descCpu(base + kDescLightmap));
             }
             gState.cachedLightmapCpu[slot][batchIdx] = lightmapKey;
@@ -127,9 +127,9 @@ bool renderGlyphs(CommandContext* ctx,
 
         int stIdx = seeThrough ? 1 : 0;
         int hdIdx = hasDepth ? 1 : 0;
-        int rzIdx = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
+        int rzIdx = (!seeThrough && (gState.lastFrameFlags & kFrameFlagReverseZ)) ? 1 : 0;
 
-        rootSig = gState.glyphRootSig.Get();
+        rootSig = gState.rootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.glyphPsos[stIdx][hdIdx][rzIdx].Get();
         frameCbvAddr = gState.frameUniformGpuVa[slot] +
@@ -182,7 +182,7 @@ bool renderUiQuads(CommandContext* ctx,
         DeviceContext& dc = deviceContextForJni();
         if (!dc.device) return false;
 
-        ensureWhiteTexUploadedLocked(ctx);
+        scene::ensureWhiteTexUploaded(list);
 
         UINT slot = gState.frameSlot % kFrameSlots;
         uint32_t remaining = gState.maxUiQuads - gState.uiInstCursor[slot];
@@ -243,7 +243,7 @@ bool renderUiQuads(CommandContext* ctx,
             }
         }
 
-        rootSig = gState.uiRootSig.Get();
+        rootSig = gState.rootSig.Get();
         bindlessHeap = scene::getBindlessHeap();
         pso = gState.uiPsos[hasDepth ? 1 : 0].Get();
         frameCbvAddr = gState.frameUniformGpuVa[slot] +

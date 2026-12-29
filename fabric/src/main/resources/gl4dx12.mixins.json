@@ -204,7 +204,8 @@
         "PalettedContainerFastMixin",
         "EntityShouldRenderFastMixin",
         "ClientLevelEntityTickProfMixin",
-        "SoundEngineDeviceThrottleMixin"
+        "SoundEngineDeviceThrottleMixin",
+        "OptionInstanceAccessor"
     ],
     "injectors": {
         "defaultRequire": 1

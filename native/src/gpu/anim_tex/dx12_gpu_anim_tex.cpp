@@ -63,9 +63,11 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     };
     const D3D_SHADER_MACRO* shaderDefines = tier1 ? tier1Defines : nullptr;
     const uint32_t psoVariant = tier1 ? 1u : 0u;
-    ComPtr<ID3DBlob> csBlob = compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1",
-        tier1 ? "gpu_anim_tex_v3_t1.hlsl" : "gpu_anim_tex_v3.hlsl", shaderDefines);
+    std::string shaderErr;
+    ComPtr<ID3DBlob> csBlob = gpu_d3d::compileShader(kAnimTexShaderSrc, "CSMain", "cs_5_1",
+        tier1 ? "gpu_anim_tex_v3_t1.hlsl" : "gpu_anim_tex_v3.hlsl", shaderDefines, &shaderErr);
     if (!csBlob) {
+        if (!shaderErr.empty()) setErr(shaderErr);
         return false;
     }
 
@@ -80,8 +82,12 @@ bool init(uint32_t maxUpdatesPerDispatch) {
         return false;
     }
 
-    ComPtr<ID3DBlob> csStepBlob = compileShader(kAnimTexShaderSrc, "CSMainStep", "cs_5_1",
-        tier1 ? "gpu_anim_tex_step_v3_t1.hlsl" : "gpu_anim_tex_step_v3.hlsl", shaderDefines);
+    shaderErr.clear();
+    ComPtr<ID3DBlob> csStepBlob = gpu_d3d::compileShader(kAnimTexShaderSrc, "CSMainStep", "cs_5_1",
+        tier1 ? "gpu_anim_tex_step_v3_t1.hlsl" : "gpu_anim_tex_step_v3.hlsl", shaderDefines, &shaderErr);
+    if (!csStepBlob && !shaderErr.empty()) {
+        setErr(shaderErr);
+    }
     if (csStepBlob) {
         D3D12_COMPUTE_PIPELINE_STATE_DESC psdStep{};
         psdStep.pRootSignature = gState.rootSig.Get();
@@ -97,7 +103,7 @@ bool init(uint32_t maxUpdatesPerDispatch) {
     // 4. Create 3-slot mapped UPLOAD ring buffers for AnimSpriteUpdate records
     UINT64 bufBytes = static_cast<UINT64>(gState.maxUpdatesPerFrame) * sizeof(AnimSpriteUpdate);
     for (UINT i = 0; i < kFrameSlots; ++i) {
-        gState.updateBuf[i] = createUploadBuffer(dev, bufBytes);
+        gState.updateBuf[i] = gpu_d3d::createUploadBuffer(dev, bufBytes, "gpu_anim_tex_updates");
         if (!gState.updateBuf[i]) {
             setErr("Failed to create GPU anim tex upload buffer");
             return false;

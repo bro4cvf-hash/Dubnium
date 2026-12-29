@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dx12_gpu_ui_text.h"
+#include "dx12_gpu_d3d.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -18,25 +19,25 @@ using Microsoft::WRL::ComPtr;
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 4;
+static constexpr UINT kFrameSlots = scene::kSceneFrameSlots;
 static constexpr UINT kMaxFrameCbvSlots = 64;
 
 static constexpr UINT kMaxGlyphBatchesPerFrame = 26;
 static constexpr UINT kGlyphDescStride = 3;  // t0=glyphs, t1=fontTex, t2=lightmap
 static constexpr UINT kGlyphDescBase = 0;
-static constexpr UINT kGlyphDescCount = kFrameSlots * kMaxGlyphBatchesPerFrame * kGlyphDescStride;  // 234
+static constexpr UINT kGlyphDescCount = kFrameSlots * kMaxGlyphBatchesPerFrame * kGlyphDescStride;  // 312
 
 // UI quads use one persistent full-range SRV per frame slot indexed via b1 root constant.
 static constexpr UINT kMaxUiBatchesPerFrame = 1;
 static constexpr UINT kUiDescStride = 1;  // t0=uiQuads
-static constexpr UINT kUiDescBase = kGlyphDescBase + kGlyphDescCount;  // 234
-static constexpr UINT kUiDescCount = kFrameSlots * kMaxUiBatchesPerFrame * kUiDescStride;  // 3
+static constexpr UINT kUiDescBase = kGlyphDescBase + kGlyphDescCount;  // 312
+static constexpr UINT kUiDescCount = kFrameSlots * kMaxUiBatchesPerFrame * kUiDescStride;  // 4
 
-static constexpr UINT kUiBindlessBase = kUiDescBase + kUiDescCount;  // 237
+static constexpr UINT kUiBindlessBase = kUiDescBase + kUiDescCount;  // 316
 static constexpr UINT kUiBindlessCount = kMaxUiTextures;             // 512
 static constexpr UINT kTier1UiTexCount = 128;                        // Tier 1 hardware cap [0..127]
 
-static constexpr UINT kTotalDescCount = kUiBindlessBase + kUiBindlessCount;  // 749
+static constexpr UINT kTotalDescCount = kUiBindlessBase + kUiBindlessCount;  // 828
 
 static constexpr UINT kDescGlyphs   = 0;  // t0
 static constexpr UINT kDescFont     = 1;  // t1
@@ -71,11 +72,10 @@ struct State {
     uint32_t cachedGlyphOff[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
     uint32_t cachedGlyphCnt[kFrameSlots][kMaxGlyphBatchesPerFrame] = {};
 
-    ComPtr<ID3D12RootSignature> glyphRootSig;
-    // [seeThrough: 0,1][hasDepth: 0,1][revZ: 0,1]
+    ComPtr<ID3D12RootSignature> rootSig;
+    // [seeThrough: 0,1][hasDepth: 0,1][revZ: 0,1] (seeThrough==1 aliases [1])
     ComPtr<ID3D12PipelineState> glyphPsos[2][2][2];
 
-    ComPtr<ID3D12RootSignature> uiRootSig;
     // [hasDepth: 0,1]
     ComPtr<ID3D12PipelineState> uiPsos[2];
 
@@ -97,26 +97,19 @@ struct State {
     bool pendingClear = false;
     uint64_t lastDispatchFence = 0;
 
-    // 1x1 white fallback Texture2D (AddRef alias of dx12_scene shared whiteTex)
-    ComPtr<ID3D12Resource> whiteTex;
     D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrvDesc{};
 };
 
 extern State gState;
 
 void setErr(const std::string& msg);
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize);
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines = nullptr);
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index);
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index);
 UINT glyphBatchDescBase(UINT slot, UINT batchIdx);
 UINT uiBatchDescBase(UINT slot, UINT batchIdx);
 void fillUiBindlessWhiteLocked(ID3D12Device* dev);
 void maybeExecutePendingClearLocked();
-void ensureWhiteTexUploadedLocked(CommandContext* ctx);
-bool createGlyphRootSignatureLocked(ID3D12Device* dev);
-bool createUiRootSignatureLocked(ID3D12Device* dev);
+bool createRootSignatureLocked(ID3D12Device* dev);
 bool createPsosLocked(ID3D12Device* dev);
 void shutdownLocked();
 

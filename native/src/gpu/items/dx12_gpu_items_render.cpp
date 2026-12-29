@@ -33,6 +33,11 @@ bool renderPass(CommandContext* ctx, int pass,
     uint32_t baseInstOffset = 0;
     thread_local std::vector<GpuItemInstance> localMega;
 
+    // Prepare shared gpu_entities arena outside gState.mutex to preserve lock ordering.
+    if (isUsingSharedArena()) {
+        gpu_entities::prepareExternalRead(ctx);
+    }
+
     {
         std::lock_guard<std::mutex> lock(gState.mutex);
         if (!gState.ready) return false;
@@ -41,10 +46,10 @@ bool renderPass(CommandContext* ctx, int pass,
         if (!dc.device) return false;
         ID3D12Device* dev = dc.device.Get();
 
-        ensureWhiteTexUploadedLocked(ctx);
+        scene::ensureWhiteTexUploaded(ctx->commandList);
 
-        // Ensure arena buffers are in combined read state (batched; zero-cost if already transitioned).
-        {
+        // Ensure own arena buffers are in combined read state (skipped in shared arena mode).
+        if (!gState.usingSharedArena) {
             D3D12_RESOURCE_BARRIER arenaBarriers[2] = {};
             UINT abCount = 0;
             if (gState.vertexArena && gState.vertexState != kVertexArenaReadState) {

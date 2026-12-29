@@ -8,164 +8,112 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * Draws individual setting row controls (switches, cycle chips with chevrons,
- * vertically-aligned sliders, and readonly badges).
+ * Sodium 0.9.4 flat controls: 10x10 square tickbox, plain right-aligned cycling value,
+ * hover-reveal rectangular slider (90x10 track), and muted readonly text.
  */
 final class VideoSettingsControls {
-    private static final long ANIM_FAST = Dx12GlassUi.ANIM_FAST;
-
     private VideoSettingsControls() {
     }
 
-    static void drawControl(GuiGraphicsExtractor graphics, Font font, VideoSettingsPalette pal,
-                            Row row, int rowY, int textY, int controlRight, float hover,
+    static void drawControl(GuiGraphicsExtractor g, Font font, Row row,
+                            int rowY, int textY, int controlRight,
                             boolean hovered, boolean enabled, boolean dragging) {
         switch (row.kind) {
-            case READONLY -> drawReadonly(graphics, font, pal, controlRight, rowY, textY);
+            case READONLY -> drawReadonly(g, font, controlRight, textY);
             case BOOLEAN -> {
                 if (hovered && enabled) {
-                    graphics.requestCursor(CursorTypes.POINTING_HAND);
+                    g.requestCursor(CursorTypes.POINTING_HAND);
                 }
-                drawSwitch(graphics, pal, row, controlRight, rowY, enabled, hover);
+                drawTickBox(g, row, controlRight, rowY, enabled);
             }
             case CYCLE -> {
                 if (hovered && enabled) {
-                    graphics.requestCursor(CursorTypes.POINTING_HAND);
+                    g.requestCursor(CursorTypes.POINTING_HAND);
                 }
-                drawCycleChip(graphics, font, pal, row, controlRight, rowY, textY, enabled, hover);
+                drawValueText(g, font, row.valueText(), controlRight, textY, enabled);
             }
             case SLIDER -> {
                 if (hovered && enabled) {
-                    graphics.requestCursor(CursorTypes.RESIZE_EW);
+                    g.requestCursor(CursorTypes.RESIZE_EW);
                 }
-                drawSlider(graphics, font, pal, row, controlRight, rowY, textY, hover, enabled, dragging);
+                if (enabled && (hovered || dragging)) {
+                    drawSlider(g, font, row, controlRight, rowY, textY);
+                } else {
+                    drawValueText(g, font, row.valueText(), controlRight, textY, enabled);
+                }
             }
         }
     }
 
-    private static void drawReadonly(GuiGraphicsExtractor graphics, Font font,
-                                     VideoSettingsPalette pal, int controlRight, int rowY, int textY) {
+    private static void drawReadonly(GuiGraphicsExtractor g, Font font,
+                                     int controlRight, int textY) {
         Component value = VideoSettingsLayout.backendLabel();
-        int vw = font.width(value);
-        int pillW = vw + 10;
-        int pillH = 13;
-        int pillX = controlRight - pillW;
-        int pillY = rowY + (VideoSettingsLayout.ROW_HEIGHT - pillH) / 2;
-        Dx12GlassUi.roundedRect(graphics, pillX, pillY, pillW, pillH, pillH / 2,
-            Dx12GlassUi.onSurface(0.06f));
-        Dx12GlassUi.roundedOutline(graphics, pillX, pillY, pillW, pillH, pillH / 2, pal.divider);
-        graphics.text(font, value, pillX + 6, pillY + (pillH - font.lineHeight) / 2 + 1,
-            pal.textDim, false);
+        g.text(font, value, controlRight - font.width(value), textY,
+            VideoSettingsPalette.FG_DISABLED, true);
     }
 
-    private static void drawCycleChip(GuiGraphicsExtractor graphics, Font font,
-                                      VideoSettingsPalette pal, Row row, int controlRight,
-                                      int rowY, int textY, boolean enabled, float hover) {
-        Component value = row.valueText();
-        int vw = font.width(value);
-        int chevSize = 6;
-        int padX = 4;
-        int chipH = VideoSettingsLayout.CHIP_HEIGHT;
-        int chipW = vw + (chevSize + 3) * 2 + padX * 2;
-        int chipX = controlRight - chipW;
-        int chipY = rowY + (VideoSettingsLayout.ROW_HEIGHT - chipH) / 2;
+    private static void drawValueText(GuiGraphicsExtractor g, Font font,
+                                      Component value, int controlRight, int textY,
+                                      boolean enabled) {
+        g.text(font, value, controlRight - font.width(value), textY,
+            enabled ? VideoSettingsPalette.FG : VideoSettingsPalette.FG_DISABLED, true);
+    }
 
-        int bg = enabled
-            ? Dx12GlassUi.onSurface(0.07f + 0.06f * hover)
-            : Dx12GlassUi.onSurface(0.03f);
-        Dx12GlassUi.roundedRect(graphics, chipX, chipY, chipW, chipH, chipH / 2, bg);
-        if (enabled && hover > 0.05f) {
-            Dx12GlassUi.roundedOutline(graphics, chipX, chipY, chipW, chipH, chipH / 2,
-                Dx12GlassUi.lerpColor(pal.border, Dx12GlassUi.alphaMul(pal.accent, 0.55f), hover));
+    /** Sodium TickBoxControl: 10x10 square with 6x6 solid inner fill when checked. */
+    private static void drawTickBox(GuiGraphicsExtractor g, Row row,
+                                    int controlRight, int rowY, boolean enabled) {
+        boolean checked = Boolean.TRUE.equals(row.currentValue());
+        int size = VideoSettingsLayout.TICKBOX_SIZE;
+        int x1 = controlRight - size;
+        int y1 = rowY + (VideoSettingsLayout.ROW_H - size) / 2;
+        int color = !enabled
+            ? VideoSettingsPalette.FG_DISABLED
+            : (checked ? VideoSettingsPalette.THEME : VideoSettingsPalette.FG);
+
+        if (checked) {
+            g.fill(x1 + 2, y1 + 2, x1 + size - 2, y1 + size - 2, color);
+            VideoSettingsPalette.drawBorder(g, x1, y1, size, size, color);
         } else {
-            Dx12GlassUi.roundedOutline(graphics, chipX, chipY, chipW, chipH, chipH / 2, pal.divider);
+            // Sodium 3px corner brackets for unchecked state
+            int c = 3;
+            g.fill(x1, y1, x1 + c, y1 + 1, color);
+            g.fill(x1, y1, x1 + 1, y1 + c, color);
+            g.fill(x1 + size - c, y1, x1 + size, y1 + 1, color);
+            g.fill(x1 + size - 1, y1, x1 + size, y1 + c, color);
+            g.fill(x1, y1 + size - 1, x1 + c, y1 + size, color);
+            g.fill(x1, y1 + size - c, x1 + 1, y1 + size, color);
+            g.fill(x1 + size - c, y1 + size - 1, x1 + size, y1 + size, color);
+            g.fill(x1 + size - 1, y1 + size - c, x1 + size, y1 + size, color);
         }
-
-        int chevColor = enabled
-            ? Dx12GlassUi.lerpColor(pal.textMuted, pal.textDim, hover)
-            : Dx12GlassUi.alphaMul(pal.textMuted, 0.5f);
-        int chevY = chipY + (chipH - chevSize) / 2;
-        Dx12GlassUi.drawIcon(graphics, GlassUiAtlas.Icon.CHEVRON_LEFT, chipX + padX, chevY,
-            chevSize, chevColor);
-        Dx12GlassUi.drawIcon(graphics, GlassUiAtlas.Icon.CHEVRON_RIGHT,
-            chipX + chipW - padX - chevSize, chevY, chevSize, chevColor);
-
-        int labelX = chipX + (chipW - vw) / 2;
-        int labelY = chipY + (chipH - font.lineHeight) / 2 + 1;
-        graphics.text(font, value, labelX, labelY, enabled ? pal.text : pal.textMuted, false);
     }
 
-    private static void drawSlider(GuiGraphicsExtractor graphics, Font font,
-                                   VideoSettingsPalette pal, Row row, int controlRight,
-                                   int rowY, int textY, float hover, boolean enabled,
-                                   boolean dragging) {
-        Component value = row.valueText();
-        int valueColW = row.sliderValueColW(font);
-        int valueX = controlRight - font.width(value);
-        float active = dragging ? 1f : hover;
+    /** Sodium SliderControl: 90x10 track with 4px rectangular thumb + value on its left. */
+    private static void drawSlider(GuiGraphicsExtractor g, Font font, Row row,
+                                   int controlRight, int rowY, int textY) {
+        int sliderW = VideoSettingsLayout.SLIDER_W;
+        int sliderH = VideoSettingsLayout.SLIDER_H;
+        int sliderX = controlRight - sliderW;
+        int sliderY = rowY + (VideoSettingsLayout.ROW_H - sliderH) / 2;
 
-        graphics.text(font, value, valueX, textY,
-            enabled ? Dx12GlassUi.lerpColor(pal.textDim, pal.text, active) : pal.textMuted, false);
+        // Track background + 1px center rail
+        int centerY = rowY + VideoSettingsLayout.ROW_H / 2;
+        g.fill(sliderX, centerY - 1, sliderX + sliderW, centerY, VideoSettingsPalette.FG);
 
-        int sliderX = controlRight - valueColW - VideoSettingsLayout.VALUE_GAP
-            - VideoSettingsLayout.SLIDER_WIDTH;
-        int trackH = VideoSettingsLayout.SLIDER_TRACK_HEIGHT;
-        int trackY = rowY + (VideoSettingsLayout.ROW_HEIGHT - trackH) / 2;
+        // Filled portion in theme tint
         float frac = Mth.clamp((float) row.sliderFraction(), 0f, 1f);
-
-        int trackColor = enabled
-            ? Dx12GlassUi.onSurface(0.16f + 0.10f * active)
-            : Dx12GlassUi.onSurface(0.09f);
-        Dx12GlassUi.roundedRect(graphics, sliderX, trackY, VideoSettingsLayout.SLIDER_WIDTH,
-            trackH, 1, trackColor);
-
-        int thumbR = dragging ? 5 : 4;
-        int thumbCenterX = sliderX + Math.round(frac * VideoSettingsLayout.SLIDER_WIDTH);
-        int fillW = thumbCenterX - sliderX;
-        if (fillW > 0) {
-            int fillColor = enabled
-                ? Dx12GlassUi.lerpColor(Dx12GlassUi.alphaMul(pal.accent, 0.85f), pal.accent, active)
-                : Dx12GlassUi.alphaMul(pal.accent, 0.30f);
-            Dx12GlassUi.roundedRect(graphics, sliderX, trackY, fillW, trackH, 1, fillColor);
+        int thumbW = 4;
+        int thumbX = sliderX + Math.round(frac * (sliderW - thumbW));
+        if (thumbX > sliderX) {
+            g.fill(sliderX, centerY - 1, thumbX, centerY + 1, VideoSettingsPalette.THEME);
         }
 
-        int thumbCenterY = rowY + VideoSettingsLayout.ROW_HEIGHT / 2;
-        if (enabled && active > 0.05f) {
-            Dx12GlassUi.drawDisc(graphics, thumbCenterX, thumbCenterY, thumbR + 3,
-                Dx12GlassUi.alphaMul(pal.accent, 0.22f * active));
-        }
-        int thumbColor = enabled
-            ? (dragging ? pal.accent : Dx12GlassUi.lerpColor(pal.border, pal.accent, active))
-            : Dx12GlassUi.alphaMul(pal.text, 0.35f);
-        Dx12GlassUi.drawDisc(graphics, thumbCenterX, thumbCenterY, thumbR, thumbColor);
-        if (enabled && !dragging) {
-            Dx12GlassUi.drawDisc(graphics, thumbCenterX, thumbCenterY, thumbR - 1, 0xFFFFFFFF);
-        }
-    }
+        // Solid rectangular thumb
+        g.fill(thumbX, sliderY, thumbX + thumbW, sliderY + sliderH,
+            VideoSettingsPalette.THEME_LIGHTER);
 
-    private static void drawSwitch(GuiGraphicsExtractor graphics, VideoSettingsPalette pal,
-                                   Row row, int controlRight, int rowY, boolean enabled,
-                                   float hover) {
-        boolean checked = (Boolean) row.option.get();
-        float t = row.switchAnim.target(checked ? 1f : 0f, ANIM_FAST);
-        int sw = VideoSettingsLayout.SWITCH_WIDTH;
-        int sh = VideoSettingsLayout.SWITCH_HEIGHT;
-        int x = controlRight - sw;
-        int y = rowY + (VideoSettingsLayout.ROW_HEIGHT - sh) / 2;
-
-        int offBg = Dx12GlassUi.onSurface(0.16f + 0.06f * hover);
-        int trackColor = enabled
-            ? Dx12GlassUi.lerpColor(offBg, pal.accent, t)
-            : Dx12GlassUi.onSurface(0.07f);
-        Dx12GlassUi.roundedRect(graphics, x, y, sw, sh, sh / 2, trackColor);
-        if (!checked || !enabled) {
-            Dx12GlassUi.roundedOutline(graphics, x, y, sw, sh, sh / 2, pal.divider);
-        }
-
-        int knob = sh - 4;
-        int travel = sw - knob - 4;
-        int knobX = x + 2 + Math.round(t * travel);
-        int knobColor = enabled ? 0xFFFFFFFF : Dx12GlassUi.alphaMul(pal.text, 0.50f);
-        Dx12GlassUi.drawDisc(graphics, knobX + knob / 2, y + sh / 2, knob / 2, knobColor);
+        // Crisp value text to the left of the slider track
+        Component value = row.valueText();
+        int valueX = sliderX - VideoSettingsLayout.VALUE_GAP - font.width(value);
+        g.text(font, value, valueX, textY, VideoSettingsPalette.FG, true);
     }
 }

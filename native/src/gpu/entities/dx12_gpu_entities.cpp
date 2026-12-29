@@ -17,7 +17,7 @@ State gState;
 // ---------------------------------------------------------------------------
 
 bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxShadows) {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (gState.ready) return true;
 
     DeviceContext& dc = deviceContextForJni();
@@ -45,17 +45,14 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
     gState.maxShadows       = (maxShadows       > 0) ? maxShadows       : kDefaultMaxShadows / vramDiv;
     gState.lastError.clear();
 
-    // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex).
+    // 0. Lazily initialize dx12_scene shared core (root sig, bindlessHeap, whiteTex) and fail closed.
     scene::ensureSharedCore();
-    const bool hasUnivRootSig = scene::isSharedCoreReady() && (scene::getUniversalRootSignature() != nullptr);
-    gState.useBindlessHeap = scene::isSharedCoreReady() && (scene::getBindlessHeap() != nullptr);
-    gState.useSharedWhiteTex = scene::isSharedCoreReady() && (scene::getWhiteTex() != nullptr);
-    if (!hasUnivRootSig || !gState.useBindlessHeap) {
+    if (!scene::isSharedCoreReady() || !scene::getUniversalRootSignature() ||
+        !scene::getBindlessHeap() || !scene::getWhiteTex()) {
         static bool sWarned = false;
         if (!sWarned) {
             sWarned = true;
-            fprintf(stderr, "[dx12-entities] dx12_scene shared core unavailable (univRootSig=%d bindlessHeap=%d)\n",
-                hasUnivRootSig ? 1 : 0, gState.useBindlessHeap ? 1 : 0);
+            std::fprintf(stderr, "[dx12-entities] dx12_scene shared core unavailable\n");
         }
         setErr("dx12_scene shared core unavailable for gpu_entities");
         return false;
@@ -87,44 +84,8 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         }
     }
 
-    // 2. 1x1 white fallback TEXTURE2D + staging upload buffer (shared from dx12_scene when ready)
-    if (gState.useSharedWhiteTex) {
-        gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
-        gState.whiteTexStaging.Reset();
-        gState.whiteTexInitPending = false;
-    } else {
-        D3D12_HEAP_PROPERTIES hp{};
-        hp.Type = D3D12_HEAP_TYPE_DEFAULT;
-        D3D12_RESOURCE_DESC rd{};
-        rd.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
-        rd.Width = 1;
-        rd.Height = 1;
-        rd.DepthOrArraySize = 1;
-        rd.MipLevels = 1;
-        rd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-        rd.SampleDesc.Count = 1;
-        rd.Flags = D3D12_RESOURCE_FLAG_NONE;
-        if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-                D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&gState.whiteTex)))) {
-            setErr("Create white fallback texture failed");
-            return false;
-        }
-        gState.whiteTexRowPitch = D3D12_TEXTURE_DATA_PITCH_ALIGNMENT;
-        gState.whiteTexStaging = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD,
-            gState.whiteTexRowPitch, D3D12_RESOURCE_FLAG_NONE,
-            D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_white_staging");
-        if (!gState.whiteTexStaging) return false;
-        uint8_t* ptr = nullptr;
-        D3D12_RANGE noRead{ 0, 0 };
-        if (FAILED(gState.whiteTexStaging->Map(0, &noRead, reinterpret_cast<void**>(&ptr))) || !ptr) {
-            setErr("Map white fallback staging failed");
-            return false;
-        }
-        const uint32_t whitePixel = 0xFFFFFFFFu;
-        std::memcpy(ptr, &whitePixel, sizeof(whitePixel));
-        gState.whiteTexStaging->Unmap(0, nullptr);
-        gState.whiteTexInitPending = true;
-    }
+    // 2. Shared 1x1 white fallback TEXTURE2D (owned by dx12_scene; AddRef alias)
+    gState.whiteTex = scene::getWhiteTex();
 
     // 3. Static shadow quad index buffer (0, 1, 2, 0, 2, 3)
     {
@@ -146,13 +107,13 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
         gState.shadowIndexInitPending = true;
     }
 
-    // 4. 4-slot mapped UPLOAD rings (stagingRing[s] is lazily allocated on first uploadMesh())
+    // 4. 4-slot mapped UPLOAD rings (staging ring slots are lazily allocated on first uploadMesh())
     const uint64_t partRingBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuDynamicPartInstance);
     const uint64_t shadowRingBytes = static_cast<uint64_t>(gState.maxShadows) * sizeof(GpuShadowInstance);
     const uint64_t indirectBytes = static_cast<uint64_t>(gState.maxInstances) * sizeof(GpuEntityDrawCmd);
     D3D12_RANGE noRead{ 0, 0 };
+    gState.staging.reset();
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.stagingRing[s].Reset(); gState.stagingPtr[s] = nullptr;
         gState.partInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, partRingBytes,
             D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_GENERIC_READ, "gpu_entities_part_ring");
         gState.shadowInstanceRing[s] = createBufferRes(dev, D3D12_HEAP_TYPE_UPLOAD, shadowRingBytes,
@@ -171,24 +132,12 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
             setErr("Map UPLOAD ring failed"); return false;
         }
         gState.frameUniformGpuVa[s] = gState.frameUniformBuf[s]->GetGPUVirtualAddress();
-        gState.stagingCursor[s] = 0; gState.slotPendingFence[s] = 0;
         gState.partInstanceCursor[s] = 0; gState.shadowInstanceCursor[s] = 0;
         gState.indirectArgCursor[s] = 0; gState.frameUniformCursor[s] = 0;
         gState.activeFrameCbvSlot[s] = 0; gState.frameDescCursor[s] = 0;
     }
 
-    // 5. Verify SHADER_VISIBLE descriptor heap (scene bindlessHeap or fallback drawHeap)
-    if (gState.useBindlessHeap) {
-        if (!scene::getBindlessHeap()) {
-            setErr("dx12_scene bindlessHeap not initialized");
-            return false;
-        }
-    } else if (!dc.drawHeap) {
-        setErr("Shared drawHeap not initialized");
-        return false;
-    }
-
-    // Pre-fill ALL 4096 skin slots + frame fallback texture slots with valid 1x1 white TEXTURE2D SRV
+    // 5. Pre-fill ALL skin slots + frame fallback texture slots with valid 1x1 white TEXTURE2D SRV
     gState.whiteSrvDesc = {};
     gState.whiteSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     gState.whiteSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
@@ -235,37 +184,28 @@ bool init(int maxArenaVertices, int maxArenaIndices, int maxInstances, int maxSh
 
     gState.ready = true;
     std::fprintf(stderr,
-        "[dx12-entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u bindlessHeap=%s sharedWhiteTex=%s\n",
+        "[dx12-entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u\n",
         gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
-        gState.maxSkinSlots,
-        gState.useBindlessHeap ? "true" : "false",
-        gState.useSharedWhiteTex ? "true" : "false");
-    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u bindlessHeap=%d sharedWhiteTex=%d",
+        gState.maxSkinSlots);
+    dbgLogInfo("[gpu_entities] initialized: maxVerts=%d maxIndices=%d maxInstances=%d maxShadows=%d bindlessSkins=%u",
         gState.maxArenaVertices, gState.maxArenaIndices, gState.maxInstances, gState.maxShadows,
-        gState.maxSkinSlots, gState.useBindlessHeap ? 1 : 0, gState.useSharedWhiteTex ? 1 : 0);
+        gState.maxSkinSlots);
     return true;
 }
 
 void shutdown() {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     gState.ready = false;
 
+    gState.staging.reset();
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        if (gState.stagingRing[s] && gState.stagingPtr[s]) { gState.stagingRing[s]->Unmap(0, nullptr); gState.stagingPtr[s] = nullptr; }
         if (gState.partInstanceRing[s] && gState.partInstancePtr[s]) { gState.partInstanceRing[s]->Unmap(0, nullptr); gState.partInstancePtr[s] = nullptr; }
         if (gState.shadowInstanceRing[s] && gState.shadowInstancePtr[s]) { gState.shadowInstanceRing[s]->Unmap(0, nullptr); gState.shadowInstancePtr[s] = nullptr; }
         if (gState.indirectArgRing[s] && gState.indirectArgPtr[s]) { gState.indirectArgRing[s]->Unmap(0, nullptr); gState.indirectArgPtr[s] = nullptr; }
         if (gState.frameUniformBuf[s] && gState.frameUniformPtr[s]) { gState.frameUniformBuf[s]->Unmap(0, nullptr); gState.frameUniformPtr[s] = nullptr; }
-        for (auto& ob : gState.overflow[s]) { if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr); }
-        gState.overflow[s].clear();
-        gState.stagingRing[s].Reset(); gState.partInstanceRing[s].Reset();
+        gState.partInstanceRing[s].Reset();
         gState.shadowInstanceRing[s].Reset(); gState.indirectArgRing[s].Reset(); gState.frameUniformBuf[s].Reset();
     }
-    for (auto& ob : gState.overflowPool) {
-        if (ob.res && ob.mapped) ob.res->Unmap(0, nullptr);
-    }
-    gState.overflowPool.clear();
-    gState.overflowPoolBytes = 0;
 
     gState.pendingCopies.clear();
     gState.skins.clear();
@@ -313,10 +253,8 @@ void shutdown() {
     gState.rootSig.Reset();
     gState.tier1Mode.store(false, std::memory_order_relaxed);
     gState.maxSkinSlots = kBindlessSkinCount;
-    gState.useBindlessHeap = false;
-    gState.useSharedWhiteTex = false;
     gState.shadowIndexStaging.Reset(); gState.shadowIndexBuf.Reset();
-    gState.whiteTexStaging.Reset(); gState.whiteTex.Reset();
+    gState.whiteTex.Reset();
     gState.meshDescs.clear();
     gState.spriteBuf.Reset(); gState.meshBuf.Reset();
     gState.indexArena.Reset(); gState.vertexArena.Reset();
@@ -326,7 +264,7 @@ void shutdown() {
 }
 
 bool isReady() {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     return gState.ready;
 }
 

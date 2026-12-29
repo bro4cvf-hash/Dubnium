@@ -52,66 +52,74 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
         return false;
     }
 
-    // 3. Persistent geometry arena (DEFAULT heap)
-    const UINT64 vtxArenaBytes = static_cast<UINT64>(gState.maxVerts) * sizeof(GpuItemVertex);
-    const UINT64 idxArenaBytes = static_cast<UINT64>(gState.maxIndices) * sizeof(uint32_t);
-    gState.vertexArena = createBuffer(dev, D3D12_HEAP_TYPE_DEFAULT, vtxArenaBytes, D3D12_RESOURCE_STATE_COMMON);
-    gState.indexArena = createBuffer(dev, D3D12_HEAP_TYPE_DEFAULT, idxArenaBytes, D3D12_RESOURCE_STATE_COMMON);
-    if (!gState.vertexArena || !gState.indexArena) {
-        setErr("Failed to create gpu_items persistent geometry arena");
-        shutdownLocked();
-        return false;
+    // 3. Persistent geometry arena (share gpu_entities arena when available, else own-arena fallback)
+    const gpu_entities::SharedArenaInfo sharedArena = gpu_entities::getSharedArenaInfo();
+    ID3D12Resource* srvVertRes = nullptr;
+    ID3D12Resource* srvIdxRes = nullptr;
+    if (sharedArena.ready && sharedArena.vertexArena && sharedArena.indexArena &&
+        sharedArena.maxVertices > 0 && sharedArena.maxIndices > 0) {
+        gState.usingSharedArena = true;
+        gState.usingSharedArenaAtomic.store(true, std::memory_order_release);
+        gState.vertexArena.Reset();
+        gState.indexArena.Reset();
+        gState.vertexArenaGpuVa = sharedArena.vertexArenaGpuVa;
+        gState.indexArenaGpuVa = sharedArena.indexArenaGpuVa;
+        gState.maxVerts = static_cast<uint32_t>(sharedArena.maxVertices);
+        gState.maxIndices = static_cast<uint32_t>(sharedArena.maxIndices);
+        gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.indexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.vertFreeList.clear();
+        gState.idxFreeList.clear();
+        gState.usedVerts = 0;
+        gState.usedIndices = 0;
+        srvVertRes = sharedArena.vertexArena;
+        srvIdxRes = sharedArena.indexArena;
+    } else {
+        gState.usingSharedArena = false;
+        gState.usingSharedArenaAtomic.store(false, std::memory_order_release);
+        const UINT64 vtxArenaBytes = static_cast<UINT64>(gState.maxVerts) * sizeof(GpuItemVertex);
+        const UINT64 idxArenaBytes = static_cast<UINT64>(gState.maxIndices) * sizeof(uint32_t);
+        std::string bufErr;
+        gState.vertexArena = gpu_d3d::createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, vtxArenaBytes,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_items_vertex_arena", &bufErr);
+        gState.indexArena = gpu_d3d::createBufferRes(dev, D3D12_HEAP_TYPE_DEFAULT, idxArenaBytes,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COMMON, "gpu_items_index_arena", &bufErr);
+        if (!gState.vertexArena || !gState.indexArena) {
+            setErr(bufErr.empty() ? "Failed to create gpu_items persistent geometry arena" : bufErr);
+            shutdownLocked();
+            return false;
+        }
+        gState.vertexArenaGpuVa = gState.vertexArena->GetGPUVirtualAddress();
+        gState.indexArenaGpuVa = gState.indexArena->GetGPUVirtualAddress();
+        gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.indexState = D3D12_RESOURCE_STATE_COMMON;
+        gState.vertFreeList = { { 0, gState.maxVerts } };
+        gState.idxFreeList = { { 0, gState.maxIndices } };
+        gState.usedVerts = 0;
+        gState.usedIndices = 0;
+        srvVertRes = gState.vertexArena.Get();
+        srvIdxRes = gState.indexArena.Get();
     }
-    gState.vertexArenaGpuVa = gState.vertexArena->GetGPUVirtualAddress();
-    gState.indexArenaGpuVa = gState.indexArena->GetGPUVirtualAddress();
-    gState.vertexState = D3D12_RESOURCE_STATE_COMMON;
-    gState.indexState = D3D12_RESOURCE_STATE_COMMON;
-    gState.vertFreeList = { { 0, gState.maxVerts } };
-    gState.idxFreeList = { { 0, gState.maxIndices } };
-    gState.usedVerts = 0;
-    gState.usedIndices = 0;
 
     // Cache static vertexArena (t1) and indexArena (t2) SRVs across all frame/batch descriptor blocks.
-    {
-        D3D12_SHADER_RESOURCE_VIEW_DESC vtxSrv{};
-        vtxSrv.Format = DXGI_FORMAT_UNKNOWN;
-        vtxSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        vtxSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        vtxSrv.Buffer.FirstElement = 0;
-        vtxSrv.Buffer.NumElements = gState.maxVerts;
-        vtxSrv.Buffer.StructureByteStride = sizeof(GpuItemVertex);
-
-        D3D12_SHADER_RESOURCE_VIEW_DESC idxSrv{};
-        idxSrv.Format = DXGI_FORMAT_UNKNOWN;
-        idxSrv.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
-        idxSrv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        idxSrv.Buffer.FirstElement = 0;
-        idxSrv.Buffer.NumElements = gState.maxIndices;
-        idxSrv.Buffer.StructureByteStride = sizeof(uint32_t);
-
-        for (UINT s = 0; s < kFrameSlots; ++s) {
-            for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
-                UINT base = batchDescBase(s, b);
-                dev->CreateShaderResourceView(gState.vertexArena.Get(), &vtxSrv, descCpu(base + kDescVertices));
-                dev->CreateShaderResourceView(gState.indexArena.Get(), &idxSrv, descCpu(base + kDescIndices));
-            }
+    for (UINT s = 0; s < kFrameSlots; ++s) {
+        for (UINT b = 0; b < kMaxBatchesPerFrame; ++b) {
+            UINT base = batchDescBase(s, b);
+            gpu_d3d::writeStructuredBufSrv(dev, srvVertRes, gState.maxVerts, sizeof(GpuItemVertex), descCpu(base + kDescVertices));
+            gpu_d3d::writeStructuredBufSrv(dev, srvIdxRes, gState.maxIndices, sizeof(uint32_t), descCpu(base + kDescIndices));
         }
     }
 
-    // 4. Per-frame UPLOAD buffers (staging ring, instance ring, frame CBV ring)
+    // 4. Per-frame UPLOAD buffers (instance ring, frame CBV ring)
     const UINT64 instBytes = static_cast<UINT64>(gState.maxInstances) * sizeof(GpuItemInstance);
     const UINT64 cbvBytes = static_cast<UINT64>(kMaxFrameCbvSlots) * sizeof(GpuItemFrameUniforms);
     D3D12_RANGE zeroRange{ 0, 0 };
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        // stagingRing[s] is lazily allocated on first uploadMesh()
-        gState.stagingRing[s].Reset();
-        gState.stagingPtr[s] = nullptr;
-
-        gState.instanceBuf[s] = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
-            instBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+        std::string bufErr;
+        gState.instanceBuf[s] = gpu_d3d::createUploadBuffer(dev, instBytes, "gpu_items_instance_buf", &bufErr);
         if (!gState.instanceBuf[s]) {
-            setErr("Failed to create gpu_items instance upload buffer");
+            setErr(bufErr.empty() ? "Failed to create gpu_items instance upload buffer" : bufErr);
             shutdownLocked();
             return false;
         }
@@ -123,10 +131,9 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
         }
         gState.instancePtr[s] = static_cast<GpuItemInstance*>(instMapped);
 
-        gState.frameUniformBuf[s] = createBuffer(dev, D3D12_HEAP_TYPE_UPLOAD,
-            cbvBytes, D3D12_RESOURCE_STATE_GENERIC_READ);
+        gState.frameUniformBuf[s] = gpu_d3d::createUploadBuffer(dev, cbvBytes, "gpu_items_frame_cbv", &bufErr);
         if (!gState.frameUniformBuf[s]) {
-            setErr("Failed to create gpu_items frame uniform upload buffer");
+            setErr(bufErr.empty() ? "Failed to create gpu_items frame uniform upload buffer" : bufErr);
             shutdownLocked();
             return false;
         }
@@ -156,8 +163,8 @@ bool init(uint32_t maxVerts, uint32_t maxIndices, uint32_t maxInstances) {
 
     gState.ready = true;
     std::fprintf(stderr,
-        "[dx12-items] initialized: maxVerts=%u maxIndices=%u maxInstances=%u univRootSig=true bindlessHeap=true sharedWhiteTex=true\n",
-        gState.maxVerts, gState.maxIndices, gState.maxInstances);
+        "[dx12-items] initialized: maxVerts=%u maxIndices=%u maxInstances=%u sharedArena=%s univRootSig=true bindlessHeap=true sharedWhiteTex=true\n",
+        gState.maxVerts, gState.maxIndices, gState.maxInstances, gState.usingSharedArena ? "true" : "false");
     return true;
 }
 
@@ -171,6 +178,10 @@ bool isReady() {
     return gState.ready;
 }
 
+bool isUsingSharedArena() {
+    return gState.usingSharedArenaAtomic.load(std::memory_order_acquire);
+}
+
 void beginFrame() {
     std::lock_guard<std::mutex> lock(gState.mutex);
     gState.frameSlot = (gState.frameSlot + 1) % kFrameSlots;
@@ -180,43 +191,19 @@ void beginFrame() {
     gState.frameCbvCursor[s] = 0;
     gState.activeFrameCbvSlot[s] = 0;
 
-    if (gState.stagingCursor[s] > 0 || !gState.overflow[s].empty()) {
+    if (!gState.usingSharedArena) {
         DeviceContext& dc = deviceContextForJni();
         if (dc.queueFence) {
-            uint64_t completed = dc.queueFence->GetCompletedValue();
-            if (completed >= gState.slotPendingFence[s]) {
-                bool slotHasPendingCopy = false;
-                ID3D12Resource* ringRes = gState.stagingRing[s].Get();
-                for (const PendingCopy& pc : gState.pendingCopies) {
-                    if (pc.src == ringRes) {
-                        slotHasPendingCopy = true;
-                        break;
+            gState.staging.recycleSlot(s, dc.queueFence->GetCompletedValue(), kOverflowPoolMaxBytes,
+                [](ID3D12Resource* res) {
+                    for (const PendingCopy& pc : gState.pendingCopies) {
+                        if (pc.src == res) return true;
                     }
-                    for (const auto& ob : gState.overflow[s]) {
-                        if (pc.src == ob.res.Get()) {
-                            slotHasPendingCopy = true;
-                            break;
-                        }
-                    }
-                    if (slotHasPendingCopy) break;
-                }
-                if (!slotHasPendingCopy) {
-                    gState.stagingCursor[s] = 0;
-                    for (auto& ob : gState.overflow[s]) {
-                        if (ob.res && ob.mapped && ob.size > 0 &&
-                            gState.overflowPoolBytes + ob.size <= kOverflowPoolMaxBytes) {
-                            gState.overflowPoolBytes += ob.size;
-                            gState.overflowPool.push_back(std::move(ob));
-                        } else if (ob.res && ob.mapped) {
-                            ob.res->Unmap(0, nullptr);
-                        }
-                    }
-                    gState.overflow[s].clear();
-                }
-            }
+                    return false;
+                });
         }
+        reclaimDeferredFreesLocked();
     }
-    reclaimDeferredFreesLocked();
 }
 
 bool setFrameUniforms(CommandContext* /*ctx*/, const GpuItemFrameUniforms& u) {
@@ -235,8 +222,8 @@ bool setFrameUniforms(CommandContext* /*ctx*/, const GpuItemFrameUniforms& u) {
     gState.activeFrameCbvSlot[slot] = cbvSlot;
 
     GpuItemFrameUniforms copy = u;
-    normalizeVec3(copy.lightDir0);
-    normalizeVec3(copy.lightDir1);
+    gpu_common::normalizeVec3(copy.lightDir0);
+    gpu_common::normalizeVec3(copy.lightDir1);
 
     uint8_t* dst = gState.frameUniformPtr[slot] +
         static_cast<size_t>(cbvSlot) * sizeof(GpuItemFrameUniforms);

@@ -11,12 +11,12 @@
 namespace dx12mc::gpu_entities {
 
 int getActiveSkinCount() {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     return gState.activeSkinCount;
 }
 
 int getArenaUsedVertices() {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     return gState.usedVertices;
 }
 

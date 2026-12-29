@@ -1,14 +1,14 @@
 package com.xgdt.dx12.gui;
 
 import com.xgdt.dx12.entity.EntityDistanceHelper;
+import com.xgdt.dx12.mixin.OptionInstanceAccessor;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.function.Function;
 import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
 import net.minecraft.client.TextureFilteringMethod;
-import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
@@ -94,10 +94,9 @@ final class VideoSettingsTypes {
 
         private final Options options;
         private final VideoSettingsOptions modOpts;
-        private AbstractWidget probe;
-        private Object probeValue;
-        final Dx12GlassUi.Anim hoverAnim = new Dx12GlassUi.Anim();
-        final Dx12GlassUi.Anim switchAnim = new Dx12GlassUi.Anim();
+        private Object initialValue;
+        private Object stagedValue;
+        private Function<OptionInstance<?>, Object> valueLookup = OptionInstance::get;
 
         Row(OptionInstance<?> option, Category category, String section,
             Options options, VideoSettingsOptions modOpts) {
@@ -115,6 +114,49 @@ final class VideoSettingsTypes {
             this.label = option.toString();
             this.tooltipKey = tooltipKey;
             this.impact = impact;
+            this.syncFromOption();
+        }
+
+        void setValueLookup(Function<OptionInstance<?>, Object> lookup) {
+            this.valueLookup = lookup != null ? lookup : OptionInstance::get;
+        }
+
+        Object currentValue() {
+            return this.stagedValue;
+        }
+
+        boolean isChanged() {
+            return !Objects.equals(this.stagedValue, this.initialValue);
+        }
+
+        void resetToInitial() {
+            this.stagedValue = this.initialValue;
+        }
+
+        void syncFromOption() {
+            Object live = this.option.get();
+            this.initialValue = live;
+            this.stagedValue = live;
+        }
+
+        @SuppressWarnings({"rawtypes", "unchecked"})
+        void commit() {
+            if (this.isChanged()) {
+                ((OptionInstance) this.option).set(this.stagedValue);
+            }
+        }
+
+        private Object val(OptionInstance<?> opt) {
+            return this.valueLookup.apply(opt);
+        }
+
+        private int intVal(OptionInstance<Integer> opt) {
+            Object v = this.val(opt);
+            return v instanceof Integer i ? i : 0;
+        }
+
+        private boolean boolVal(OptionInstance<Boolean> opt) {
+            return Boolean.TRUE.equals(this.val(opt));
         }
 
         private Kind classify() {
@@ -143,118 +185,109 @@ final class VideoSettingsTypes {
             }
             VideoSettingsOptions m = this.modOpts;
             if (this.option == this.options.maxAnisotropyBit()) {
-                return this.options.textureFiltering().get()
+                return this.val(this.options.textureFiltering())
                     == TextureFilteringMethod.ANISOTROPIC;
             }
             if (this.option == m.renderScaleOption) {
-                if (m.xessSrOption.get() == 1) {
+                if (this.intVal(m.xessSrOption) == 1) {
                     return false;
                 }
-                return m.dlssSrOption.get() != 1 || m.dlssQualityOption.get() == 5;
+                return this.intVal(m.dlssSrOption) != 1 || this.intVal(m.dlssQualityOption) == 5;
             }
             if (this.option == m.upscaleModeOption) {
-                return m.dlssSrOption.get() != 1 && m.xessSrOption.get() != 1;
+                return this.intVal(m.dlssSrOption) != 1 && this.intVal(m.xessSrOption) != 1;
             }
             if (this.option == m.upscaleSharpnessOption) {
-                return m.dlssSrOption.get() != 1 && m.xessSrOption.get() != 1
-                    && (m.upscaleModeOption.get() == 1 || m.upscaleModeOption.get() == 2);
+                return this.intVal(m.dlssSrOption) != 1 && this.intVal(m.xessSrOption) != 1
+                    && (this.intVal(m.upscaleModeOption) == 1 || this.intVal(m.upscaleModeOption) == 2);
             }
             if (this.option == m.dlssQualityOption || this.option == m.dlssPresetOption) {
-                return m.dlssSrOption.get() == 1;
+                return this.intVal(m.dlssSrOption) == 1;
             }
             if (this.option == m.xessQualityOption) {
-                return m.xessSrOption.get() == 1;
+                return this.intVal(m.xessSrOption) == 1;
             }
             if (this.option == m.dlssFgFramesOption) {
-                return m.dlssFgOption.get() == 1;
+                return this.intVal(m.dlssFgOption) == 1;
             }
             if (this.option == m.dlssFgOption) {
-                return m.xessSrOption.get() != 1;
+                return this.intVal(m.xessSrOption) != 1;
             }
             if (this.option == m.frameGenOption) {
-                return m.dlssFgOption.get() != 1;
+                return this.intVal(m.dlssFgOption) != 1;
             }
             if (this.option == m.frameGenFramesOption || this.option == m.frameGenStrengthOption) {
-                return m.frameGenOption.get() == 1 && m.dlssFgOption.get() != 1;
+                return this.intVal(m.frameGenOption) == 1 && this.intVal(m.dlssFgOption) != 1;
             }
             if (this.option == m.lodDistanceOption || this.option == m.lodQualityOption) {
-                return m.lodEnabledOption.get() == 1;
+                return this.intVal(m.lodEnabledOption) == 1;
             }
             if (this.option == m.reflexBackendOption || this.option == m.reflexOffsetOption) {
-                return m.reflexModeOption.get() != 0;
+                return this.intVal(m.reflexModeOption) != 0;
             }
             if (this.option == m.animWaterStillOption || this.option == m.animWaterFlowOption
                 || this.option == m.animLavaStillOption || this.option == m.animLavaFlowOption
                 || this.option == m.animFireOption || this.option == m.animPortalOption
                 || this.option == m.animSculkOption) {
-                return Boolean.TRUE.equals(m.animBlocksMasterOption.get());
+                return this.boolVal(m.animBlocksMasterOption);
             }
             if (this.option == m.particleBlockBreakOption
                 || this.option == m.particleBlockBreakingOption
                 || this.option == m.particleRainSplashOption) {
-                return Boolean.TRUE.equals(m.particlesMasterOption.get());
+                return this.boolVal(m.particlesMasterOption);
             }
             if (this.option == m.fogOverworldOption || this.option == m.fogNetherOption
                 || this.option == m.fogEndOption || this.option == m.fogWaterOption
                 || this.option == m.fogLavaOption || this.option == m.fogPowderSnowOption) {
-                return Boolean.TRUE.equals(m.fogMasterOption.get());
+                return this.boolVal(m.fogMasterOption);
             }
             if (this.option == m.beaconBeamMaxHeightOption) {
-                return Boolean.TRUE.equals(m.renderBeaconBeamOption.get());
+                return this.boolVal(m.renderBeaconBeamOption);
             }
             return true;
         }
 
+        @SuppressWarnings("unchecked")
         Component valueText() {
-            Object current = this.option.get();
+            Object current = this.stagedValue;
             if (this.option == this.options.entityDistanceScaling() && current instanceof Double scaling) {
                 int chunks = this.options.getEffectiveRenderDistance();
                 return Component.literal(EntityDistanceHelper.formatOptionValue(scaling, chunks));
             }
-            if (this.probe == null || !Objects.equals(this.probeValue, current)) {
-                this.probe = this.option.createButton(this.options, 0, 0, 100);
-                this.probeValue = current;
-            }
-            String message = this.probe.getMessage().getString();
+            Function<Object, Component> fmt =
+                ((OptionInstanceAccessor<Object>) (Object) this.option).dx12$toString();
+            String message = fmt.apply(current).getString();
             return Component.literal(VideoSettingsLayout.stripCaption(message, this.label));
         }
 
-        /** Right-aligned fixed value column keeps every slider track vertically aligned. */
-        int sliderValueColW(Font font) {
-            return Math.max(VideoSettingsLayout.SLIDER_VALUE_W, font.width(this.valueText()) + 4);
-        }
-
-        int sliderX(VideoSettingsLayout lay, Font font) {
+        int sliderX(VideoSettingsLayout lay) {
             int controlRight = lay.listRight - VideoSettingsLayout.ROW_PAD_X;
-            return controlRight - this.sliderValueColW(font) - VideoSettingsLayout.VALUE_GAP
-                - VideoSettingsLayout.SLIDER_WIDTH;
+            return controlRight - VideoSettingsLayout.SLIDER_W;
         }
 
-        @SuppressWarnings("rawtypes")
+        @SuppressWarnings({"rawtypes", "unchecked"})
         double sliderFraction() {
             OptionInstance.SliderableValueSet values =
                 (OptionInstance.SliderableValueSet) this.option.values();
-            return values.toSliderValue(this.option.get());
+            return values.toSliderValue(this.stagedValue);
         }
 
         @SuppressWarnings({"rawtypes", "unchecked"})
-        void setValueFromMouse(VideoSettingsLayout lay, Font font, double mouseX) {
+        void setValueFromMouse(VideoSettingsLayout lay, double mouseX) {
             double fraction = Mth.clamp(
-                (mouseX - this.sliderX(lay, font)) / (double) VideoSettingsLayout.SLIDER_WIDTH,
+                (mouseX - this.sliderX(lay)) / (double) VideoSettingsLayout.SLIDER_W,
                 0.0, 1.0);
             OptionInstance.SliderableValueSet values =
                 (OptionInstance.SliderableValueSet) this.option.values();
-            this.setValue(values.fromSliderValue(fraction));
+            this.setStagedValue(values.fromSliderValue(fraction));
         }
 
-        @SuppressWarnings({"rawtypes", "unchecked"})
-        void setValue(Object value) {
-            ((OptionInstance) this.option).set(value);
-            this.probeValue = null;
+        void setStagedValue(Object value) {
+            this.stagedValue = value;
         }
 
         void cycle(boolean backwards) {
-            Object current = this.option.get();
+            Object current = this.stagedValue;
             OptionInstance.ValueSet<?> values = this.option.values();
             if (values instanceof OptionInstance.CycleableValueSet<?> cycleable) {
                 List<?> list = cycleable.valueListSupplier().getSelectedList();
@@ -265,7 +298,7 @@ final class VideoSettingsTypes {
                 int next = backwards
                     ? (index - 1 + list.size()) % list.size()
                     : (index + 1) % list.size();
-                this.setValue(list.get(next));
+                this.setStagedValue(list.get(next));
                 return;
             }
             if (values instanceof OptionInstance.SliderableValueSet) {
@@ -274,7 +307,7 @@ final class VideoSettingsTypes {
                     (OptionInstance.SliderableValueSet) values;
                 Optional<?> next = backwards ? sliderable.previous(current)
                     : sliderable.next(current);
-                next.ifPresent(this::setValue);
+                next.ifPresent(this::setStagedValue);
             }
         }
     }

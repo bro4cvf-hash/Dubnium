@@ -297,7 +297,7 @@ bool ensureHiZTexture(ID3D12Device* dev, int w, int h) {
 
     // Pre-create and cache all Hi-Z mip SRV/UAV descriptors across all frame slots
     // for 2-pass LDS buildHiZ() (Pass 1: mips 0..5, Pass 2: mips 6..13).
-    if (gState.useBindlessHeap ? (scene::getBindlessHeap() != nullptr) : (deviceContextForJni().drawHeap != nullptr)) {
+    if (scene::getBindlessHeap() != nullptr) {
         auto makeMipUav = [&](UINT slot, UINT descOff, UINT mipSlice) {
             D3D12_UNORDERED_ACCESS_VIEW_DESC uav{};
             uav.Format = DXGI_FORMAT_R32_FLOAT;

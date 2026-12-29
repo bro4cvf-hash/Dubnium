@@ -3,6 +3,8 @@
 // Internal constants and small POD types for dx12_gpu_terrain*.cpp.
 
 #include "dx12_gpu_terrain.h"
+#include "dx12_gpu_common.h"
+#include "dx12_gpu_d3d.h"
 
 #include "dx12_scene.h"
 
@@ -21,7 +23,7 @@ inline constexpr int kDefaultMaxVertices = 8 * 1024 * 1024;  // 8M vertices (128
 inline constexpr int kDefaultMaxSections = 16384;
 inline constexpr uint32_t kMaxQuadsPerSectionBucket = 65536;
 inline constexpr uint32_t kSharedIndexCount = kMaxQuadsPerSectionBucket * 6;
-inline constexpr UINT kFrameSlots = 4;
+inline constexpr UINT kFrameSlots = scene::kSceneFrameSlots;
 inline constexpr UINT kHiZMipMax = 14;
 inline constexpr UINT kMaxFrameUniformsPerSlot = 32;
 inline constexpr UINT kMaxTransientPassTables = 16;
@@ -91,11 +93,7 @@ struct PendingCopy {
     uint64_t size = 0;
 };
 
-struct OverflowBuf {
-    ComPtr<ID3D12Resource> res;
-    uint64_t size = 0;
-    void* mapped = nullptr;
-};
+using gpu_d3d::OverflowBuf;
 
 struct MeshPassDescCache {
     ID3D12Resource* secRes = nullptr;

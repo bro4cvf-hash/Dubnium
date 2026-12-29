@@ -25,7 +25,7 @@ void renderShadows(CommandContext* ctx,
     int count = 0;
 
     {
-        std::lock_guard<std::mutex> lock(gState.mutex);
+        TimedLockGuard lock(gState.mutex, kMtxEntities);
         if (!gState.ready) return;
 
         DeviceContext& dc = deviceContextForJni();
@@ -114,7 +114,7 @@ void renderShadows(CommandContext* ctx,
 
     list->DrawIndexedInstanced(kShadowQuadIndexCount, static_cast<UINT>(count), 0, 0, 0);
 
-    // Targeted invalidation: shared drawHeap, OM targets, and VB slots stay intact.
+    // Targeted invalidation: scene bindlessHeap, OM targets, and VB slots stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;

@@ -48,9 +48,8 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
         return false;
     }
 
-    // 2. Root signatures & PSOs
-    if (!createGlyphRootSignatureLocked(dev) ||
-        !createUiRootSignatureLocked(dev) ||
+    // 2. Root signature & PSOs
+    if (!createRootSignatureLocked(dev) ||
         !createPsosLocked(dev)) {
         shutdownLocked();
         return false;
@@ -63,7 +62,7 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
     D3D12_RANGE readRange{ 0, 0 };
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.glyphBuf[s] = createUploadBuffer(dev, glyphBytes);
+        gState.glyphBuf[s] = gpu_d3d::createUploadBuffer(dev, glyphBytes, "gpu_ui_text_glyph_buf");
         if (!gState.glyphBuf[s]) {
             setErr("Failed to create gpu_ui_text glyph upload buffer");
             shutdownLocked();
@@ -77,7 +76,7 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
         }
         gState.glyphPtr[s] = static_cast<GpuGlyphInstance*>(gMapped);
 
-        gState.uiBuf[s] = createUploadBuffer(dev, uiBytes);
+        gState.uiBuf[s] = gpu_d3d::createUploadBuffer(dev, uiBytes, "gpu_ui_text_ui_buf");
         if (!gState.uiBuf[s]) {
             setErr("Failed to create gpu_ui_text UI quad upload buffer");
             shutdownLocked();
@@ -101,7 +100,7 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
         uiSrv.Buffer.StructureByteStride = sizeof(GpuUiQuadInstance);
         dev->CreateShaderResourceView(gState.uiBuf[s].Get(), &uiSrv, descCpu(uiBatchDescBase(s, 0)));
 
-        gState.frameUniformBuf[s] = createUploadBuffer(dev, cbvBytes);
+        gState.frameUniformBuf[s] = gpu_d3d::createUploadBuffer(dev, cbvBytes, "gpu_ui_text_frame_cbv");
         if (!gState.frameUniformBuf[s]) {
             setErr("Failed to create gpu_ui_text frame uniform upload buffer");
             shutdownLocked();
@@ -122,9 +121,7 @@ bool init(uint32_t maxGlyphs, uint32_t maxUiQuads) {
         }
     }
 
-    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex)
-    gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
-
+    // 4. 1x1 white fallback SRV descriptor (backed by dx12_scene::getWhiteTex())
     gState.whiteSrvDesc = {};
     gState.whiteSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     gState.whiteSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;

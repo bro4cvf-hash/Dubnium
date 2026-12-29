@@ -2,6 +2,8 @@
 
 // Internal state and shared helpers for dx12_gpu_entities TUs.
 
+#include "dx12_gpu_common.h"
+#include "dx12_gpu_d3d.h"
 #include "dx12_gpu_entities.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_scene.h"
@@ -23,13 +25,13 @@ using Microsoft::WRL::ComPtr;
 // ---------------------------------------------------------------------------
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
-inline constexpr UINT kFrameSlots = 4;
+inline constexpr UINT kFrameSlots = scene::kSceneFrameSlots;
 inline constexpr UINT kStagingSlotBytes = 8 * 1024 * 1024;  // 8 MB per upload ring slot
 inline constexpr uint64_t kOverflowPoolMaxBytes = 32ull * 1024 * 1024;  // 32 MB pooled overflow cap
 inline constexpr UINT kBindlessSkinCount = kMaxBindlessSkins;  // 4096 [0..4095]
 inline constexpr UINT kTier1SkinSlots = 128u;  // D3D12 Tier 1 max SRVs per table (space1)
 inline constexpr UINT kMaxFramePasses = 16;  // disjoint descriptor blocks per frame slot
-inline constexpr UINT kMaxFrameCbvSlots = 32;  // disjoint 256B FrameCB blocks per frame slot (Root CBV, not drawHeap)
+inline constexpr UINT kMaxFrameCbvSlots = 32;  // disjoint 256B FrameCB blocks per frame slot (Root CBV)
 inline constexpr UINT kFrameDescStride = 8;  // per pass block: t0..t5 + headroom
 inline constexpr UINT kFrameDescCount = kFrameSlots * kMaxFramePasses * kFrameDescStride;  // 512
 inline constexpr UINT kTotalDescCount = kBindlessSkinCount + kFrameDescCount;  // 4608
@@ -65,10 +67,7 @@ inline constexpr uint32_t kPullMaxIndices       = 256;
 // Internal Types & State
 // ---------------------------------------------------------------------------
 
-struct FreeBlock {
-    int offset = 0;
-    int count = 0;
-};
+using gpu_common::FreeBlock;
 
 struct DeferredRangeFree {
     int offset = 0;
@@ -82,12 +81,6 @@ struct PendingCopy {
     ID3D12Resource* dst = nullptr;
     uint64_t dstOffset = 0;
     uint64_t size = 0;
-};
-
-struct OverflowBuf {
-    ComPtr<ID3D12Resource> res;
-    uint64_t size = 0;
-    void* mapped = nullptr;
 };
 
 struct SkinSlot {
@@ -131,28 +124,19 @@ struct State {
     D3D12_GPU_VIRTUAL_ADDRESS vertexArenaGpuVa = 0;
     D3D12_GPU_VIRTUAL_ADDRESS indexArenaGpuVa = 0;
 
-    // Static bootstrap assets (uploaded once on first command list)
+    // Static bootstrap assets (shared whiteTex owned by dx12_scene)
     ComPtr<ID3D12Resource> whiteTex;
-    ComPtr<ID3D12Resource> whiteTexStaging;
-    UINT whiteTexRowPitch = 256;
-    bool whiteTexInitPending = true;
 
     ComPtr<ID3D12Resource> shadowIndexBuf;
     ComPtr<ID3D12Resource> shadowIndexStaging;
     bool shadowIndexInitPending = true;
 
-    // 3-slot mapped UPLOAD staging ring for mesh uploads
-    ComPtr<ID3D12Resource> stagingRing[kFrameSlots];
-    uint8_t* stagingPtr[kFrameSlots] = {};
-    uint64_t stagingCursor[kFrameSlots] = {};
-    uint64_t slotPendingFence[kFrameSlots] = {};
-    std::vector<OverflowBuf> overflow[kFrameSlots];
-    std::vector<OverflowBuf> overflowPool;
-    uint64_t overflowPoolBytes = 0;
+    // 4-slot mapped UPLOAD staging ring for mesh uploads
+    gpu_d3d::StagingRing staging;
     UINT activeUploadSlot = 0;
     std::vector<PendingCopy> pendingCopies;
 
-    // 3-slot mapped UPLOAD rings for instances, shadows, indirect args, frame CBV
+    // 4-slot mapped UPLOAD rings for instances, shadows, indirect args, frame CBV
     // Per-slot bump cursors prevent multi-pass draws within the same command list from
     // overwriting earlier in-flight passes.
     ComPtr<ID3D12Resource> partInstanceRing[kFrameSlots];
@@ -186,10 +170,9 @@ struct State {
     D3D12_RESOURCE_STATES indexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES meshState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES spriteState = D3D12_RESOURCE_STATE_COMMON;
-    D3D12_RESOURCE_STATES whiteTexState = D3D12_RESOURCE_STATE_COMMON;
     D3D12_RESOURCE_STATES shadowIdxState = D3D12_RESOURCE_STATE_COMMON;
 
-    // Shared drawHeap slice (4096 bindless skins + per-slot/pass frame blocks)
+    // Shared scene bindlessHeap slice (4096 bindless skins + per-slot/pass frame blocks)
     D3D12_SHADER_RESOURCE_VIEW_DESC whiteSrvDesc{};
     // 0 = uninitialized, 1 = white fallback SRV, otherwise source cpuHandle.ptr.
     uint64_t cachedLightmapCpu[kFrameSlots][kMaxFramePasses] = {};
@@ -207,8 +190,6 @@ struct State {
     // Root signature, CommandSignature & PSOs
     std::atomic<bool> tier1Mode{false};
     UINT maxSkinSlots = kBindlessSkinCount;  // 4096 on Tier 2+, 128 on Tier 1
-    bool useBindlessHeap = false;
-    bool useSharedWhiteTex = false;
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12CommandSignature> cmdSig;
     // [pass: 0=opaque, 1=noCull, 2=translucent, 3=glintAdditive, 4=decal, 5=cutoutCull][hasDepth: 0/1][reverseZ: 0/1]
@@ -221,12 +202,26 @@ struct State {
 extern State gState;
 
 void setErr(const std::string& msg);
-uint64_t alignUp(uint64_t v, uint64_t a);
-ComPtr<ID3D12Resource> createBufferRes(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
+using gpu_common::alignUp;
+using gpu_common::normalizeVec3;
+using gpu_common::coalesceFreeList;
+using gpu_common::allocFromFreeList;
+
+inline ComPtr<ID3D12Resource> createBufferRes(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
     uint64_t sizeBytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState,
-    const char* name);
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines = nullptr);
+    const char* name) {
+    std::string err;
+    auto res = gpu_d3d::createBufferRes(dev, heapType, sizeBytes, flags, initState, name, &err);
+    if (!res && !err.empty()) setErr(err);
+    return res;
+}
+inline ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
+    const char* label, const D3D_SHADER_MACRO* defines = nullptr) {
+    std::string err;
+    auto blob = gpu_d3d::compileShader(src, entry, target, label, defines, &err);
+    if (!blob && !err.empty()) setErr(err);
+    return blob;
+}
 void syncCommandListGeneration(CommandContext* ctx);
 void transitionRes(ID3D12GraphicsCommandList* list, ID3D12Resource* res,
     D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst);
@@ -234,16 +229,13 @@ D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index);
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index);
 bool ensureEntitiesHeapBound(CommandContext* ctx);
 UINT frameDescBase(UINT slot, UINT passIdx);
-void normalizeVec3(float v[3]);
 void markSlotUsed(UINT slot);
 
-void coalesceFreeList(std::vector<FreeBlock>& list);
 void reclaimRangeFreesLocked(std::vector<FreeBlock>& freeList,
                              std::vector<DeferredRangeFree>& deferred,
                              int& usedCount,
                              uint64_t completed);
 void reclaimDeferredFreesLocked();
-int allocFromFreeList(std::vector<FreeBlock>& list, int count, int& usedCount);
 
 void recycleStagingSlotIfDone(UINT slot);
 bool ensureStagingSlotAllocatedLocked(UINT slot);

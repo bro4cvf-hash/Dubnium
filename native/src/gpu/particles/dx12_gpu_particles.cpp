@@ -72,8 +72,6 @@ void shutdownLocked() {
         }
     }
 
-    gState.whiteTex.Reset();
-
     gState.rootSig.Reset();
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
@@ -124,7 +122,7 @@ bool init(uint32_t maxParticlesPerFrame) {
     const UINT64 cbvBytes = static_cast<UINT64>(kMaxFrameCbvSlots) * sizeof(GpuParticleFrameUniforms);
 
     for (UINT s = 0; s < kFrameSlots; ++s) {
-        gState.instanceBuf[s] = createUploadBuffer(dev, instBytes);
+        gState.instanceBuf[s] = gpu_d3d::createUploadBuffer(dev, instBytes, "gpu_particles_instances");
         if (!gState.instanceBuf[s]) {
             setErr("Failed to create gpu_particles instance upload buffer");
             shutdownLocked();
@@ -139,7 +137,7 @@ bool init(uint32_t maxParticlesPerFrame) {
         }
         gState.instancePtr[s] = static_cast<GpuParticleInstance*>(mapped);
 
-        gState.frameUniformBuf[s] = createUploadBuffer(dev, cbvBytes);
+        gState.frameUniformBuf[s] = gpu_d3d::createUploadBuffer(dev, cbvBytes, "gpu_particles_frame_cbv");
         if (!gState.frameUniformBuf[s]) {
             setErr("Failed to create gpu_particles frame uniform upload buffer");
             shutdownLocked();
@@ -166,16 +164,7 @@ bool init(uint32_t maxParticlesPerFrame) {
         }
     }
 
-    // 4. 1x1 white fallback Texture2D (alias dx12_scene shared whiteTex)
-    gState.whiteTex = scene::getWhiteTex();  // AddRef alias; dx12_scene retains ownership
-
-    gState.whiteSrvDesc = {};
-    gState.whiteSrvDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
-    gState.whiteSrvDesc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-    gState.whiteSrvDesc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-    gState.whiteSrvDesc.Texture2D.MipLevels = 1;
-
-    // 5. Optional GPU Hi-Z occlusion culling pipeline (non-fatal if unavailable)
+    // 4. Optional GPU Hi-Z occlusion culling pipeline (non-fatal if unavailable)
     const char* cullEnv = std::getenv("DX12_PARTICLE_GPU_CULL");
     gState.cullEnvDisabled = (cullEnv && cullEnv[0] == '0');
     gState.gpuCullMinParticles = kMinParticlesForGpuCull;

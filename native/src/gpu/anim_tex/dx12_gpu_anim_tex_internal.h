@@ -1,6 +1,7 @@
 #pragma once
 
 #include "dx12_gpu_anim_tex.h"
+#include "dx12_gpu_d3d.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -19,7 +20,7 @@ using Microsoft::WRL::ComPtr;
 // Constants & Descriptor Heap Layout
 // ---------------------------------------------------------------------------
 
-static constexpr UINT kFrameSlots = 4;
+static constexpr UINT kFrameSlots = scene::kSceneFrameSlots;
 static constexpr UINT kMaxDispatchesPerFrame = 16;
 static constexpr UINT kBindlessBase = 0;
 static constexpr UINT kBindlessCount = kMaxBindlessFrames;  // 1024 [0..1023]
@@ -27,7 +28,7 @@ static constexpr UINT kTier1BindlessCount = 128;          // Tier 1 hardware cap
 static constexpr UINT kDynDescBase = kBindlessBase + kBindlessCount;
 static constexpr UINT kDynDescStride = 2;  // +0 = gUpdates SRV (t0), +1 = gAtlasMip UAV (u0)
 static constexpr UINT kTotalDescCount =
-    kDynDescBase + kFrameSlots * kMaxDispatchesPerFrame * kDynDescStride;  // 1120
+    kDynDescBase + kFrameSlots * kMaxDispatchesPerFrame * kDynDescStride;  // 1152
 
 // ---------------------------------------------------------------------------
 // Internal State
@@ -133,9 +134,6 @@ void setErr(const std::string& msg);
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index);
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index);
 UINT dynDescIndex(UINT slot, UINT dispatchIdx, UINT offset);
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize);
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines = nullptr);
 DXGI_FORMAT uavFormatFor(DXGI_FORMAT fmt);
 bool isSrgbFormat(DXGI_FORMAT fmt);
 void writeNullBindlessDescriptorsLocked(ID3D12Device* dev);

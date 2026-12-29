@@ -57,8 +57,6 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         return false;
     }
     gState.univRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
-    gState.univRootSigActive = true;
-    gState.useBindlessHeap = true;
     bool canShare = false;
     if (scene::isReady()) {
         ID3D12Resource* sArena = scene::getVertexArena();
@@ -258,8 +256,8 @@ bool init(int maxVertices, int maxSections, bool use20ByteVerts) {
         "[dx12-terrain] initialized: maxVerts=%d stride=%u maxSections=%d sharedArena=%s univRootSig=%s bindlessHeap=%s meshPath=%s\n",
         gState.maxVertices, gState.vertexStride, gState.maxSections,
         gState.sharedTerrain ? "true" : "false",
-        gState.univRootSigActive ? "true" : "false",
-        gState.useBindlessHeap ? "true" : "false",
+        gState.univRootSig ? "true" : "false",
+        scene::getBindlessHeap() ? "true" : "false",
         gState.meshShaderInitOk ? "true" : "false");
     return true;
 }
@@ -335,8 +333,8 @@ ActiveTargetInfo getActiveTargetInfo() {
     info.ready = (info.vertexArena != nullptr && info.sectionBuffer != nullptr);
     info.meshShaderActive = isMeshShaderActiveLocked();
     info.sharedArena = gState.sharedTerrain;
-    info.univRootSig = gState.univRootSigActive;
-    info.useBindlessHeap = gState.useBindlessHeap;
+    info.univRootSig = (gState.univRootSig != nullptr);
+    info.useBindlessHeap = (scene::getBindlessHeap() != nullptr);
     return info;
 }
 

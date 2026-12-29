@@ -7,8 +7,6 @@
 #include "dx12_pso_cache.h"
 #include "dx12_scene.h"
 
-#include <d3dcompiler.h>
-
 #include <cstring>
 
 namespace dx12mc::gpu_particles {
@@ -17,80 +15,24 @@ void setErr(const std::string& msg) {
     gState.lastError = msg;
 }
 
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = byteSize;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&res)))) {
-        return nullptr;
-    }
-    return res;
-}
-
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, nullptr, nullptr,
-        entry, target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
-    }
-    return blob;
-}
-
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
-    h.ptr += static_cast<SIZE_T>(scene::kBindlessParticlesBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessCpu(scene::kBindlessParticlesBase + index);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
-    h.ptr += static_cast<UINT64>(scene::kBindlessParticlesBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessGpu(scene::kBindlessParticlesBase + index);
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE cullDescCpu(UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
-    h.ptr += static_cast<SIZE_T>(scene::kBindlessParticlesCullBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessCpu(scene::kBindlessParticlesCullBase + index);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE cullDescGpu(UINT index) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
-    h.ptr += static_cast<UINT64>(scene::kBindlessParticlesCullBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessGpu(scene::kBindlessParticlesCullBase + index);
 }
 
 UINT batchDescBase(UINT slot, UINT batchIdx) {
     return ((slot % kFrameSlots) * kMaxBatchesPerFrame + (batchIdx % kMaxBatchesPerFrame)) * kDescStride;
-}
-
-void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (!ctx || !ctx->commandList) {
-        return;
-    }
-    scene::ensureWhiteTexUploaded(ctx->commandList);
 }
 
 bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
@@ -104,12 +46,13 @@ bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
-    ComPtr<ID3DBlob> vs = compileShader(kParticleShaderSrc, "VSMain", "vs_5_1", "gpu_particles_vs");
-    if (!vs) return false;
-    ComPtr<ID3DBlob> psOpaque = compileShader(kParticleShaderSrc, "PSMainOpaque", "ps_5_1", "gpu_particles_ps_opaque");
-    if (!psOpaque) return false;
-    ComPtr<ID3DBlob> psTrans = compileShader(kParticleShaderSrc, "PSMainTranslucent", "ps_5_1", "gpu_particles_ps_trans");
-    if (!psTrans) return false;
+    std::string err;
+    ComPtr<ID3DBlob> vs = gpu_d3d::compileShader(kParticleShaderSrc, "VSMain", "vs_5_1", "gpu_particles_vs", nullptr, &err);
+    if (!vs) { if (!err.empty()) setErr(err); return false; }
+    ComPtr<ID3DBlob> psOpaque = gpu_d3d::compileShader(kParticleShaderSrc, "PSMainOpaque", "ps_5_1", "gpu_particles_ps_opaque", nullptr, &err);
+    if (!psOpaque) { if (!err.empty()) setErr(err); return false; }
+    ComPtr<ID3DBlob> psTrans = gpu_d3d::compileShader(kParticleShaderSrc, "PSMainTranslucent", "ps_5_1", "gpu_particles_ps_trans", nullptr, &err);
+    if (!psTrans) { if (!err.empty()) setErr(err); return false; }
 
     for (int t = 0; t < 2; ++t) {
         const bool translucent = (t == 1);
@@ -215,8 +158,10 @@ bool createCullPipelineLocked(ID3D12Device* dev) {
     }
     gState.cullRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
 
-    ComPtr<ID3DBlob> cs = compileShader(kParticleCullCsSrc, "CSMain", "cs_5_1", "gpu_particles_cull_cs");
+    std::string err;
+    ComPtr<ID3DBlob> cs = gpu_d3d::compileShader(kParticleCullCsSrc, "CSMain", "cs_5_1", "gpu_particles_cull_cs", nullptr, &err);
     if (!cs) {
+        if (!err.empty()) setErr(err);
         gState.cullRootSig.Reset();
         return false;
     }
@@ -247,7 +192,7 @@ bool createCullPipelineLocked(ID3D12Device* dev) {
         return false;
     }
 
-    gState.zeroArgsBuf = createUploadBuffer(dev, sizeof(D3D12_DRAW_ARGUMENTS));
+    gState.zeroArgsBuf = gpu_d3d::createUploadBuffer(dev, sizeof(D3D12_DRAW_ARGUMENTS), "gpu_particles_zero_args");
     if (!gState.zeroArgsBuf) {
         gState.cullCmdSig.Reset();
         gState.cullPso.Reset();

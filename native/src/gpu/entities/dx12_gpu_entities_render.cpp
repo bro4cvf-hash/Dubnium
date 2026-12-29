@@ -291,7 +291,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
             indirectRing, indirectByteOffset, nullptr, 0);
     }
 
-    // Targeted invalidation: shared drawHeap, OM targets, and unused VB slots stay intact.
+    // Targeted invalidation: scene bindlessHeap, OM targets, and unused VB slots stay intact.
     ctx->cachedPso = nullptr;
     ctx->currentPipeline = nullptr;
     ctx->topologyCacheValid = false;

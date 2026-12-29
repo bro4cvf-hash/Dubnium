@@ -11,33 +11,53 @@ int allocMesh(uint32_t vertCount, uint32_t idxCount,
     if (!outBaseVertex || !outBaseIndex || vertCount == 0 || idxCount == 0) {
         return -1;
     }
+    if (isUsingSharedArena()) {
+        int64_t vOff = -1;
+        int64_t iOff = -1;
+        if (gpu_entities::allocMesh(static_cast<int>(vertCount), static_cast<int>(idxCount),
+                &vOff, &iOff) != 0 || vOff < 0 || iOff < 0) {
+            return -2;
+        }
+        *outBaseVertex = static_cast<uint32_t>(vOff);
+        *outBaseIndex = static_cast<uint32_t>(iOff);
+        return 0;
+    }
+
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) return -1;
 
     reclaimDeferredFreesLocked();
 
-    uint32_t vOff = 0;
-    if (!allocFromFreeList(gState.vertFreeList, vertCount, gState.usedVerts, &vOff)) {
+    int vOff = gpu_common::allocFromFreeList(gState.vertFreeList, vertCount, gState.usedVerts);
+    if (vOff < 0) {
         setErr("gpu_items vertex arena OOM");
         return -2;
     }
-    uint32_t iOff = 0;
-    if (!allocFromFreeList(gState.idxFreeList, idxCount, gState.usedIndices, &iOff)) {
+    int iOff = gpu_common::allocFromFreeList(gState.idxFreeList, idxCount, gState.usedIndices);
+    if (iOff < 0) {
         // Roll back vertex allocation
-        gState.vertFreeList.push_back({ vOff, vertCount });
+        gState.vertFreeList.push_back({ static_cast<uint32_t>(vOff), vertCount });
         gState.usedVerts = (gState.usedVerts >= vertCount) ? (gState.usedVerts - vertCount) : 0u;
-        coalesceFreeList(gState.vertFreeList);
+        gpu_common::coalesceFreeList(gState.vertFreeList);
         setErr("gpu_items index arena OOM");
         return -3;
     }
 
-    *outBaseVertex = vOff;
-    *outBaseIndex = iOff;
+    *outBaseVertex = static_cast<uint32_t>(vOff);
+    *outBaseIndex = static_cast<uint32_t>(iOff);
     return 0;
 }
 
 bool uploadMesh(const GpuItemVertex* verts, uint32_t baseVertex, uint32_t vertCount,
                 const uint32_t* indices, uint32_t baseIndex, uint32_t idxCount) {
+    if (isUsingSharedArena()) {
+        return gpu_entities::uploadMesh(
+            verts, static_cast<size_t>(vertCount) * sizeof(GpuItemVertex),
+            static_cast<int>(baseVertex), static_cast<int>(vertCount),
+            indices, static_cast<size_t>(idxCount) * sizeof(uint32_t),
+            static_cast<int>(baseIndex), static_cast<int>(idxCount));
+    }
+
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) return false;
 
@@ -92,6 +112,12 @@ bool uploadMesh(const GpuItemVertex* verts, uint32_t baseVertex, uint32_t vertCo
 
 void freeMesh(uint32_t baseVertex, uint32_t vertCount,
               uint32_t baseIndex, uint32_t idxCount) {
+    if (isUsingSharedArena()) {
+        gpu_entities::freeMesh(static_cast<int>(baseVertex), static_cast<int>(vertCount),
+            static_cast<int>(baseIndex), static_cast<int>(idxCount));
+        return;
+    }
+
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) return;
 
@@ -107,6 +133,7 @@ void freeMesh(uint32_t baseVertex, uint32_t vertCount,
 
 bool flushUploads(CommandContext* ctx) {
     if (!ctx || !ctx->commandList) return false;
+    if (isUsingSharedArena()) return true;
     std::lock_guard<std::mutex> lock(gState.mutex);
     if (!gState.ready) return false;
 
@@ -147,7 +174,7 @@ bool flushUploads(CommandContext* ctx) {
         DeviceContext& dc = deviceContextForJni();
         UINT slot = gState.frameSlot % kFrameSlots;
         gState.pendingUploadRanges[slot].clear();
-        gState.slotPendingFence[slot] = dc.queueFenceValue + 1;
+        gState.staging.slotFence[slot] = dc.queueFenceValue + 1;
     }
 
     flushBarriers(kVertexArenaReadState, kIndexArenaReadState);

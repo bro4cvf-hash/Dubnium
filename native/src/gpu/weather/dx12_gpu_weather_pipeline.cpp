@@ -7,78 +7,22 @@
 #include "dx12_pso_cache.h"
 #include "dx12_scene.h"
 
-#include <d3dcompiler.h>
-
-#include <cstring>
-
 namespace dx12mc::gpu_weather {
 
 void setErr(const std::string& msg) {
     gState.lastError = msg;
 }
 
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = byteSize;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&res)))) {
-        return nullptr;
-    }
-    return res;
-}
-
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, nullptr, nullptr,
-        entry, target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
-    }
-    return blob;
-}
-
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
-    h.ptr += static_cast<SIZE_T>(scene::kBindlessWeatherBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessCpu(scene::kBindlessWeatherBase + index);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
-    h.ptr += static_cast<UINT64>(scene::kBindlessWeatherBase + index) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessGpu(scene::kBindlessWeatherBase + index);
 }
 
 UINT batchDescBase(UINT slot, UINT batchIdx) {
     return ((slot % kFrameSlots) * kMaxBatchesPerFrame + (batchIdx % kMaxBatchesPerFrame)) * kDescStride;
-}
-
-void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (!ctx || !ctx->commandList) {
-        return;
-    }
-    scene::ensureWhiteTexUploaded(ctx->commandList);
 }
 
 bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
@@ -92,10 +36,11 @@ bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
-    ComPtr<ID3DBlob> vs = compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs_v5");
-    if (!vs) return false;
-    ComPtr<ID3DBlob> ps = compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps_v5");
-    if (!ps) return false;
+    std::string err;
+    ComPtr<ID3DBlob> vs = gpu_d3d::compileShader(kWeatherShaderSrc, "VSMain", "vs_5_1", "gpu_weather_vs_v5", nullptr, &err);
+    if (!vs) { if (!err.empty()) setErr(err); return false; }
+    ComPtr<ID3DBlob> ps = gpu_d3d::compileShader(kWeatherShaderSrc, "PSMain", "ps_5_1", "gpu_weather_ps_v5", nullptr, &err);
+    if (!ps) { if (!err.empty()) setErr(err); return false; }
 
     for (int hd = 0; hd < 2; ++hd) {
         const bool hasDepth = (hd == 1);
@@ -187,8 +132,6 @@ void shutdownLocked() {
             gState.psos[hd][rz].Reset();
         }
     }
-
-    gState.whiteTex.Reset();
 
     gState.rootSig.Reset();
     gState.frameSlot = 0;

@@ -124,7 +124,7 @@ bool runPrologue(CommandContext* ctx, const FramePrologueParams& params) {
     if (doEntities) {
         gpu_entities::flushMeshUploads(ctx);
     }
-    if (doItems) {
+    if (doItems && !gpu_items::isUsingSharedArena()) {
         gpu_items::flushUploads(ctx);
     }
 

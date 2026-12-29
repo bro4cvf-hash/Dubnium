@@ -12,59 +12,32 @@ void setErr(const std::string& msg) {
 }
 
 uint64_t alignUp(uint64_t v, uint64_t a) {
-    return (v + (a - 1)) & ~(a - 1);
+    return gpu_common::alignUp(v, a);
 }
 
 uint32_t nextPow2(uint32_t v) {
-    if (v <= 1u) return 1u;
-    --v;
-    v |= v >> 1;
-    v |= v >> 2;
-    v |= v >> 4;
-    v |= v >> 8;
-    v |= v >> 16;
-    return v + 1u;
+    return gpu_common::nextPow2(v);
 }
 
 ComPtr<ID3D12Resource> createBufferRes(ID3D12Device* dev, D3D12_HEAP_TYPE heapType,
     uint64_t sizeBytes, D3D12_RESOURCE_FLAGS flags, D3D12_RESOURCE_STATES initState,
     const char* name) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = heapType;
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = sizeBytes;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    rd.Flags = flags;
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            initState, nullptr, IID_PPV_ARGS(&res)))) {
-        setErr(std::string("CreateCommittedResource failed: ") + name);
-        return nullptr;
+    std::string err;
+    ComPtr<ID3D12Resource> res = gpu_d3d::createBufferRes(
+        dev, heapType, sizeBytes, flags, initState, name, &err);
+    if (!res && !err.empty()) {
+        setErr(err);
     }
     return res;
 }
 
 ComPtr<ID3DBlob> compileShader(const char* src, const char* target,
     const D3D_SHADER_MACRO* defines, const char* label) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, defines, nullptr,
-        "main", target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
+    std::string err;
+    ComPtr<ID3DBlob> blob = gpu_d3d::compileShader(
+        src, "main", target, label, defines, &err);
+    if (!blob && !err.empty()) {
+        setErr(err);
     }
     return blob;
 }
@@ -143,43 +116,20 @@ void resetDescriptorCachesLocked() {
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT slot, UINT offset) {
     const UINT idx = slot * kDescriptorsPerSlot + offset;
     assert(idx < scene::kBindlessTerrainCount);
-    if (gState.useBindlessHeap) {
-        D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
-        h.ptr += static_cast<SIZE_T>(scene::kBindlessTerrainBase + idx) * scene::getSrvDescSize();
-        return h;
-    }
-    static bool sWarned = false;
-    if (!sWarned) {
-        sWarned = true;
-        fprintf(stderr, "[dx12-terrain] descCpu called without scene bindlessHeap\n");
-    }
-    return {};
+    return gpu_d3d::bindlessCpu(scene::kBindlessTerrainBase + idx);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT slot, UINT offset) {
     const UINT idx = slot * kDescriptorsPerSlot + offset;
     assert(idx < scene::kBindlessTerrainCount);
-    if (gState.useBindlessHeap) {
-        D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
-        h.ptr += static_cast<UINT64>(scene::kBindlessTerrainBase + idx) * scene::getSrvDescSize();
-        return h;
-    }
-    static bool sWarned = false;
-    if (!sWarned) {
-        sWarned = true;
-        fprintf(stderr, "[dx12-terrain] descGpu called without scene bindlessHeap\n");
-    }
-    return {};
+    return gpu_d3d::bindlessGpu(scene::kBindlessTerrainBase + idx);
 }
 
 bool ensureTerrainHeapBound(CommandContext* ctx) {
-    if (gState.useBindlessHeap) {
-        ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
-        if (!bh) return false;
-        bindSingleDescHeap(ctx, bh, false);
-        return true;
-    }
-    return ensureDrawHeapBound(ctx);
+    ID3D12DescriptorHeap* bh = scene::getBindlessHeap();
+    if (!bh) return false;
+    bindSingleDescHeap(ctx, bh, false);
+    return true;
 }
 
 void markSlotUsed(UINT slot) {
@@ -271,8 +221,6 @@ void shutdown() {
     gState.hizPass2Pso.Reset();
     gState.hizPass1Pso.Reset();
     gState.univRootSig.Reset();
-    gState.univRootSigActive = false;
-    gState.useBindlessHeap = false;
     gState.hizTex.Reset();
     gState.hizWidth = gState.hizHeight = 0;
     gState.hizMipCount = 0;

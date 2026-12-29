@@ -6,120 +6,133 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
-import net.minecraft.network.chat.CommonComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 
 /**
- * Unified compact floating-window layout metrics and geometry helpers for
- * {@link Dx12VideoSettingsScreen}.
+ * Sodium-style flat layout geometry: top search bar + close button, left page rail,
+ * center option column with fixed mod/page headers, and stacked right-edge action buttons.
  */
 final class VideoSettingsLayout {
-    static final int MARGIN = 10;
-    static final int PANEL_RADIUS = 8;
-    static final int PANEL_PAD = 8;
+    static final int MARGIN = 6;
+    static final int GAP = 5;
 
-    static final int BRAND_HEIGHT = 26;
-    static final int HEADER_HEIGHT = 26;
-    static final int FOOTER_HEIGHT = 26;
+    static final int TOP_BAR_H = 20;
+    static final int CLOSE_SIZE = 20;
 
-    static final int NAV_ITEM_HEIGHT = 16;
-    static final int NAV_ITEM_GAP = 1;
-    static final int NAV_GROUP_GAP = 6;
-    static final int NAV_RADIUS = 4;
+    static final int PAGE_LIST_W = 125;
+    static final int ROW_H = 18;
+    static final int SECTION_H = 16;
+    static final int GROUP_GAP = 3;
+    static final int PAGE_HEADER_GAP = 5;
+    static final int ROW_PAD_X = 6;
 
-    static final int SECTION_HEIGHT = 14;
-    static final int ROW_HEIGHT = 18;
-    static final int ROW_GAP = 2;
-    static final int ROW_PITCH = ROW_HEIGHT + ROW_GAP;
-    static final int ROW_RADIUS = 4;
-    static final int ROW_PAD_X = 7;
+    static final int NAV_GROUP_GAP = 4;
+    static final int NAV_BAR_W = 3;
 
-    static final int SLIDER_WIDTH = 72;
-    static final int SLIDER_TRACK_HEIGHT = 3;
-    static final int SLIDER_THUMB_SIZE = 8;
-    static final int SLIDER_VALUE_W = 50;
+    static final int SLIDER_W = 90;
+    static final int SLIDER_H = 10;
     static final int VALUE_GAP = 6;
+    static final int TICKBOX_SIZE = 10;
 
-    static final int SWITCH_WIDTH = 24;
-    static final int SWITCH_HEIGHT = 12;
-    static final int CHIP_HEIGHT = 14;
+    static final int BUTTON_W = 65;
+    static final int BUTTON_H = 20;
+    static final int SCROLLBAR_W = 5;
 
-    static final int BUTTON_HEIGHT = 17;
-    static final int ICON_BTN_SIZE = 17;
-    static final int SEARCH_HEIGHT = 17;
-
-    int winX, winY, winW, winH;
-    int navX, navY, navW, navH;
-    int contentX, contentY, contentW, contentH;
-    int headerBottom;
-    int footerTop;
-    int listLeft, listRight, listBottom;
-
+    // Top bar
     int searchX, searchY, searchW, searchH;
     int searchClearX, searchClearY, searchClearSize;
-    int themeX, accentX, closeX, iconBtnY;
+    int closeX, closeY;
 
-    int shaderButtonX, shaderButtonY, shaderButtonW, shaderButtonH;
-    int applyX, applyY, applyW, applyH;
+    // Sidebar
+    int navX, navY, navW, navH;
+    int navItemH;
+
+    // Content column
+    int contentX, contentY, contentW, contentH;
+    int modHeaderY, pageHeaderY, headerBottom;
+    int listLeft, listRight, listBottom;
+
+    // Right-edge action buttons (stacked bottom-up: Done, Apply, Undo)
     int doneX, doneY, doneW, doneH;
+    int applyX, applyY, applyW, applyH;
+    int undoX, undoY, undoW, undoH;
+
+    // Shader page button
+    int shaderButtonX, shaderButtonY, shaderButtonW, shaderButtonH;
 
     void compute(int width, int height, Font font) {
-        this.winW = Math.min(Dx12GlassUi.DESIGN_WIDTH, Math.max(300, width - 2 * MARGIN));
-        this.winH = Math.min(Dx12GlassUi.DESIGN_HEIGHT, Math.max(200, height - 2 * MARGIN));
-        this.winX = (width - this.winW) / 2;
-        this.winY = (height - this.winH) / 2;
+        int topY = MARGIN;
+        this.closeX = width - MARGIN - CLOSE_SIZE;
+        this.closeY = topY;
 
-        this.navW = Mth.clamp(this.winW / 5, 112, 134);
-        this.navX = this.winX;
-        this.navY = this.winY;
-        this.navH = this.winH;
-
-        this.contentX = this.winX + this.navW;
-        this.contentY = this.winY;
-        this.contentW = this.winW - this.navW;
-        this.contentH = this.winH;
-
-        this.headerBottom = this.contentY + HEADER_HEIGHT;
-        this.footerTop = this.contentY + this.contentH - FOOTER_HEIGHT;
-        this.listLeft = this.contentX + PANEL_PAD;
-        this.listRight = this.contentX + this.contentW - PANEL_PAD;
-        this.listBottom = this.footerTop - 4;
-
-        // Top-right header controls: [search pill] [theme] [accent] [close]
-        int btnGap = 4;
-        this.iconBtnY = this.contentY + (HEADER_HEIGHT - ICON_BTN_SIZE) / 2;
-        this.closeX = this.contentX + this.contentW - PANEL_PAD - ICON_BTN_SIZE;
-        this.accentX = this.closeX - btnGap - ICON_BTN_SIZE;
-        this.themeX = this.accentX - btnGap - ICON_BTN_SIZE;
-
-        this.searchH = SEARCH_HEIGHT;
-        this.searchW = Mth.clamp(this.contentW / 3, 108, 168);
-        this.searchX = this.themeX - 8 - this.searchW;
-        this.searchY = this.contentY + (HEADER_HEIGHT - SEARCH_HEIGHT) / 2;
+        this.searchX = MARGIN;
+        this.searchY = topY;
+        this.searchH = TOP_BAR_H;
+        this.searchW = Math.max(100, this.closeX - GAP - this.searchX);
         this.searchClearSize = 14;
         this.searchClearX = this.searchX + this.searchW - this.searchClearSize - 3;
-        this.searchClearY = this.searchY + (SEARCH_HEIGHT - this.searchClearSize) / 2;
+        this.searchClearY = this.searchY + (this.searchH - this.searchClearSize) / 2;
 
-        // Footer buttons
-        this.applyH = BUTTON_HEIGHT;
-        this.doneH = BUTTON_HEIGHT;
-        this.applyW = Math.max(48, font.width("Apply") + 22);
-        this.doneW = Math.max(48, font.width(CommonComponents.GUI_DONE) + 22);
-        this.doneX = this.contentX + this.contentW - PANEL_PAD - this.doneW;
-        this.doneY = this.footerTop + (FOOTER_HEIGHT - this.doneH) / 2;
-        this.applyX = this.doneX - 6 - this.applyW;
-        this.applyY = this.doneY;
+        // Sidebar directly below top bar
+        this.navX = MARGIN;
+        this.navY = topY + TOP_BAR_H + GAP;
+        this.navW = Math.min(PAGE_LIST_W, Math.max(96, width / 4));
+        this.navH = Math.max(80, height - this.navY - MARGIN);
+        int groupBreaks = countNavGroupBreaks();
+        int totalEntries = Category.values().length + 1;
+        this.navItemH = Mth.clamp(
+            (this.navH - groupBreaks * NAV_GROUP_GAP) / totalEntries, 13, ROW_H);
 
-        this.shaderButtonW = Math.min(200, this.contentW - 40);
-        this.shaderButtonH = BUTTON_HEIGHT + 2;
+        // Action buttons (stacked on bottom-right like Sodium)
+        this.doneW = BUTTON_W;
+        this.doneH = BUTTON_H;
+        this.applyW = BUTTON_W;
+        this.applyH = BUTTON_H;
+        this.undoW = BUTTON_W;
+        this.undoH = BUTTON_H;
+        this.doneX = width - MARGIN - BUTTON_W;
+        this.doneY = height - MARGIN - BUTTON_H;
+        this.applyX = this.doneX;
+        this.applyY = this.doneY - GAP - BUTTON_H;
+        this.undoX = this.doneX;
+        this.undoY = this.applyY - GAP - BUTTON_H;
+
+        // Center option column
+        this.contentX = this.navX + this.navW + GAP;
+        this.contentY = this.navY;
+        int availW = Math.max(150, this.applyX - GAP - SCROLLBAR_W - 2 - this.contentX);
+        this.contentW = Math.min(availW, 340);
+        this.contentH = Math.max(80, height - this.contentY - MARGIN);
+
+        this.modHeaderY = this.contentY;
+        this.pageHeaderY = this.modHeaderY + ROW_H + PAGE_HEADER_GAP;
+        this.headerBottom = this.pageHeaderY + ROW_H;
+
+        this.listLeft = this.contentX;
+        this.listRight = this.contentX + this.contentW;
+        this.listBottom = height - MARGIN;
+
+        this.shaderButtonW = Math.min(180, this.contentW - 24);
+        this.shaderButtonH = BUTTON_H;
         this.shaderButtonX = this.contentX + (this.contentW - this.shaderButtonW) / 2;
-        this.shaderButtonY = this.headerBottom + 46;
+        this.shaderButtonY = this.headerBottom + 44;
     }
 
-    /** Computes the top Y coordinate of each sidebar category (with group spacing). */
+    private static int countNavGroupBreaks() {
+        int breaks = 0;
+        int prev = -1;
+        for (Category cat : Category.values()) {
+            if (prev != -1 && cat.group() != prev) {
+                breaks++;
+            }
+            prev = cat.group();
+        }
+        return breaks;
+    }
+
     int navItemY(Category target) {
-        int y = this.navY + BRAND_HEIGHT + 4;
+        int y = this.navY + this.navItemH + 2;
         int prevGroup = -1;
         for (Category cat : Category.values()) {
             int g = cat.group();
@@ -129,47 +142,24 @@ final class VideoSettingsLayout {
             if (cat == target) {
                 return y;
             }
-            y += NAV_ITEM_HEIGHT + NAV_ITEM_GAP;
+            y += this.navItemH;
             prevGroup = g;
         }
         return y;
     }
 
-    /** Right-side thin rounded scrollbar shared by settings list and DX support page. */
     void drawScrollBar(GuiGraphicsExtractor graphics, int barTop, int scroll, int maxScroll) {
         if (maxScroll <= 0) {
             return;
         }
-        int barW = 3;
-        int barX = this.contentX + this.contentW - 6;
+        int barX = this.listRight + 2;
         int barHeight = Math.max(10, this.listBottom - barTop);
-        Dx12GlassUi.roundedRect(graphics, barX, barTop, barW, barHeight, 1,
-            Dx12GlassUi.onSurface(0.08f));
-        int thumbHeight = Math.max(18, barHeight * barHeight / (barHeight + maxScroll));
-        int thumbY = barTop + (barHeight - thumbHeight) * scroll / maxScroll;
-        Dx12GlassUi.roundedRect(graphics, barX, thumbY, barW, thumbHeight, 1,
-            Dx12GlassUi.onSurface(0.32f));
-    }
-
-    /** Unified floating window with diffused shadow, darker sidebar rail, and hairline border. */
-    void drawWindow(GuiGraphicsExtractor graphics, VideoSettingsPalette pal) {
-        GlassUiDraw.drawSplitRoundedWindow(graphics, this.winX, this.winY, this.winW, this.winH,
-            this.contentX, PANEL_RADIUS, pal.navBg, pal.panelBg, pal.border, pal.shadow);
-        graphics.fill(this.contentX, this.winY + 1, this.contentX + 1,
-            this.winY + this.winH - 1, pal.divider);
-        graphics.fill(this.contentX + 1, this.headerBottom, this.winX + this.winW - 1,
-            this.headerBottom + 1, pal.divider);
-        graphics.fill(this.contentX + 1, this.footerTop, this.winX + this.winW - 1,
-            this.footerTop + 1, pal.divider);
-    }
-
-    /** Kept for compatibility with any caller wanting a standalone glass card panel. */
-    static void drawGlassPanel(GuiGraphicsExtractor graphics, int x, int y, int w, int h,
-                               int topColor, int bottomColor, int shadow) {
-        Dx12GlassUi.drawPanelShadow(graphics, x, y, w, h, PANEL_RADIUS, 10, 4, shadow);
-        Dx12GlassUi.roundedRect(graphics, x, y, w, h, PANEL_RADIUS,
-            Dx12GlassUi.lerpColor(topColor, bottomColor, 0.45f));
-        Dx12GlassUi.roundedOutline(graphics, x, y, w, h, PANEL_RADIUS, Dx12GlassUi.border());
+        graphics.fill(barX, barTop, barX + SCROLLBAR_W, barTop + barHeight,
+            VideoSettingsPalette.BG_MEDIUM);
+        int thumbH = Math.max(16, barHeight * barHeight / (barHeight + maxScroll));
+        int thumbY = barTop + (barHeight - thumbH) * scroll / maxScroll;
+        graphics.fill(barX + 1, thumbY, barX + SCROLLBAR_W - 1, thumbY + thumbH,
+            VideoSettingsPalette.THEME);
     }
 
     static boolean isInside(double mx, double my, int x, int y, int w, int h) {

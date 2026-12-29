@@ -17,63 +17,18 @@ void setErr(const std::string& msg) {
     gState.lastError = msg;
 }
 
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = byteSize;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&res)))) {
-        return nullptr;
-    }
-    return res;
-}
-
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, defines, nullptr,
-        entry, target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
-    }
-    return blob;
-}
-
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
     const uint32_t slot = (index < kUiBindlessBase)
         ? (scene::kBindlessUiFrameBase + index)
         : (scene::kBindlessUiTexBase + (index - kUiBindlessBase));
-    h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessCpu(slot);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
     const uint32_t slot = (index < kUiBindlessBase)
         ? (scene::kBindlessUiFrameBase + index)
         : (scene::kBindlessUiTexBase + (index - kUiBindlessBase));
-    h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessGpu(slot);
 }
 
 UINT glyphBatchDescBase(UINT slot, UINT batchIdx) {
@@ -87,11 +42,12 @@ UINT uiBatchDescBase(UINT slot, UINT batchIdx) {
 }
 
 void fillUiBindlessWhiteLocked(ID3D12Device* dev) {
-    if (!gState.whiteTex || scene::getBindlessHeap() == nullptr) {
+    ID3D12Resource* white = scene::getWhiteTex();
+    if (!white || scene::getBindlessHeap() == nullptr) {
         return;
     }
     for (UINT i = 0; i < gState.uiTexCapacity; ++i) {
-        dev->CreateShaderResourceView(gState.whiteTex.Get(), &gState.whiteSrvDesc,
+        dev->CreateShaderResourceView(white, &gState.whiteSrvDesc,
             descCpu(kUiBindlessBase + i));
     }
 }
@@ -125,39 +81,25 @@ void maybeExecutePendingClearLocked() {
     }
 }
 
-void ensureWhiteTexUploadedLocked(CommandContext* ctx) {
-    if (!ctx || !ctx->commandList) {
-        return;
-    }
-    scene::ensureWhiteTexUploaded(ctx->commandList);
-}
-
-bool createGlyphRootSignatureLocked(ID3D12Device* /*dev*/) {
+bool createRootSignatureLocked(ID3D12Device* /*dev*/) {
     ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
     if (!sRootSig) {
-        setErr("dx12_scene universal root signature unavailable for gpu_ui_text glyph");
+        setErr("dx12_scene universal root signature unavailable for gpu_ui_text");
         return false;
     }
-    gState.glyphRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
-    return true;
-}
-
-bool createUiRootSignatureLocked(ID3D12Device* /*dev*/) {
-    ID3D12RootSignature* sRootSig = scene::getUniversalRootSignature();
-    if (!sRootSig) {
-        setErr("dx12_scene universal root signature unavailable for gpu_ui_text ui");
-        return false;
-    }
-    gState.uiRootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
+    gState.rootSig = sRootSig;  // AddRef alias; dx12_scene retains ownership
     return true;
 }
 
 bool createPsosLocked(ID3D12Device* dev) {
+    std::string compileErr;
     // Glyph PSOs
-    ComPtr<ID3DBlob> gVs = compileShader(kGlyphShaderSrc, "VSMain", "vs_5_1", "gpu_ui_text_glyph_vs");
-    if (!gVs) return false;
-    ComPtr<ID3DBlob> gPs = compileShader(kGlyphShaderSrc, "PSMain", "ps_5_1", "gpu_ui_text_glyph_ps");
-    if (!gPs) return false;
+    ComPtr<ID3DBlob> gVs = gpu_d3d::compileShader(kGlyphShaderSrc, "VSMain", "vs_5_1",
+        "gpu_ui_text_glyph_vs", nullptr, &compileErr);
+    if (!gVs) { setErr(compileErr); return false; }
+    ComPtr<ID3DBlob> gPs = gpu_d3d::compileShader(kGlyphShaderSrc, "PSMain", "ps_5_1",
+        "gpu_ui_text_glyph_ps", nullptr, &compileErr);
+    if (!gPs) { setErr(compileErr); return false; }
 
     for (int st = 0; st < 2; ++st) {
         const bool seeThrough = (st == 1);
@@ -165,9 +107,14 @@ bool createPsosLocked(ID3D12Device* dev) {
             const bool hasDepth = (hd == 1);
             for (int rz = 0; rz < 2; ++rz) {
                 const bool revZ = (rz == 1);
+                // When seeThrough == 1, DepthEnable is FALSE so revZ produces an identical PSO.
+                if (seeThrough && revZ) {
+                    gState.glyphPsos[st][hd][rz] = gState.glyphPsos[st][hd][0];
+                    continue;
+                }
 
                 D3D12_GRAPHICS_PIPELINE_STATE_DESC gpsd{};
-                gpsd.pRootSignature = gState.glyphRootSig.Get();
+                gpsd.pRootSignature = gState.rootSig.Get();
                 gpsd.VS = { gVs->GetBufferPointer(), gVs->GetBufferSize() };
                 gpsd.PS = { gPs->GetBufferPointer(), gPs->GetBufferSize() };
 
@@ -222,17 +169,17 @@ bool createPsosLocked(ID3D12Device* dev) {
     const bool tier1 = gState.tier1;
     const D3D_SHADER_MACRO t1Defs[] = { { "UI_TEX_SLOTS", "128" }, { nullptr, nullptr } };
     const D3D_SHADER_MACRO* uDefs = tier1 ? t1Defs : nullptr;
-    ComPtr<ID3DBlob> uVs = compileShader(kUiQuadShaderSrc, "VSMain", "vs_5_1",
-        tier1 ? "gpu_ui_text_ui_vs_t1" : "gpu_ui_text_ui_vs", uDefs);
-    if (!uVs) return false;
-    ComPtr<ID3DBlob> uPs = compileShader(kUiQuadShaderSrc, "PSMain", "ps_5_1",
-        tier1 ? "gpu_ui_text_ui_ps_t1" : "gpu_ui_text_ui_ps", uDefs);
-    if (!uPs) return false;
+    ComPtr<ID3DBlob> uVs = gpu_d3d::compileShader(kUiQuadShaderSrc, "VSMain", "vs_5_1",
+        tier1 ? "gpu_ui_text_ui_vs_t1" : "gpu_ui_text_ui_vs", uDefs, &compileErr);
+    if (!uVs) { setErr(compileErr); return false; }
+    ComPtr<ID3DBlob> uPs = gpu_d3d::compileShader(kUiQuadShaderSrc, "PSMain", "ps_5_1",
+        tier1 ? "gpu_ui_text_ui_ps_t1" : "gpu_ui_text_ui_ps", uDefs, &compileErr);
+    if (!uPs) { setErr(compileErr); return false; }
 
     for (int hd = 0; hd < 2; ++hd) {
         const bool hasDepth = (hd == 1);
         D3D12_GRAPHICS_PIPELINE_STATE_DESC upsd{};
-        upsd.pRootSignature = gState.uiRootSig.Get();
+        upsd.pRootSignature = gState.rootSig.Get();
         upsd.VS = { uVs->GetBufferPointer(), uVs->GetBufferSize() };
         upsd.PS = { uPs->GetBufferPointer(), uPs->GetBufferSize() };
 
@@ -305,6 +252,8 @@ void shutdownLocked() {
         for (UINT b = 0; b < kMaxGlyphBatchesPerFrame; ++b) {
             gState.cachedFontCpu[s][b] = 0;
             gState.cachedLightmapCpu[s][b] = 0;
+            gState.cachedGlyphOff[s][b] = UINT32_MAX;
+            gState.cachedGlyphCnt[s][b] = 0;
         }
     }
 
@@ -327,10 +276,7 @@ void shutdownLocked() {
     gState.uiPsos[0].Reset();
     gState.uiPsos[1].Reset();
 
-    gState.whiteTex.Reset();
-
-    gState.glyphRootSig.Reset();
-    gState.uiRootSig.Reset();
+    gState.rootSig.Reset();
     gState.frameSlot = 0;
     gState.lastFrameFlags = 0;
 }

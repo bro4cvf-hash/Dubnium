@@ -4,8 +4,8 @@
 // Owns:
 //   - Persistent ModelPart geometry arena (DEFAULT heap VB + R32_UINT IB) with
 //     coalescing free-list sub-allocators and fence-gated deferred frees
-//   - 3-slot mapped UPLOAD staging ring for mesh uploads
-//   - 3-slot mapped UPLOAD instance rings (parts + shadows) & indirect arg ring
+//   - 4-slot mapped UPLOAD staging ring for mesh uploads
+//   - 4-slot mapped UPLOAD instance rings (parts + shadows) & indirect arg ring
 //   - 4,096-slot bindless TEXTURE2D-only skin descriptor table (SM 5.1 space1)
 //     pre-filled with a 1x1 white fallback SRV + per-slot/pass frame SRV blocks
 //   - Single ExecuteIndirect pass for all entity parts (24B root constant + DrawIndexed)
@@ -168,7 +168,7 @@ int allocMesh(int vertexCount, int indexCount, int64_t* outVertexOffset, int64_t
 // Fence-gated deferred free of a previously allocated geometry range.
 void freeMesh(int vertexOffset, int vertexCount, int indexOffset, int indexCount);
 
-// Stage vertex and/or index bytes into the 3-slot upload staging ring.
+// Stage vertex and/or index bytes into the 4-slot upload staging ring.
 // Call flushMeshUploads(ctx) to record CopyBufferRegion commands onto ctx->commandList.
 bool uploadMesh(const void* vertData, size_t vertByteAvail, int dstVertexOffset, int vertexCount,
                 const void* idxData, size_t idxByteAvail, int dstIndexOffset, int indexCount);
@@ -189,14 +189,14 @@ void unregisterSkin(int skinIndex);
 bool setFrameUniforms(CommandContext* ctx, const GpuEntityFrameUniforms& uniforms);
 
 // Upload instances + indirect args to the active ring slot and execute a single
-// ExecuteIndirect drawing all entity parts. Restores dc.drawHeap / dc.samplerHeap.
+// ExecuteIndirect drawing all entity parts. Restores scene bindlessHeap / samplerHeap.
 void renderParts(CommandContext* ctx, int passMode,
                  const GpuEntityPartInstance* instances, int instanceCount,
                  Dx12Object* lightmapView, bool hasDepth, bool flipY,
                  int width, int height);
 
 // Upload shadow instances to the active ring slot and issue a single
-// DrawIndexedInstanced(6, shadowCount, 0, 0, 0). Restores dc.drawHeap / dc.samplerHeap.
+// DrawIndexedInstanced(6, shadowCount, 0, 0, 0). Restores scene bindlessHeap / samplerHeap.
 void renderShadows(CommandContext* ctx,
                    const GpuShadowInstance* shadows, int shadowCount,
                    Dx12Object* shadowTexView, bool hasDepth, bool flipY,
@@ -222,12 +222,14 @@ bool sortTranslucentBackToFront(const uint8_t* src, size_t srcByteCap,
 bool syncMeshesRange(const GpuEntityMeshDesc* meshes, int dstStart, int count);
 bool syncSpritesRange(const GpuEntitySprite* sprites, int dstStart, int count);
 
-// Read-only view of shared geometry arena, mesh/sprite tables & skin table for dedicated renderers (e.g. dx12_gpu_block_entities).
+// Read-only view of shared geometry arena, mesh/sprite tables & skin table for dedicated renderers (e.g. dx12_gpu_block_entities, dx12_gpu_items).
 struct SharedArenaInfo {
     ID3D12Resource* vertexArena = nullptr;
     ID3D12Resource* indexArena = nullptr;
     ID3D12Resource* meshBuf = nullptr;
     ID3D12Resource* spriteBuf = nullptr;
+    D3D12_GPU_VIRTUAL_ADDRESS vertexArenaGpuVa = 0;
+    D3D12_GPU_VIRTUAL_ADDRESS indexArenaGpuVa = 0;
     int maxVertices = 0;
     int maxIndices = 0;
     int maxMeshes = 0;

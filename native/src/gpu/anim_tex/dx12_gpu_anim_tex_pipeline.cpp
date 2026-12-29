@@ -3,10 +3,7 @@
 #include "dx12_gpu_anim_tex_internal.h"
 
 #include "dx12_device.h"
-#include "dx12_pso_cache.h"
 #include "dx12_scene.h"
-
-#include <d3dcompiler.h>
 
 #include <cstring>
 
@@ -20,66 +17,21 @@ void setErr(const std::string& msg) {
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE descCpu(UINT index) {
-    D3D12_CPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartCpu();
     const uint32_t slot = (index < kBindlessCount)
         ? (scene::kBindlessAnimTexBase + index)
         : (scene::kBindlessAnimTexFrameBase + (index - kDynDescBase));
-    h.ptr += static_cast<SIZE_T>(slot) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessCpu(slot);
 }
 
 D3D12_GPU_DESCRIPTOR_HANDLE descGpu(UINT index) {
-    D3D12_GPU_DESCRIPTOR_HANDLE h = scene::getBindlessHeapStartGpu();
     const uint32_t slot = (index < kBindlessCount)
         ? (scene::kBindlessAnimTexBase + index)
         : (scene::kBindlessAnimTexFrameBase + (index - kDynDescBase));
-    h.ptr += static_cast<UINT64>(slot) * scene::getSrvDescSize();
-    return h;
+    return gpu_d3d::bindlessGpu(slot);
 }
 
 UINT dynDescIndex(UINT slot, UINT dispatchIdx, UINT offset) {
     return kDynDescBase + ((slot % kFrameSlots) * kMaxDispatchesPerFrame + dispatchIdx) * kDynDescStride + offset;
-}
-
-ComPtr<ID3D12Resource> createUploadBuffer(ID3D12Device* dev, UINT64 byteSize) {
-    D3D12_HEAP_PROPERTIES hp{};
-    hp.Type = D3D12_HEAP_TYPE_UPLOAD;
-
-    D3D12_RESOURCE_DESC rd{};
-    rd.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
-    rd.Width = byteSize;
-    rd.Height = 1;
-    rd.DepthOrArraySize = 1;
-    rd.MipLevels = 1;
-    rd.Format = DXGI_FORMAT_UNKNOWN;
-    rd.SampleDesc.Count = 1;
-    rd.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-
-    ComPtr<ID3D12Resource> res;
-    if (FAILED(dev->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd,
-            D3D12_RESOURCE_STATE_GENERIC_READ, nullptr, IID_PPV_ARGS(&res)))) {
-        return nullptr;
-    }
-    return res;
-}
-
-ComPtr<ID3DBlob> compileShader(const char* src, const char* entry, const char* target,
-    const char* label, const D3D_SHADER_MACRO* defines) {
-    ComPtr<ID3DBlob> blob;
-    ComPtr<ID3DBlob> errBlob;
-    UINT flags = D3DCOMPILE_OPTIMIZATION_LEVEL3;
-    HRESULT hr = psocache::compileShaderCached(src, std::strlen(src), label, defines, nullptr,
-        entry, target, flags, 0, &blob, &errBlob);
-    if (FAILED(hr)) {
-        std::string msg = std::string("D3DCompile failed (") + label + "): ";
-        if (errBlob && errBlob->GetBufferPointer()) {
-            msg.append(static_cast<const char*>(errBlob->GetBufferPointer()),
-                errBlob->GetBufferSize());
-        }
-        setErr(msg);
-        return nullptr;
-    }
-    return blob;
 }
 
 DXGI_FORMAT uavFormatFor(DXGI_FORMAT fmt) {

@@ -34,15 +34,15 @@ void ensureStaticDescriptorsLocked(ID3D12Device* dev, UINT slot, const gpu_entit
         gState.cachedMeshBuf[slot] = arena.meshBuf;
     }
     if (arena.spriteBuf && gState.cachedSpriteBuf[slot] != arena.spriteBuf) {
-        writeBufSrv(dev, arena.spriteBuf, (UINT)arena.maxSprites, sizeof(gpu_entities::GpuEntitySprite), descCpu(slot, kDescGfxSprites));
+        writeStructuredBufSrv(dev, arena.spriteBuf, (UINT)arena.maxSprites, sizeof(gpu_entities::GpuEntitySprite), descCpu(slot, kDescGfxSprites));
         gState.cachedSpriteBuf[slot] = arena.spriteBuf;
     }
     if (arena.vertexArena && gState.cachedVertArena[slot] != arena.vertexArena) {
-        writeBufSrv(dev, arena.vertexArena, (UINT)arena.maxVertices, sizeof(gpu_entities::GpuEntityVertex), descCpu(slot, kDescGfxVertArena));
+        writeStructuredBufSrv(dev, arena.vertexArena, (UINT)arena.maxVertices, sizeof(gpu_entities::GpuEntityVertex), descCpu(slot, kDescGfxVertArena));
         gState.cachedVertArena[slot] = arena.vertexArena;
     }
     if (arena.indexArena && gState.cachedIdxArena[slot] != arena.indexArena) {
-        writeBufSrv(dev, arena.indexArena, (UINT)arena.maxIndices, sizeof(uint32_t), descCpu(slot, kDescGfxIdxArena));
+        writeStructuredBufSrv(dev, arena.indexArena, (UINT)arena.maxIndices, sizeof(uint32_t), descCpu(slot, kDescGfxIdxArena));
         gState.cachedIdxArena[slot] = arena.indexArena;
     }
 }
@@ -80,18 +80,14 @@ void flushCopiesLocked(CommandContext* ctx) {
 
     D3D12_RESOURCE_BARRIER barriers[8] = {};
     UINT nb = 0;
-    bool tInst = false, tBasis = false, tMesh = false, tSprite = false, tSec = false;
+    bool tInst = false, tBasis = false, tSec = false;
     for (const auto& c : gState.pendingCopies) {
         if (c.dst == gState.instanceBuf.Get()) tInst = true;
         else if (c.dst == gState.basisBuf.Get()) tBasis = true;
-        else if (c.dst == gState.meshBuf.Get()) tMesh = true;
-        else if (c.dst == gState.spriteBuf.Get()) tSprite = true;
         else if (c.dst == gState.sectionBuf.Get()) tSec = true;
     }
     if (tInst)   queueBarrier(barriers, nb, gState.instanceBuf.Get(), gState.instanceState, D3D12_RESOURCE_STATE_COPY_DEST);
     if (tBasis)  queueBarrier(barriers, nb, gState.basisBuf.Get(), gState.basisState, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (tMesh)   queueBarrier(barriers, nb, gState.meshBuf.Get(), gState.meshState, D3D12_RESOURCE_STATE_COPY_DEST);
-    if (tSprite) queueBarrier(barriers, nb, gState.spriteBuf.Get(), gState.spriteState, D3D12_RESOURCE_STATE_COPY_DEST);
     if (tSec)    queueBarrier(barriers, nb, gState.sectionBuf.Get(), gState.sectionState, D3D12_RESOURCE_STATE_COPY_DEST);
     if (nb > 0) list->ResourceBarrier(nb, barriers);
     for (const auto& c : gState.pendingCopies) list->CopyBufferRegion(c.dst, c.dstOffset, c.src, c.srcOffset, c.size);
@@ -101,8 +97,6 @@ void flushCopiesLocked(CommandContext* ctx) {
     const auto srv = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
     if (tInst)   queueBarrier(barriers, nb, gState.instanceBuf.Get(), gState.instanceState, srv);
     if (tBasis)  queueBarrier(barriers, nb, gState.basisBuf.Get(), gState.basisState, srv);
-    if (tMesh)   queueBarrier(barriers, nb, gState.meshBuf.Get(), gState.meshState, srv);
-    if (tSprite) queueBarrier(barriers, nb, gState.spriteBuf.Get(), gState.spriteState, srv);
     if (tSec)    queueBarrier(barriers, nb, gState.sectionBuf.Get(), gState.sectionState, srv);
     if (nb > 0) list->ResourceBarrier(nb, barriers);
 
@@ -239,8 +233,6 @@ bool prepareAndCull(CommandContext* ctx,
         const auto uav = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         queueBarrier(br, nb, gState.instanceBuf.Get(), gState.instanceState, srv);
         queueBarrier(br, nb, gState.basisBuf.Get(), gState.basisState, srv);
-        queueBarrier(br, nb, gState.meshBuf.Get(), gState.meshState, srv);
-        queueBarrier(br, nb, gState.spriteBuf.Get(), gState.spriteState, srv);
         queueBarrier(br, nb, gState.sectionBuf.Get(), gState.sectionState, srv);
         queueBarrier(br, nb, gState.indirectArgsBuf.Get(), gState.indirectArgsState, uav);
         queueBarrier(br, nb, gState.countsBuf.Get(), gState.countsState, uav);

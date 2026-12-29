@@ -9,10 +9,11 @@ import com.xgdt.dx12.gui.VideoSettingsTypes.Row;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.OptionInstance;
 import net.minecraft.client.Options;
-import net.minecraft.client.gui.Font;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.sounds.SoundEvents;
@@ -96,7 +97,7 @@ final class VideoSettingsController {
     int statusBannerHeight(Options options, String search, Category category) {
         int h = 0;
         if (options.isRestartRequiredToApplyVideoSettings()) {
-            h += 18;
+            h += 19;
         }
         if (this.showsNgxStatusLine(search, category)) {
             h += 14;
@@ -111,7 +112,8 @@ final class VideoSettingsController {
     }
 
     int rowsTop(VideoSettingsLayout lay, Options options, String search, Category category) {
-        return lay.headerBottom + 5 + this.statusBannerHeight(options, search, category);
+        return lay.headerBottom + VideoSettingsLayout.GROUP_GAP
+            + this.statusBannerHeight(options, search, category);
     }
 
     static List<Row> shownRows(List<Row> allRows, String search, Category category) {
@@ -132,14 +134,14 @@ final class VideoSettingsController {
         for (Row row : shown) {
             if (showSections && row.section != null && !row.section.equals(lastSection)) {
                 if (lastSection != null) {
-                    y += 4;
+                    y += VideoSettingsLayout.GROUP_GAP;
                 }
-                items.add(new ListItem(row.section, null, y, VideoSettingsLayout.SECTION_HEIGHT));
-                y += VideoSettingsLayout.SECTION_HEIGHT;
+                items.add(new ListItem(row.section, null, y, VideoSettingsLayout.SECTION_H));
+                y += VideoSettingsLayout.SECTION_H;
                 lastSection = row.section;
             }
-            items.add(new ListItem(null, row, y, VideoSettingsLayout.ROW_HEIGHT));
-            y += VideoSettingsLayout.ROW_PITCH;
+            items.add(new ListItem(null, row, y, VideoSettingsLayout.ROW_H));
+            y += VideoSettingsLayout.ROW_H;
         }
         return items;
     }
@@ -149,7 +151,7 @@ final class VideoSettingsController {
             return 0;
         }
         ListItem last = items.get(items.size() - 1);
-        return last.y() + last.height() + 4;
+        return last.y() + last.height();
     }
 
     static Row rowAt(List<ListItem> items, VideoSettingsLayout lay, int rowTop, int scroll,
@@ -173,29 +175,34 @@ final class VideoSettingsController {
     }
 
     static boolean handleRowClick(Row row, double mx, int button, VideoSettingsLayout lay,
-                                  Font font, Minecraft minecraft, Consumer<Row> setDragging) {
+                                  Minecraft minecraft, VideoSettingsOptions modOpts,
+                                  Map<OptionInstance<?>, Row> rowsByOpt,
+                                  Consumer<Row> setDragging) {
         if (row == null || !row.enabled()) {
             return true;
         }
         switch (row.kind) {
             case BOOLEAN -> {
                 if (button == InputConstants.MOUSE_BUTTON_LEFT) {
-                    row.setValue(!(Boolean) row.option.get());
+                    row.setStagedValue(!Boolean.TRUE.equals(row.currentValue()));
+                    enforceExclusions(row, modOpts, rowsByOpt);
                     playClick(minecraft);
                 }
             }
             case CYCLE -> {
                 boolean backwards = button == InputConstants.MOUSE_BUTTON_RIGHT || minecraft.hasShiftDown();
                 row.cycle(backwards);
+                enforceExclusions(row, modOpts, rowsByOpt);
                 playClick(minecraft);
             }
             case SLIDER -> {
                 if (button == InputConstants.MOUSE_BUTTON_LEFT) {
-                    int sliderX = row.sliderX(lay, font);
-                    int sliderEnd = sliderX + VideoSettingsLayout.SLIDER_WIDTH;
+                    int sliderX = row.sliderX(lay);
+                    int sliderEnd = sliderX + VideoSettingsLayout.SLIDER_W;
                     if (mx >= sliderX - 6 && mx <= sliderEnd + 6) {
                         setDragging.accept(row);
-                        row.setValueFromMouse(lay, font, mx);
+                        row.setValueFromMouse(lay, mx);
+                        enforceExclusions(row, modOpts, rowsByOpt);
                     }
                 }
             }
@@ -205,21 +212,64 @@ final class VideoSettingsController {
         return true;
     }
 
+    static void enforceExclusions(Row changed, VideoSettingsOptions modOpts,
+                                  Map<OptionInstance<?>, Row> rowsByOpt) {
+        if (changed.option == modOpts.xessSrOption && Integer.valueOf(1).equals(changed.currentValue())) {
+            Row dlssSr = rowsByOpt.get(modOpts.dlssSrOption);
+            if (dlssSr != null) {
+                dlssSr.setStagedValue(0);
+            }
+            Row dlssFg = rowsByOpt.get(modOpts.dlssFgOption);
+            if (dlssFg != null) {
+                dlssFg.setStagedValue(0);
+            }
+        } else if ((changed.option == modOpts.dlssSrOption || changed.option == modOpts.dlssFgOption)
+            && Integer.valueOf(1).equals(changed.currentValue())) {
+            Row xessSr = rowsByOpt.get(modOpts.xessSrOption);
+            if (xessSr != null) {
+                xessSr.setStagedValue(0);
+            }
+        }
+    }
+
+    static boolean hasPendingChanges(List<Row> rows) {
+        for (Row row : rows) {
+            if (row.isChanged()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static void applyAll(List<Row> rows, Options options) {
+        for (Row row : rows) {
+            row.commit();
+        }
+        options.save();
+        for (Row row : rows) {
+            row.syncFromOption();
+        }
+    }
+
+    static void undoAll(List<Row> rows) {
+        for (Row row : rows) {
+            row.resetToInitial();
+        }
+    }
+
     static int clampScroll(int scroll, int maxScroll, double scrollY) {
         return Mth.clamp(
-            scroll - (int) Math.signum(scrollY) * (VideoSettingsLayout.ROW_PITCH * 2),
+            scroll - (int) Math.signum(scrollY) * (VideoSettingsLayout.ROW_H * 2),
             0, maxScroll);
     }
 
     static Category navCategoryAt(VideoSettingsLayout lay, double mx, double my) {
-        int itemX = lay.navX + 7;
-        int itemW = lay.navW - 14;
-        if (mx < itemX || mx >= itemX + itemW) {
+        if (mx < lay.navX || mx >= lay.navX + lay.navW) {
             return null;
         }
         for (Category cat : Category.values()) {
             int y = lay.navItemY(cat);
-            if (my >= y && my < y + VideoSettingsLayout.NAV_ITEM_HEIGHT) {
+            if (my >= y && my < y + lay.navItemH) {
                 return cat;
             }
         }
