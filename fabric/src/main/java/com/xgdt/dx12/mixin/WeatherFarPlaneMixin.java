@@ -14,9 +14,10 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 /**
  * Caps the far-plane distance passed in the weather/world-border pass (VulkanMod port).
  *
- * <p>In MC 26.2, {@code LevelRenderer#addWeatherPass} delegates execution to
- * {@code lambda$addWeatherPass$0(GpuBufferSlice, int)}, which reads
- * {@link CameraRenderState#depthFar} directly instead of calling {@code GameRenderer#getDepthFar()}.
+ * <p>In MC 26.3, {@code LevelRenderer#prepareTranslucents()} reads
+ * {@link CameraRenderState#depthFar} directly when preparing the world border
+ * (previously inside {@code lambda$addWeatherPass$0} in MC 26.2) instead of calling
+ * {@code GameRenderer#getDepthFar()}.
  * When {@link Dx12Config#isWeatherFarPlaneCap()} is enabled and LOD rendering is inactive,
  * this caps that value to {@code renderDistance * 16 * 4.0F} (matching vanilla's render-distance
  * depth-far baseline so high-altitude or cloud-range extensions don't over-extend the pass).
@@ -29,7 +30,7 @@ public class WeatherFarPlaneMixin {
     private OptionsRenderState optionsRenderState;
 
     @Redirect(
-        method = "lambda$addWeatherPass$0",
+        method = "prepareTranslucents",
         at = @At(
             value = "FIELD",
             target = "Lnet/minecraft/client/renderer/state/level/CameraRenderState;depthFar:F",

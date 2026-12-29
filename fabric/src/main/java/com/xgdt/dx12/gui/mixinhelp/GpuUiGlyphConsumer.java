@@ -91,6 +91,11 @@ public final class GpuUiGlyphConsumer implements VertexConsumer {
     }
 
     @Override
+    public VertexConsumer setUv3(float u, float v) {
+        return this;
+    }
+
+    @Override
     public VertexConsumer setLight(int light) {
         return this;
     }

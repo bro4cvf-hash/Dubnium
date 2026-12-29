@@ -191,4 +191,91 @@ void writeFrameBufferSrvsLocked(ID3D12Device* dev, UINT slot, UINT passIdx) {
         descCpu(base + kDescIndexArena));
 }
 
+SharedArenaInfo getSharedArenaInfo() {
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
+    SharedArenaInfo info{};
+    info.vertexArena = gState.vertexArena.Get();
+    info.indexArena = gState.indexArena.Get();
+    info.maxVertices = gState.maxArenaVertices;
+    info.maxIndices = gState.maxArenaIndices;
+    info.maxSkinSlots = gState.maxSkinSlots;
+    info.tier1Mode = gState.tier1Mode.load(std::memory_order_relaxed);
+    info.ready = gState.ready;
+    return info;
+}
+
+void prepareExternalRead(CommandContext* ctx) {
+    if (!ctx || !ctx->commandList) return;
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
+    if (!gState.ready) return;
+    syncCommandListGeneration(ctx);
+    ensureBootstrapUploadsLocked(ctx);
+    if (!gState.pendingSkinTransitions.empty()) {
+        D3D12_RESOURCE_BARRIER barriers[64] = {};
+        UINT bCount = 0;
+        appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
+        if (bCount > 0) ctx->commandList->ResourceBarrier(bCount, barriers);
+    }
+    D3D12_RESOURCE_BARRIER ab[2] = {};
+    UINT nb = 0;
+    if (gState.vertexArena && gState.vertexState != kVertexArenaReadState) {
+        ab[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        ab[nb].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        ab[nb].Transition.pResource = gState.vertexArena.Get();
+        ab[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        ab[nb].Transition.StateBefore = gState.vertexState;
+        ab[nb].Transition.StateAfter = kVertexArenaReadState;
+        gState.vertexState = kVertexArenaReadState;
+        ++nb;
+    }
+    if (gState.indexArena && gState.indexState != kIndexArenaReadState) {
+        ab[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        ab[nb].Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
+        ab[nb].Transition.pResource = gState.indexArena.Get();
+        ab[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        ab[nb].Transition.StateBefore = gState.indexState;
+        ab[nb].Transition.StateAfter = kIndexArenaReadState;
+        gState.indexState = kIndexArenaReadState;
+        ++nb;
+    }
+    if (nb > 0) ctx->commandList->ResourceBarrier(nb, ab);
+}
+
+void prepareFrame(CommandContext* ctx, Dx12Object* lightmapView, Dx12Object* shadowTexView) {
+    if (!ctx || !ctx->commandList || ctx->inRenderPass) return;
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
+    if (!gState.ready) return;
+    syncCommandListGeneration(ctx);
+    ensureBootstrapUploadsLocked(ctx);
+    if (!gState.pendingSkinTransitions.empty()) {
+        D3D12_RESOURCE_BARRIER barriers[64] = {};
+        UINT bCount = 0;
+        appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
+        if (bCount > 0) ctx->commandList->ResourceBarrier(bCount, barriers);
+    }
+    if (lightmapView && lightmapView->sourceTexture) {
+        transitionTextureTo(ctx, lightmapView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    if (shadowTexView && shadowTexView->sourceTexture) {
+        transitionTextureTo(ctx, shadowTexView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    D3D12_RESOURCE_BARRIER ab[4] = {};
+    UINT nb = 0;
+    auto push = [&](ID3D12Resource* res, D3D12_RESOURCE_STATES& cur, D3D12_RESOURCE_STATES dst) {
+        if (!res || cur == dst) return;
+        ab[nb].Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
+        ab[nb].Transition.pResource = res;
+        ab[nb].Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
+        ab[nb].Transition.StateBefore = cur;
+        ab[nb].Transition.StateAfter = dst;
+        cur = dst;
+        ++nb;
+    };
+    push(gState.vertexArena.Get(), gState.vertexState, kVertexArenaReadState);
+    push(gState.indexArena.Get(), gState.indexState, kIndexArenaReadState);
+    push(gState.staticInstanceBuf.Get(), gState.staticInstanceState, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+    push(gState.shadowIndexBuf.Get(), gState.shadowIdxState, D3D12_RESOURCE_STATE_INDEX_BUFFER);
+    if (nb > 0) ctx->commandList->ResourceBarrier(nb, ab);
+}
+
 }  // namespace dx12mc::gpu_entities

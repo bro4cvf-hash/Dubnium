@@ -68,7 +68,7 @@ public final class ModelViewCopyReuseMixin {
         private Matrix4f dx12_lastMv;
 
         @Redirect(
-                method = "renderSkyDisc(I)V",
+                method = "renderSkyDisc(Lcom/mojang/renderpearl/api/commands/RenderPass;Lorg/joml/Vector3fc;)V",
                 at = @At(
                         value = "INVOKE",
                         target = "Lcom/mojang/blaze3d/systems/RenderSystem;getModelViewMatrixCopy()Lorg/joml/Matrix4f;"),

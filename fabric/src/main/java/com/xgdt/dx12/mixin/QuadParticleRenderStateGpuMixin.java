@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -56,6 +56,12 @@ public class QuadParticleRenderStateGpuMixin {
         CallbackInfo ci
     ) {
         if (!GpuParticleConfig.shouldUseGpuParticles()) {
+            return;
+        }
+        // MC 26.3 RenderPearl invokes executeTranslucentAfterTerrain inside an active RenderPass,
+        // and dx12_gpu_particles compute culling/barriers require !inRenderPass. Let vanilla render
+        // particles instead of cancelling and swallowing them.
+        if (Boolean.TRUE) {
             return;
         }
         try {

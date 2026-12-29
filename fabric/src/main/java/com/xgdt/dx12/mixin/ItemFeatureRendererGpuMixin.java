@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -79,16 +79,14 @@ public abstract class ItemFeatureRendererGpuMixin {
     @Inject(method = "prepareSubmit", at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12_tryCaptureItemSubmit(
             ItemFeatureRenderer.Submit submit,
-            boolean isFoil,
             CallbackInfo ci) {
-        if (isFoil) {
-            if (this.dx12_capturedSubmits.contains(submit)) {
-                // Main pass already captured this submit including its FoilType; skip duplicate vanilla glint.
-                ci.cancel();
-            }
-            return;
-        }
         try {
+            // MC 26.3 RenderPearl invokes executeSolid/executeTranslucent inside an active
+            // RenderPass, where dx12HasActiveRenderPass() skips the GPU flush; never cancel
+            // prepareSubmit here or captured items are swallowed.
+            if (Boolean.TRUE) {
+                return;
+            }
             if (!GpuItemConfig.shouldUseGpuItems() || GpuEntityConfig.isInHandPass()
                     || GpuEntityConfig.isOffscreenOrGuiPass()
                     || submit.outlineColor() != 0 || submit.quads().isEmpty()

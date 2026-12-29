@@ -3,18 +3,21 @@ package com.xgdt.dx12.mixin;
 import com.xgdt.dx12.entity.EntityDistanceHelper;
 import com.xgdt.dx12.cull.OcclusionCuller;
 import com.xgdt.dx12.entity.GpuEntityManager;
+import com.xgdt.dx12.entity.StaticBlockEntitySectionSkip;
 import it.unimi.dsi.fastutil.longs.Long2ObjectMap;
 import java.util.List;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.chunk.RenderRegionCache;
+import net.minecraft.client.renderer.chunk.SectionMesh;
 import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.extract.LevelExtractor;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
 import net.minecraft.util.Util;
+import net.minecraft.world.level.block.entity.BlockEntity;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
@@ -41,6 +44,9 @@ public class LevelExtractorPerfMixin {
     @Shadow
     @Final
     private LevelRenderState levelRenderState;
+
+    @Shadow
+    private ClientLevel level;
 
     @Unique
     private long dx12_extractBlockEntityMillis;
@@ -124,24 +130,31 @@ public class LevelExtractorPerfMixin {
                 EntityDistanceHelper.computeViewScale(renderDistChunks, scaling));
     }
 
-    @Inject(method = "shouldShowEntityOutlines", at = @At("RETURN"), cancellable = true, remap = false)
-    private void dx12_skipEmptyEntityOutlines(Camera camera, CallbackInfoReturnable<Boolean> cir) {
-        if (!cir.getReturnValueZ()) {
-            return;
-        }
-        final List<EntityRenderState> states = this.levelRenderState.entityRenderStates;
-        for (int i = 0, n = states.size(); i < n; i++) {
-            if (states.get(i).appearsGlowing()) {
-                return;
-            }
-        }
-        cir.setReturnValue(false);
-    }
+    // TODO(26.3): shouldShowEntityOutlines is now private static (Camera, PlayerRenderState)Z
+    // and cannot read instance field this.levelRenderState.
 
     @Inject(method = "extractVisibleBlockEntities", at = @At("HEAD"), remap = false)
     private void dx12_cacheBlockEntityMillis(
             Camera camera, float partialTick, LevelRenderState levelRenderState, CallbackInfo ci) {
         this.dx12_extractBlockEntityMillis = Util.getMillis();
+        boolean destruction = this.level != null && !this.level.destructionProgress().isEmpty();
+        StaticBlockEntitySectionSkip.getInstance().beginExtract(this.level, partialTick, destruction);
+    }
+
+    @Redirect(
+            method = "extractVisibleBlockEntities",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/renderer/chunk/SectionMesh;getRenderableBlockEntities()Ljava/util/List;"),
+            remap = false)
+    private List<BlockEntity> dx12$filterStaticBlockEntities(SectionMesh mesh) {
+        return StaticBlockEntitySectionSkip.getInstance().filterSectionBlockEntities(mesh.getRenderableBlockEntities());
+    }
+
+    @Inject(method = "extractVisibleBlockEntities", at = @At("RETURN"), remap = false)
+    private void dx12_endExtractVisibleBlockEntities(
+            Camera camera, float partialTick, LevelRenderState levelRenderState, CallbackInfo ci) {
+        StaticBlockEntitySectionSkip.getInstance().endExtract();
     }
 
     @Redirect(

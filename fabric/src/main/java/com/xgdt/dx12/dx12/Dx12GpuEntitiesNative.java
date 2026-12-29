@@ -27,6 +27,7 @@ public final class Dx12GpuEntitiesNative {
     public static native boolean uploadMesh(ByteBuffer vertSrc, int vertSrcOffset, int dstVertexOffset, int vertexCount,
                                             ByteBuffer idxSrc, int idxSrcOffset, int dstIndexOffset, int indexCount);
     public static native void flushMeshUploads(long cmdCtx);
+    public static native void prepareFrame(long cmdCtx, long lightmapViewHandle, long shadowTexViewHandle);
 
     public static native int registerSkin(long textureViewHandle);
     public static native void unregisterSkin(int skinSlot);

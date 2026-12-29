@@ -38,6 +38,7 @@ public final class GpuEntityManager {
     private final GpuEntitySkinRegistry skinRegistry = new GpuEntitySkinRegistry();
     private final GpuEntityPartWalker partWalker = new GpuEntityPartWalker();
     private final GpuEntityPoseBatcher poseBatcher = new GpuEntityPoseBatcher();
+    private final GpuBeRuntime beRuntime = new GpuBeRuntime();
     private final GpuEntityBuffers buffers;
     private final int[] skinFlagsOut = new int[1];
     private static boolean nativeSortAvailable = true;
@@ -64,36 +65,26 @@ public final class GpuEntityManager {
     private GpuEntityManager() { this.buffers = new GpuEntityBuffers(GpuEntityConfig.MAX_INSTANCES, GpuEntityConfig.MAX_SHADOWS); }
 
     public boolean ensureInitialized() {
-        if (this.initialized) return Dx12GpuEntitiesNative.isReady();
+        if (this.initialized) { if (GpuBeConfig.ENABLED) this.beRuntime.ensureInitialized(); return Dx12GpuEntitiesNative.isReady(); }
         if (this.initAttempted || !GpuEntityConfig.shouldUseGpuEntities()
-                || !Dx12GpuEntitiesNative.isLibraryLoaded()
-                || Dx12Device.sharedEncoder() == null) {
-            return false;
-        }
+                || !Dx12GpuEntitiesNative.isLibraryLoaded() || Dx12Device.sharedEncoder() == null) return false;
         this.initAttempted = true;
         boolean ok = Dx12GpuEntitiesNative.init(
             GpuEntityConfig.MAX_ARENA_VERTICES, GpuEntityConfig.MAX_ARENA_INDICES,
             GpuEntityConfig.MAX_INSTANCES, GpuEntityConfig.MAX_SHADOWS);
         this.initialized = ok;
-        if (!ok) {
-            System.err.println("[dx12-gpu-entity] init failed: " + Dx12GpuEntitiesNative.getLastError());
-        }
+        if (!ok) System.err.println("[dx12-gpu-entity] init failed: " + Dx12GpuEntitiesNative.getLastError());
+        else if (GpuBeConfig.ENABLED) this.beRuntime.ensureInitialized();
         return ok;
     }
 
-    public void setFrameLighting(float d0x, float d0y, float d0z, float d1x, float d1y, float d1z) {
-        this.l0x = d0x; this.l0y = d0y; this.l0z = d0z; this.l1x = d1x; this.l1y = d1y; this.l1z = d1z;
-    }
-    public void setFrameFog(float r, float g, float b, float a, float start, float end, float cutoff) {
-        this.fogR = r; this.fogG = g; this.fogB = b; this.fogA = a;
-        this.fogStart = start; this.fogEnd = end; this.alphaCutoff = cutoff;
-    }
-    public void setGlintTransform(float ox, float oy, float sx, float sy) {
-        this.glintOffsetX = ox; this.glintOffsetY = oy; this.glintScaleX = sx; this.glintScaleY = sy;
-        this.glintTransformExplicit = true;
-    }
+    public void setFrameLighting(float d0x, float d0y, float d0z, float d1x, float d1y, float d1z) { this.l0x = d0x; this.l0y = d0y; this.l0z = d0z; this.l1x = d1x; this.l1y = d1y; this.l1z = d1z; }
+    public void setFrameFog(float r, float g, float b, float a, float start, float end, float cutoff) { this.fogR = r; this.fogG = g; this.fogB = b; this.fogA = a; this.fogStart = start; this.fogEnd = end; this.alphaCutoff = cutoff; }
+    public void setGlintTransform(float ox, float oy, float sx, float sy) { this.glintOffsetX = ox; this.glintOffsetY = oy; this.glintScaleX = sx; this.glintScaleY = sy; this.glintTransformExplicit = true; }
 
     public boolean isInitialized() { return this.initialized; }
+    public boolean isBeEngineReady() { return this.beRuntime.isReady(); }
+    public java.util.Map<String, Object> snapshotBeDiag() { return this.beRuntime.snapshotDiag(); }
     public static boolean isNativeSortAvailable() { return nativeSortAvailable; }
     public boolean isInFrame() { return this.inFrame; }
     public boolean isModelEligible(Model<?> model) { return GpuEntityGeometryCache.isModelEligible(model); }
@@ -200,31 +191,40 @@ public final class GpuEntityManager {
         return this.buffers.writeShadow(pose, minX, maxX, y, minZ, maxZ, radius, alpha);
     }
 
-    public boolean hasPendingUploads() { return this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed; }
+    public boolean hasPendingUploads() { return this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed || this.beRuntime.hasPendingUploads(); }
     public void markStaticPendingUpload() { this.staticPendingUploads = true; }
+    public boolean isWorldStaticPending() { return this.worldStaticPending; }
     public boolean consumeWorldStaticDraw() { boolean p = this.worldStaticPending; this.worldStaticPending = false; return p; }
-    public boolean hasStaticSections() { return this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded() && Dx12GpuEntitiesNative.getStaticSectionCount() > 0; }
-    public void clearStaticSections() {
-        if (this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded()) Dx12GpuEntitiesNative.clearStaticSections();
-        this.staticPendingUploads = false;
+    public boolean hasStaticSections() { return this.beRuntime.hasSections() || (this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded() && Dx12GpuEntitiesNative.getStaticSectionCount() > 0); }
+    public void drawPreparedBe(long cmdCtx, boolean hasDepth, int w, int h) { this.beRuntime.drawPrepared(cmdCtx, hasDepth, w, h); }
+    public void clearStaticSections() { this.beRuntime.clearSections(); if (this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded()) Dx12GpuEntitiesNative.clearStaticSections(); this.staticPendingUploads = false; }
+    public void renderStaticSections(long cmdCtx, double camX, double camY, double camZ, long lm, boolean hasDepth, boolean flipY, int w, int h) {
+        if (this.initialized && cmdCtx != 0L && Dx12GpuEntitiesNative.getStaticSectionCount() > 0) Dx12GpuEntitiesNative.renderStaticSections(cmdCtx, camX, camY, camZ, lm, hasDepth, flipY, w, h);
     }
-    public void renderStaticSections(long cmdCtx, double camX, double camY, double camZ, long lightmapViewHandle, boolean hasDepth, boolean flipY, int width, int height) {
-        if (this.initialized && cmdCtx != 0L) Dx12GpuEntitiesNative.renderStaticSections(cmdCtx, camX, camY, camZ, lightmapViewHandle, hasDepth, flipY, width, height);
+    public void renderStaticSectionsWithViewProj(long cmdCtx, Matrix4fc viewProj, double camX, double camY, double camZ, long lightmapViewHandle, boolean hasDepth, boolean flipY, int width, int height) {
+        this.beRuntime.render(cmdCtx, viewProj, camX, camY, camZ, this.l0x, this.l0y, this.l0z, this.l1x, this.l1y, this.l1z,
+            this.fogR, this.fogG, this.fogB, this.fogA, this.fogStart, this.fogEnd, this.alphaCutoff, lightmapViewHandle, hasDepth, flipY, width, height);
+        renderStaticSections(cmdCtx, camX, camY, camZ, lightmapViewHandle, hasDepth, flipY, width, height);
     }
     public void onPrologueUploadsFlushed() {
         this.geometryCache.consumeDirtyUploads();
-        this.dirtyUploads = false;
-        this.staticPendingUploads = false;
-        this.bootstrapFlushed = true;
+        this.dirtyUploads = false; this.staticPendingUploads = false; this.bootstrapFlushed = true;
     }
 
+    public boolean preparePrePass(long cmdCtx, Matrix4fc viewProj, double camX, double camY, double camZ, long lm, long shadowTex, boolean hasDepth, boolean flipY) {
+        if (!this.initialized || cmdCtx == 0L || viewProj == null) return false;
+        if (!prepareDraw(cmdCtx, viewProj, flipY)) return false;
+        Dx12GpuEntitiesNative.prepareFrame(cmdCtx, lm, shadowTex);
+        if (!this.beRuntime.hasSections()) return false;
+        return this.beRuntime.prepareAndCull(cmdCtx, viewProj, camX, camY, camZ, this.l0x, this.l0y, this.l0z, this.l1x, this.l1y, this.l1z,
+            this.fogR, this.fogG, this.fogB, this.fogA, this.fogStart, this.fogEnd, this.alphaCutoff, lm, hasDepth, flipY);
+    }
     public boolean prepareDraw(long cmdCtx, Matrix4fc viewProj, boolean flipY) {
         if (!this.initialized || cmdCtx == 0L || viewProj == null) return false;
-        if (this.geometryCache.consumeDirtyUploads() || this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed) {
+        if (this.geometryCache.consumeDirtyUploads() || this.dirtyUploads || this.staticPendingUploads || !this.bootstrapFlushed || this.beRuntime.hasPendingUploads()) {
             Dx12GpuEntitiesNative.flushMeshUploads(cmdCtx);
-            this.dirtyUploads = false;
-            this.staticPendingUploads = false;
-            this.bootstrapFlushed = true;
+            this.beRuntime.flushUploads(cmdCtx);
+            this.dirtyUploads = false; this.staticPendingUploads = false; this.bootstrapFlushed = true;
         }
         int frameFlags = FRAME_FLAG_REVERSE_Z | (flipY ? FRAME_FLAG_FLIP_Y : 0)
             | (this.fogA > 0.0f ? FRAME_FLAG_ENABLE_FOG : 0);
@@ -326,12 +326,9 @@ public final class GpuEntityManager {
 
     public void shutdown() {
         clearAll();
+        this.beRuntime.shutdown();
         if (this.initialized && Dx12GpuEntitiesNative.isLibraryLoaded()) Dx12GpuEntitiesNative.shutdown();
-        this.initialized = false;
-        this.initAttempted = false;
-        this.inFrame = false;
-        this.worldExtractActive = false;
-        this.bootstrapFlushed = false;
+        this.initialized = false; this.initAttempted = false; this.inFrame = false; this.worldExtractActive = false; this.bootstrapFlushed = false;
     }
 
     public int getSolidCount() { return this.buffers.passCounts[PASS_SOLID] + this.poseBatcher.getPendingCmdCount(PASS_SOLID); }

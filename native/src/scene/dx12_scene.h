@@ -66,7 +66,9 @@ static constexpr uint32_t kBindlessAnimTexFrameBase   = 8704;
 static constexpr uint32_t kBindlessAnimTexFrameCount  = 128;  // 4 frame slots * 16 dispatches * 2 descriptors
 static constexpr uint32_t kBindlessParticlesCullBase  = 8832;
 static constexpr uint32_t kBindlessParticlesCullCount = 256;  // 4 frame slots * 16 cull batches * 4 descriptors
-static constexpr uint32_t kBindlessFreeBase           = 9088; // 7,296 free slots left in 16,384 heap
+static constexpr uint32_t kBindlessBlockEntitiesBase  = 9088;
+static constexpr uint32_t kBindlessBlockEntitiesCount = 128;  // 4 frame slots * 32 descriptors
+static constexpr uint32_t kBindlessFreeBase           = 9216; // 7,168 free slots left in 16,384 heap
 static_assert(kBindlessEntitiesBase + kBindlessEntitiesCount <= kBindlessAnimTexBase, "Entities bindless overflow");
 static_assert(kBindlessAnimTexBase + kBindlessAnimTexCount <= kBindlessUiTexBase, "AnimTex bindless overflow");
 static_assert(kBindlessUiTexBase + kBindlessUiTexCount <= kBindlessTerrainBase, "UI tex bindless overflow");
@@ -77,7 +79,8 @@ static_assert(kBindlessParticlesBase + kBindlessParticlesCount <= kBindlessWeath
 static_assert(kBindlessWeatherBase + kBindlessWeatherCount <= kBindlessUiFrameBase, "Weather desc overflow");
 static_assert(kBindlessUiFrameBase + kBindlessUiFrameCount <= kBindlessAnimTexFrameBase, "UI frame desc overflow");
 static_assert(kBindlessAnimTexFrameBase + kBindlessAnimTexFrameCount <= kBindlessParticlesCullBase, "AnimTex frame desc overflow");
-static_assert(kBindlessParticlesCullBase + kBindlessParticlesCullCount <= kBindlessFreeBase, "Particles cull desc overflow");
+static_assert(kBindlessParticlesCullBase + kBindlessParticlesCullCount <= kBindlessBlockEntitiesBase, "Particles cull desc overflow");
+static_assert(kBindlessBlockEntitiesBase + kBindlessBlockEntitiesCount <= kBindlessFreeBase, "Block entities desc overflow");
 static_assert(kBindlessFreeBase <= kBindlessHeapCapacity, "Bindless sub-ranges overflow heap");
 
 // SceneCmd opcodes

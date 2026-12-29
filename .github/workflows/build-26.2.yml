@@ -1,4 +1,4 @@
-name: Build 26.2 (main)
+name: Build 26.3 (main)
 
 on:
   push:
@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: build-26.2-${{ github.ref }}
+  group: build-26.3-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -42,7 +42,7 @@ jobs:
       - name: Upload DLL
         uses: actions/upload-artifact@v4
         with:
-          name: dx12-native-26.2
+          name: dx12-native-26.3
           path: |
             native/build/bin/Release/*.dll
             native/build/bin/Release/*.pdb
@@ -50,7 +50,7 @@ jobs:
 
   # ==================== Fabric jar（带刚编好的 DLL）====================
   fabric:
-    name: Fabric jar (26.2)
+    name: Fabric jar (26.3)
     needs: native
     runs-on: windows-latest
     defaults:
@@ -78,7 +78,7 @@ jobs:
       - name: Download DLL
         uses: actions/download-artifact@v4
         with:
-          name: dx12-native-26.2
+          name: dx12-native-26.3
           path: fabric/src/main/resources
 
       # 测试里 Dx12DeviceTest 需要真实 D3D12 设备/窗口，runner 上没有 GPU，
@@ -107,6 +107,6 @@ jobs:
       - name: Upload jar
         uses: actions/upload-artifact@v4
         with:
-          name: gl4dx12-26.2
+          name: gl4dx12-26.3
           path: fabric/build/libs/*.jar
           if-no-files-found: error

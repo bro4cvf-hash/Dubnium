@@ -5,6 +5,7 @@
 #include "dx12_gpu_entities.h"
 #include "dx12_pending_ranges.h"
 #include "dx12_scene.h"
+#include "dx12_timed_lock.h"
 
 #include <wrl/client.h>
 
@@ -214,6 +215,7 @@ struct State {
     int staticUsedInstances = 0;
     int maxStaticInstances = 262144;
     std::unordered_map<uint64_t, StaticSection> staticSections;
+    std::atomic<uint32_t> staticSectionCount{0};
     ID3D12Resource* cachedStaticSrvBuf[kFrameSlots] = {};
 
     // Root signature, CommandSignature & PSOs

@@ -18,7 +18,7 @@ public class LevelRendererPrepareChunksDebugMixin {
     private int dx12_prepareFrameCount = 0;
 
     @Inject(method = "prepareChunkRenders", at = @At("TAIL"), remap = false)
-    private void dx12_prepareChunkRendersDebug(org.joml.Matrix4fc modelViewMatrix,
+    private void dx12_prepareChunkRendersDebug(org.joml.Matrix4fc modelViewMatrix, boolean sortTranslucent,
             CallbackInfoReturnable<net.minecraft.client.renderer.chunk.ChunkSectionsToRender> cir) {
         if (!Dx12Native.LOG_VERBOSE) return;
         dx12_prepareFrameCount++;

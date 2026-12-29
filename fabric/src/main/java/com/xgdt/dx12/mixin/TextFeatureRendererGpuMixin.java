@@ -45,6 +45,12 @@ public abstract class TextFeatureRendererGpuMixin
             FeatureFrameContext context,
             List<TextFeatureRenderer.Submit> submits,
             CallbackInfo ci) {
+        // MC 26.3 RenderPearl invokes executeTranslucent inside an active RenderPass, where
+        // WorldTextGpuSupport.flushWorldText skips the GPU flush; never cancel buildGroup
+        // while the GPU world-text path lacks a pre-pass split.
+        if (Boolean.TRUE) {
+            return;
+        }
         if (!GpuUiTextConfig.shouldUseGpuWorldText() || submits == null || submits.isEmpty()) {
             return;
         }
@@ -53,22 +59,29 @@ public abstract class TextFeatureRendererGpuMixin
             return;
         }
 
+        for (int i = 0, n = submits.size(); i < n; i++) {
+            if (!(submits.get(i).content() instanceof TextFeatureRenderer.Content.Text)) {
+                return;
+            }
+        }
+
         Font font = context.font();
         WorldTextQuadCaptureVisitor capture = this.dx12_captureVisitor;
         WorldTextGpuSupport.FallbackVisitor fallback = this.dx12_fallbackVisitor;
 
         for (int i = 0, n = submits.size(); i < n; i++) {
             TextFeatureRenderer.Submit submit = submits.get(i);
+            TextFeatureRenderer.Content.Text text = (TextFeatureRenderer.Content.Text) submit.content();
             Matrix4fc pose = submit.pose();
             int light = submit.lightCoords();
             Font.DisplayMode displayMode = submit.displayMode();
 
-            if (submit.outlineColor() != 0) {
+            if (text.outlineColor() != 0) {
                 // Outlined 8x text uses POLYGON_OFFSET; render via vanilla path.
                 Font.PreparedText outline = font.prepare8xTextOutline(
-                        submit.string(), submit.x(), submit.y(), submit.outlineColor());
+                        text.string(), text.x(), text.y(), text.outlineColor());
                 Font.PreparedText inner = font.prepareText(
-                        submit.string(), submit.x(), submit.y(), submit.color(), false, false, 0);
+                        text.string(), text.x(), text.y(), text.color(), false, false, 0);
                 fallback.prepare(pose, light, Font.DisplayMode.NORMAL, this::getVertexBuilder);
                 outline.visit(fallback);
                 fallback.prepare(pose, light, Font.DisplayMode.POLYGON_OFFSET, this::getVertexBuilder);
@@ -77,13 +90,13 @@ public abstract class TextFeatureRendererGpuMixin
             }
 
             Font.PreparedText prepared = font.prepareText(
-                    submit.string(),
-                    submit.x(),
-                    submit.y(),
-                    submit.color(),
-                    submit.dropShadow(),
+                    text.string(),
+                    text.x(),
+                    text.y(),
+                    text.color(),
+                    text.dropShadow(),
                     false,
-                    submit.backgroundColor());
+                    text.backgroundColor());
 
             boolean eligible = (displayMode == Font.DisplayMode.NORMAL
                     || displayMode == Font.DisplayMode.SEE_THROUGH);

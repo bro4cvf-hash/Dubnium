@@ -1,6 +1,6 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
 import com.xgdt.dx12.shaderpack.ShaderPack;
 import com.xgdt.dx12.shaderpack.ShaderPackManifest;
 import java.nio.charset.StandardCharsets;

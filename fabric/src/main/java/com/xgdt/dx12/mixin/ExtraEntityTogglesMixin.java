@@ -85,7 +85,7 @@ public final class ExtraEntityTogglesMixin {
     public static class EntityRenderDispatcherMixin {
 
         @Inject(
-            method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z",
+            method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
@@ -96,6 +96,7 @@ public final class ExtraEntityTogglesMixin {
             double camX,
             double camY,
             double camZ,
+            float partialTick,
             CallbackInfoReturnable<Boolean> cir
         ) {
             Dx12Config cfg = Dx12Config.getInstance();

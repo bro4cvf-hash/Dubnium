@@ -2,14 +2,14 @@
 
 # Dubnium
 
-### Native DirectX 12 GPU-Driven Rendering Backend for Minecraft 26.2
+### Native DirectX 12 GPU-Driven Rendering Backend for Minecraft 26.3
 
 *A performance-focused derivative of [DirectXmod](https://github.com/366862732/DirectXmod) — engineered for ultra-low draw-call overhead, locked 1% / 0.1% lows, and busy multiplayer servers.*
 
 <p>
-  <a href="https://github.com/bro4cvf-hash/Dubnium"><img src="https://img.shields.io/badge/Minecraft-26.2-62B47A?style=for-the-badge&logo=minecraft&logoColor=white" alt="Minecraft 26.2"></a>
+  <a href="https://github.com/bro4cvf-hash/Dubnium"><img src="https://img.shields.io/badge/Minecraft-26.3-62B47A?style=for-the-badge&logo=minecraft&logoColor=white" alt="Minecraft 26.3"></a>
   <a href="https://adoptium.net/"><img src="https://img.shields.io/badge/Java-25-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 25"></a>
-  <a href="https://fabricmc.net/"><img src="https://img.shields.io/badge/Fabric-0.19.3+-DBD0B4?style=for-the-badge&logo=fabric&logoColor=black" alt="Fabric Loader"></a>
+  <a href="https://fabricmc.net/"><img src="https://img.shields.io/badge/Fabric-0.20.1+-DBD0B4?style=for-the-badge&logo=fabric&logoColor=black" alt="Fabric Loader"></a>
   <a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-graphics"><img src="https://img.shields.io/badge/Backend-Direct3D%2012-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Direct3D 12"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge" alt="Apache 2.0 License"></a>
 </p>
@@ -44,7 +44,7 @@
 
 ## What's New in Dubnium
 
-Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.2 / Java 25), Dubnium adds **39 native C++ `.cpp` modules**, **82 client Mixins**, and **16 JUnit 5 test suites**:
+Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.3 / Java 25), Dubnium adds **39 native C++ `.cpp` modules**, **82 client Mixins**, and **16 JUnit 5 test suites**:
 
 | Area | Key Improvements |
 | :--- | :--- |
@@ -62,7 +62,7 @@ Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.2 / Java 25), 
 
 ```mermaid
 flowchart LR
-    subgraph MC["Minecraft 26.2 (Java 25 / Fabric)"]
+    subgraph MC["Minecraft 26.3 (Java 25 / Fabric)"]
         Game["Game / Level / GUI"]
         Mixins["82 Client Mixins\n(culling, fast text, hooks)"]
         Managers["GPU Managers\nTerrain • Entity • Particle\nItem • AnimTex • UI • Weather"]
@@ -162,9 +162,9 @@ xychart-beta
 | :--- | :--- |
 | **OS** | Windows 10 / 11 (x64) |
 | **Java** | JDK 25 (64-bit) |
-| **Minecraft** | `26.2` (Mojang official mappings) |
-| **Fabric Loader** | `>= 0.19.3` |
-| **Fabric API** | `0.156.0+26.2` |
+| **Minecraft** | `26.3` (Mojang official mappings) |
+| **Fabric Loader** | `>= 0.20.1` |
+| **Fabric API** | `0.169.0+26.3` |
 | **GPU** | Direct3D 12–capable GPU (NVIDIA/Intel required for DLSS/XeSS) |
 | **Build Tools** *(optional)* | Visual Studio 2022 Build Tools + CMake 3.20+ + Ninja (for rebuilding `dx12_mc.dll`) |
 
@@ -179,7 +179,7 @@ Drop the built JAR into your Fabric `mods/` folder alongside Fabric API (and opt
 ```text
 mods/
 ├── gl4dx12-0.1.0.jar          # Dubnium (mod id: gl4dx12)
-├── fabric-api-0.156.0+26.2.jar
+├── fabric-api-0.169.0+26.3.jar
 └── modmenu-*.jar              # Optional settings UI
 ```
 
@@ -290,7 +290,7 @@ Dubnium/
 │   │   ├── gui/                  # Glass UI, video settings, GPU UI/text, FPS overlay
 │   │   ├── item/                 # GPU item manager & geometry cache
 │   │   ├── lod/                  # Voxel LOD cache, selective NBT reader, mesher
-│   │   ├── mixin/                # 82 MC 26.2 client Mixins (gl4dx12.mixins.json)
+│   │   ├── mixin/                # 82 MC 26.3 client Mixins (gl4dx12.mixins.json)
 │   │   ├── particle/             # GPU particle manager & extract guard
 │   │   ├── shaderpack/           # Custom shader pack support
 │   │   ├── terrain/              # GPU terrain manager, material classifier, vertex packer

@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.systems.GpuDevice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.device.GpuDevice;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;

@@ -51,6 +51,7 @@ add_library(dx12_mc SHARED
     src/device/dx12_dev_renderpass.cpp
     src/device/dx12_dev_renderpass_end.cpp
     src/device/dx12_dev_pso_convert.cpp
+    src/device/dx12_dev_pso_dxc.cpp
     src/device/dx12_dev_pso_gfx_rs.cpp
     src/device/dx12_dev_pso_gfx_layout.cpp
     src/device/dx12_dev_pso_gfx.cpp
@@ -143,6 +144,12 @@ add_library(dx12_mc SHARED
     src/gpu/entities/dx12_gpu_entities_pose.cpp
     src/gpu/entities/dx12_gpu_entities_cull.cpp
     src/jni/jni_bridge_gpu_entities.cpp
+    src/gpu/block_entities/dx12_gpu_be.cpp
+    src/gpu/block_entities/dx12_gpu_be_pipelines.cpp
+    src/gpu/block_entities/dx12_gpu_be_sections.cpp
+    src/gpu/block_entities/dx12_gpu_be_render.cpp
+    src/gpu/block_entities/dx12_gpu_be_draw.cpp
+    src/jni/jni_bridge_gpu_be.cpp
     src/gpu/particles/dx12_gpu_particles.cpp
     src/gpu/particles/dx12_gpu_particles_pipelines.cpp
     src/gpu/particles/dx12_gpu_particles_render.cpp
@@ -193,6 +200,7 @@ target_include_directories(dx12_mc PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/src/device"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/anim_tex"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/block_entities"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/entities"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/items"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/particles"

@@ -21,6 +21,8 @@ public final class PacketBudget {
     public static final int MIN_CATCHUP_MULT = 1;
     public static final int MAX_CATCHUP_MULT = 8;
 
+    public static final int DEFAULT_CHECK_MASK = 7;
+
     public static final long SLOW_PACKET_NS = 100_000L;
 
     public static final boolean ENABLED = resolveEnabled(System.getProperty("dx12.packetBudget"));
@@ -30,6 +32,9 @@ public final class PacketBudget {
             System.getProperty("dx12.packetMaxDeferMs"), DEFAULT_MAX_DEFER_MS);
     public static final int CATCHUP_MULT = resolveCatchupMult(
             System.getProperty("dx12.packetCatchupMult"), DEFAULT_CATCHUP_MULT);
+    public static final int CHECK_MASK = resolveCheckMask(
+            System.getProperty("dx12.packetCheckMask"), DEFAULT_CHECK_MASK);
+    public static final int CHECK_SHIFT = Integer.bitCount(CHECK_MASK);
 
     private final boolean enabled;
     private final long budgetNs;
@@ -107,6 +112,33 @@ public final class PacketBudget {
             }
         }
         return Math.max(MIN_CATCHUP_MULT, Math.min(MAX_CATCHUP_MULT, mult));
+    }
+
+    public static int resolveCheckMask(String prop, int defaultMask) {
+        int val = defaultMask;
+        if (prop != null && !prop.isBlank()) {
+            try {
+                val = Integer.parseInt(prop.trim());
+            } catch (NumberFormatException ignored) {
+                val = defaultMask;
+            }
+        }
+        if (val <= 0) {
+            return 0;
+        }
+        if (val >= 31) {
+            return 31;
+        }
+        if (val >= 15) {
+            return 15;
+        }
+        if (val >= 7) {
+            return 7;
+        }
+        if (val >= 3) {
+            return 3;
+        }
+        return 1;
     }
 
     public static boolean isSlowPacket(long elapsedNs) {

@@ -1,6 +1,6 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.framegraph.FrameGraphBuilder;
 import com.mojang.blaze3d.resource.ResourceHandle;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -73,7 +73,9 @@ public abstract class DeferredSkyMixin {
         this.dx12$deferredFog = null;
         this.dx12$deferredSkyState = null;
 
-        boolean improvedTransparency = this.targets != null && this.targets.translucent != null;
+        boolean improvedTransparency = this.targets != null
+                && (this.targets.accumulate != null
+                        || (this.targets.transmittance != null && !this.targets.transmittance.isEmpty()));
         if (!SkyFarPlane.isPipelinePatchWired()
                 || !SkyFarPlane.isDeferredSkyAllowed(improvedTransparency)) {
             return;
@@ -108,24 +110,22 @@ public abstract class DeferredSkyMixin {
         ci.cancel();
     }
 
+    // Note: in MC 26.3 executeSolid runs inside lambda$addMainPass$0's open RenderPass;
+    // verify pass nesting before enabling deferredSky at runtime.
     @Inject(
             method = "lambda$addMainPass$0",
             at = @At(
                     value = "INVOKE",
-                    target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;executeSolid()V",
+                    target = "Lnet/minecraft/client/renderer/LevelRenderer;executeSolid(Lnet/minecraft/client/renderer/chunk/ChunkSectionsToRender;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;Lcom/mojang/renderpearl/api/commands/RenderPass;)V",
                     shift = At.Shift.AFTER),
             remap = false)
     private void dx12$executeDeferredSky(
             GpuBufferSlice fog,
-            LevelRenderState levelRenderState,
-            ProfilerFiller profiler,
+            boolean renderBlockOutline,
             ChunkSectionsToRender chunkSections,
-            ResourceHandle<?> entityOutlineHandle,
             FeatureRenderDispatcher.PreparedFrame preparedFrame,
-            ResourceHandle<?> itemEntityHandle,
-            ResourceHandle<?> mainHandle,
-            ResourceHandle<?> weatherHandle,
-            ResourceHandle<?> particlesHandle,
+            boolean shouldRenderSky,
+            boolean isOit,
             CallbackInfo ci) {
         if (!this.dx12$hasDeferredSky) {
             return;

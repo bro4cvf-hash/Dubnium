@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.systems.RenderPass;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.xgdt.dx12.dx12.OutlineScissor;
 import net.minecraft.client.renderer.PostPass;
 import org.spongepowered.asm.mixin.Final;
@@ -34,7 +34,7 @@ public class OutlineScissorMixin {
         method = "lambda$addToFrame$1",
         at = @At(
             value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/systems/RenderPass;draw(IIII)V"
+            target = "Lcom/mojang/renderpearl/api/commands/RenderPass;draw(IIII)V"
         ),
         remap = false
     )

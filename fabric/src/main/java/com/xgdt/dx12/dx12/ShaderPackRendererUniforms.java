@@ -1,7 +1,7 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.xgdt.dx12.shaderpack.ShaderPack;
@@ -116,9 +116,23 @@ final class ShaderPackRendererUniforms {
         buffer.putFloat(base + 84, sky == null ? 0.0f : sky.starBrightness);
         buffer.putFloat(base + 88, sky == null ? 1.0f : sky.rainBrightness);
         buffer.putFloat(base + 92, sky == null ? 0.0f : sky.skybox.ordinal());
-        putArgb(buffer, base + 96, sky == null ? 0 : sky.skyColor,
-            sky == null ? 0.0f : sky.endFlashIntensity);
-        putArgb(buffer, base + 112, sky == null ? 0 : sky.sunriseAndSunsetColor, 1.0f);
+        float endFlash = sky == null ? 0.0f : sky.endFlashIntensity;
+        if (sky != null && sky.skyColor != null) {
+            buffer.putFloat(base + 96, sky.skyColor.x());
+            buffer.putFloat(base + 100, sky.skyColor.y());
+            buffer.putFloat(base + 104, sky.skyColor.z());
+            buffer.putFloat(base + 108, endFlash);
+        } else {
+            putArgb(buffer, base + 96, 0, endFlash);
+        }
+        if (sky != null && sky.sunriseAndSunsetColor != null) {
+            buffer.putFloat(base + 112, sky.sunriseAndSunsetColor.x());
+            buffer.putFloat(base + 116, sky.sunriseAndSunsetColor.y());
+            buffer.putFloat(base + 120, sky.sunriseAndSunsetColor.z());
+            buffer.putFloat(base + 124, 1.0f);
+        } else {
+            putArgb(buffer, base + 112, 0, 1.0f);
+        }
 
         // Misc：视距 / 云层高度 / 月亮角 / 星空角
         buffer.putFloat(base + 128, camera == null ? 256.0f : camera.depthFar);
@@ -195,18 +209,18 @@ final class ShaderPackRendererUniforms {
         if (entity.isLiving) {
             if (entity.isDeadOrDying) {
                 float duration = Math.min(entity.deathTime, 20.0f);
-                bobStack.mulPose(Axis.ZP.rotationDegrees(40.0f - 8000.0f / (duration + 200.0f)));
+                bobStack.rotateDegrees(Axis.ZP, 40.0f - 8000.0f / (duration + 200.0f));
             }
             float hurt = entity.hurtTime;
             if (hurt >= 0.0f) {
                 hurt /= Math.max(1, entity.hurtDuration);
                 hurt = Mth.sin(hurt * hurt * hurt * hurt * (float) Math.PI);
                 float hurtDir = entity.hurtDir;
-                bobStack.mulPose(Axis.YP.rotationDegrees(-hurtDir));
+                bobStack.rotateDegrees(Axis.YP, -hurtDir);
                 float tilt = (float) ((double) (-hurt) * 14.0
                     * renderState.optionsRenderState.damageTiltStrength);
-                bobStack.mulPose(Axis.ZP.rotationDegrees(tilt));
-                bobStack.mulPose(Axis.YP.rotationDegrees(hurtDir));
+                bobStack.rotateDegrees(Axis.ZP, tilt);
+                bobStack.rotateDegrees(Axis.YP, hurtDir);
             }
         }
 
@@ -218,9 +232,9 @@ final class ShaderPackRendererUniforms {
                 Mth.sin(walk * (float) Math.PI) * bob * 0.5f,
                 -Math.abs(Mth.cos(walk * (float) Math.PI) * bob),
                 0.0f);
-            bobStack.mulPose(Axis.ZP.rotationDegrees(Mth.sin(walk * (float) Math.PI) * bob * 3.0f));
-            bobStack.mulPose(Axis.XP.rotationDegrees(
-                Math.abs(Mth.cos(walk * (float) Math.PI - 0.2f) * bob) * 5.0f));
+            bobStack.rotateDegrees(Axis.ZP, Mth.sin(walk * (float) Math.PI) * bob * 3.0f);
+            bobStack.rotateDegrees(Axis.XP,
+                Math.abs(Mth.cos(walk * (float) Math.PI - 0.2f) * bob) * 5.0f);
         }
 
         projection.mul(bobStack.last().pose());

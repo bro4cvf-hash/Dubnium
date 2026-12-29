@@ -27,7 +27,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class EntityShouldRenderFastMixin {
 
     @Inject(
-        method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z",
+        method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z",
         at = @At("HEAD"),
         cancellable = true,
         remap = false
@@ -38,6 +38,7 @@ public abstract class EntityShouldRenderFastMixin {
             double camX,
             double camY,
             double camZ,
+            float partialTick,
             CallbackInfoReturnable<Boolean> cir) {
         if (!EntityRenderDistCache.isEligibleVanillaClass(entity.getClass())) {
             return;

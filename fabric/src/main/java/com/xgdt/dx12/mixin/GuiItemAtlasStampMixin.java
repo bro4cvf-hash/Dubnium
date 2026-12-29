@@ -1,6 +1,6 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.gui.GuiItemGlintOverlay;
 import com.xgdt.dx12.gui.GuiItemStampCache;

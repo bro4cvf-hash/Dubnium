@@ -1,6 +1,6 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import java.util.ArrayList;
@@ -38,7 +38,11 @@ public final class BatchOrder {
         if (renderType == null || renderType.pipeline() == null) {
             return false;
         }
-        ColorTargetState colorTarget = renderType.pipeline().getColorTargetState();
+        List<ColorTargetState> colorTargets = renderType.pipeline().getColorTargetStates();
+        if (colorTargets == null || colorTargets.isEmpty()) {
+            return false;
+        }
+        ColorTargetState colorTarget = colorTargets.get(0);
         return colorTarget != null && colorTarget.blendFunction().isEmpty();
     }
 

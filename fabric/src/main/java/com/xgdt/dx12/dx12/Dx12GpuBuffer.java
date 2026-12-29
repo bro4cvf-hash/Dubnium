@@ -1,7 +1,8 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.backend.common.BaseGpuBuffer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -17,7 +18,7 @@ import net.fabricmc.api.Environment;
  * the persistently mapped memory.
  */
 @Environment(EnvType.CLIENT)
-public class Dx12GpuBuffer extends GpuBuffer {
+public class Dx12GpuBuffer extends BaseGpuBuffer {
     private static final Runnable NO_OP_CLOSE = () -> {};
     private static final int SLICE_CACHE_SIZE = 64;
     private static final int SLICE_CACHE_MASK = SLICE_CACHE_SIZE - 1;

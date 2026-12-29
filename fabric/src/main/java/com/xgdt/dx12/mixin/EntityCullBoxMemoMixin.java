@@ -22,7 +22,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  * fallback and when a culled-out entity is {@link Leashable} with an active holder.
  *
  * <p>MC 26.2 note: {@code Entity} does not declare {@code getBoundingBoxForCulling};
- * culling boxes are obtained via {@code EntityRenderer#getBoundingBoxForCulling(T)}
+ * culling boxes are obtained via {@code EntityRenderer#getBoundingBoxForCulling(T, float)}
  * (defaulting to {@code Entity#getBoundingBox()}) and inflated in {@code shouldRender}.
  */
 @Mixin(value = EntityRenderer.class, remap = false)
@@ -32,10 +32,10 @@ public abstract class EntityCullBoxMemoMixin<T extends Entity> {
     protected abstract boolean affectedByCulling(T entity);
 
     @Shadow
-    protected abstract AABB getBoundingBoxForCulling(T entity);
+    protected abstract AABB getBoundingBoxForCulling(T entity, float partialTick);
 
     @Inject(
-        method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDD)Z",
+        method = "shouldRender(Lnet/minecraft/world/entity/Entity;Lnet/minecraft/client/renderer/culling/Frustum;DDDF)Z",
         at = @At("HEAD"),
         cancellable = true,
         remap = false
@@ -46,6 +46,7 @@ public abstract class EntityCullBoxMemoMixin<T extends Entity> {
             double camX,
             double camY,
             double camZ,
+            float partialTick,
             CallbackInfoReturnable<Boolean> cir) {
         if (!CullBoxMemo.isEnabled()) {
             return;
@@ -58,7 +59,7 @@ public abstract class EntityCullBoxMemoMixin<T extends Entity> {
             cir.setReturnValue(true);
             return;
         }
-        AABB box = this.getBoundingBoxForCulling(entity);
+        AABB box = this.getBoundingBoxForCulling(entity, partialTick);
         double minX = box.minX - 0.5;
         double minY = box.minY - 0.5;
         double minZ = box.minZ - 0.5;

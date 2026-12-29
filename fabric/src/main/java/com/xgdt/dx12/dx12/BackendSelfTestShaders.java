@@ -1,9 +1,10 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.shaders.ShaderSource;
-import com.mojang.blaze3d.shaders.ShaderType;
+import com.mojang.renderpearl.api.pipeline.ShaderSource;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
+import net.minecraft.resources.Identifier;
 
 /**
  * P4: pipeline self-test — 内嵌官方启动期 critical shader 的 GLSL 原文
@@ -124,16 +125,28 @@ final class BackendSelfTestShaders {
         """;
 
     /** 自检 shader 源：createDevice 时资源包未加载，用内嵌 GLSL 顶替真实 ShaderSource。 */
-    static final ShaderSource EMBEDDED_SHADER_SOURCE = (id, type) -> {
-        if (!id.getPath().startsWith("core/")) {
+    static final ShaderSource EMBEDDED_SHADER_SOURCE = new ShaderSource() {
+        @Override
+        public String getShader(Identifier id, ShaderType type) {
+            if (!id.getPath().startsWith("core/")) {
+                return null;
+            }
+            return switch (id.getPath()) {
+                case "core/gui" -> type == ShaderType.VERTEX ? CORE_GUI_VSH : CORE_GUI_FSH;
+                case "core/position_tex_color" -> type == ShaderType.VERTEX
+                    ? CORE_POSITION_TEX_COLOR_VSH : CORE_POSITION_TEX_COLOR_FSH;
+                default -> null;
+            };
+        }
+
+        @Override
+        public CachedIncludeSource getInclude(Identifier id) {
             return null;
         }
-        return switch (id.getPath()) {
-            case "core/gui" -> type == ShaderType.VERTEX ? CORE_GUI_VSH : CORE_GUI_FSH;
-            case "core/position_tex_color" -> type == ShaderType.VERTEX
-                ? CORE_POSITION_TEX_COLOR_VSH : CORE_POSITION_TEX_COLOR_FSH;
-            default -> null;
-        };
+
+        @Override
+        public void close() {
+        }
     };
 
     private BackendSelfTestShaders() {

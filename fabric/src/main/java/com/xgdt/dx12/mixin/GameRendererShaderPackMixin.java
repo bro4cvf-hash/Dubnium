@@ -1,6 +1,6 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.DlssFrameCapture;
 import com.xgdt.dx12.dx12.Dx12Backend;
@@ -41,8 +41,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public class GameRendererShaderPackMixin {
 
     @Inject(method = "extractCamera", at = @At("TAIL"), remap = false)
-    private void dx12_offlineRenderJitter(DeltaTracker deltaTracker, float worldPartialTicks,
-                                          float cameraEntityPartialTicks, CallbackInfo ci) {
+    private void dx12_offlineRenderJitter(DeltaTracker deltaTracker, float partialTicks, CallbackInfo ci) {
         OfflineRender.beginFrame();
     }
 
@@ -51,8 +50,7 @@ public class GameRendererShaderPackMixin {
      * 放在 render HEAD，早于 resize / 清屏 / 世界渲染。
      */
     @Inject(method = "render", at = @At("HEAD"), remap = false)
-    private void dx12_dlssBeginFrame(DeltaTracker deltaTracker, boolean advanceGameTime,
-                                     CallbackInfo ci) {
+    private void dx12_dlssBeginFrame(CallbackInfo ci) {
         if (Dx12Backend.isReflexActive() && Dx12Native.isLoaded()) {
             Dx12Native.dx12ReflexMarker(1); // SIMULATION_END
             Dx12Native.dx12ReflexMarker(2); // RENDERSUBMIT_START
@@ -68,7 +66,7 @@ public class GameRendererShaderPackMixin {
         method = "renderLevel",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/ProjectionMatrixBuffer;getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/blaze3d/buffers/GpuBufferSlice;"
+            target = "Lnet/minecraft/client/renderer/ProjectionMatrixBuffer;getBuffer(Lorg/joml/Matrix4f;)Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;"
         ),
         remap = false
     )
@@ -83,7 +81,7 @@ public class GameRendererShaderPackMixin {
         method = "renderLevel",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V",
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V",
             shift = At.Shift.AFTER
         ),
         remap = false

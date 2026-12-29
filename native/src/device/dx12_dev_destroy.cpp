@@ -1,4 +1,5 @@
 #include "dx12_device_internal.h"
+#include "dx12_gpu_be.h"
 
 namespace dx12mc {
 namespace dev {
@@ -118,6 +119,7 @@ void destroyDevice() {
     trimPooledBuffers(gPresentedFramesAtomic.load(std::memory_order_relaxed), 0, /*aggressive=*/true);
     stopAndJoinDestroyer();
     gHeapPool.shutdown();
+    gpu_be::shutdown();
     psocache::shutdown();
     scene::shutdown();
     gAdapter3.Reset();

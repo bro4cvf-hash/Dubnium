@@ -1,7 +1,7 @@
 package com.xgdt.dx12.dx12.lod;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12GpuBuffer;
 import com.xgdt.dx12.dx12.Dx12Native;
@@ -80,10 +80,14 @@ public final class LodUniforms {
         buffer.putFloat(offset + 92, 0.0f);
 
         SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
-        int skyColor = sky == null ? 0x8090C0 : sky.skyColor;
-        float fogR = ((skyColor >> 16) & 0xFF) / 255.0f;
-        float fogG = ((skyColor >> 8) & 0xFF) / 255.0f;
-        float fogB = (skyColor & 0xFF) / 255.0f;
+        float fogR = ((0x8090C0 >> 16) & 0xFF) / 255.0f;
+        float fogG = ((0x8090C0 >> 8) & 0xFF) / 255.0f;
+        float fogB = (0x8090C0 & 0xFF) / 255.0f;
+        if (sky != null && sky.skyColor != null) {
+            fogR = sky.skyColor.x();
+            fogG = sky.skyColor.y();
+            fogB = sky.skyColor.z();
+        }
         Vector4f vanillaFog = camera == null || camera.fogData == null ? null : camera.fogData.color;
         if (vanillaFog != null && vanillaFog.w() > 0.0f) {
             fogR = vanillaFog.x();
@@ -128,10 +132,14 @@ public final class LodUniforms {
             return Math.min(1.0f, Math.max(LodRenderConstants.MIN_BRIGHTNESS, lightmap.skyFactor));
         }
         SkyRenderState sky = levelState == null ? null : levelState.skyRenderState;
-        int skyColor = sky == null ? 0x8090C0 : sky.skyColor;
-        float r = ((skyColor >> 16) & 0xFF) / 255.0f;
-        float g = ((skyColor >> 8) & 0xFF) / 255.0f;
-        float b = (skyColor & 0xFF) / 255.0f;
+        float r = ((0x8090C0 >> 16) & 0xFF) / 255.0f;
+        float g = ((0x8090C0 >> 8) & 0xFF) / 255.0f;
+        float b = (0x8090C0 & 0xFF) / 255.0f;
+        if (sky != null && sky.skyColor != null) {
+            r = sky.skyColor.x();
+            g = sky.skyColor.y();
+            b = sky.skyColor.z();
+        }
         float luma = 0.2126f * r + 0.7152f * g + 0.0722f * b;
         return Math.min(1.0f, Math.max(LodRenderConstants.MIN_BRIGHTNESS, luma));
     }

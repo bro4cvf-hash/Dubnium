@@ -11,8 +11,8 @@ import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
+import com.mojang.blaze3d.Blaze3D;
 import net.minecraft.util.Mth;
-import net.minecraft.util.Util;
 
 /**
  * 光影包设置界面：左侧光影包列表，右侧选中包的设置项，
@@ -147,7 +147,7 @@ public class Dx12ShaderPackScreen extends Screen {
                 Files.createDirectories(this.manager.directory());
             } catch (Exception ignored) {
             }
-            Util.getPlatform().openPath(this.manager.directory());
+            Blaze3D.openPath(this.manager.directory());
             return true;
         }
 

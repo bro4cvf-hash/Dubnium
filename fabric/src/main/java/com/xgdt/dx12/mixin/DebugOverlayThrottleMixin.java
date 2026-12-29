@@ -54,7 +54,7 @@ public abstract class DebugOverlayThrottleMixin {
     public abstract boolean showLightmapTexture();
 
     @Shadow
-    private void extractLines(GuiGraphicsExtractor graphics, List<String> lines, boolean isLeft) {}
+    private void extractLines(GuiGraphicsExtractor graphics, List<String> lines, boolean isLeft, int guiWidth) {}
 
     @Unique
     private final List<String> dx12_cachedLeftLines = new ArrayList<>();
@@ -160,14 +160,14 @@ public abstract class DebugOverlayThrottleMixin {
             graphics.nextStratum();
             this.dx12_replaying = true;
             try {
-                this.extractLines(graphics, this.dx12_cachedLeftLines, true);
-                this.extractLines(graphics, this.dx12_cachedRightLines, false);
+                this.extractLines(graphics, this.dx12_cachedLeftLines, true, guiWidth);
+                this.extractLines(graphics, this.dx12_cachedRightLines, false, guiWidth);
             } finally {
                 this.dx12_replaying = false;
             }
             graphics.nextStratum();
             this.profilerPieChart.setBottomOffset(10);
-            this.profilerPieChart.extractRenderState(graphics);
+            this.profilerPieChart.extractRenderState(graphics, guiWidth, guiHeight);
             ci.cancel();
             return;
         }
@@ -183,11 +183,11 @@ public abstract class DebugOverlayThrottleMixin {
     }
 
     @Inject(
-            method = "extractLines(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Ljava/util/List;Z)V",
+            method = "extractLines(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Ljava/util/List;ZI)V",
             at = @At("HEAD"),
             remap = false)
     private void dx12_captureLines(
-            GuiGraphicsExtractor graphics, List<String> lines, boolean isLeft, CallbackInfo ci) {
+            GuiGraphicsExtractor graphics, List<String> lines, boolean isLeft, int guiWidth, CallbackInfo ci) {
         if (!this.dx12_capturing || this.dx12_replaying) {
             return;
         }

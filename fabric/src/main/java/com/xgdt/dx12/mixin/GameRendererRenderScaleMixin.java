@@ -35,8 +35,7 @@ public class GameRendererRenderScaleMixin {
     }
 
     @Inject(method = "render", at = @At("HEAD"), remap = false)
-    private void dx12_applyRenderScale(DeltaTracker deltaTracker, boolean advanceGameTime,
-                                       CallbackInfo ci) {
+    private void dx12_applyRenderScale(CallbackInfo ci) {
         Minecraft minecraft = Minecraft.getInstance();
         if (minecraft == null || minecraft.getWindow() == null) {
             return;
@@ -49,24 +48,6 @@ public class GameRendererRenderScaleMixin {
         if (this.mainRenderTarget.width != scaledWidth
             || this.mainRenderTarget.height != scaledHeight) {
             this.resize(scaledWidth, scaledHeight);
-        }
-    }
-
-    @Redirect(
-        method = "render",
-        at = @At(
-            value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/GameRenderer;resize(II)V"
-        ),
-        remap = false
-    )
-    private void dx12_renderScaleResize(GameRenderer self, int width, int height) {
-        // DLSS 超分开启时由质量档位决定实际内部比例（Quality 67% 等）。
-        int scale = Dx12Config.getInstance().getEffectiveRenderScale();
-        int scaledWidth = Math.max(1, (int) ((long) width * scale / 100L));
-        int scaledHeight = Math.max(1, (int) ((long) height * scale / 100L));
-        if (this.mainRenderTarget.width != scaledWidth || this.mainRenderTarget.height != scaledHeight) {
-            self.resize(scaledWidth, scaledHeight);
         }
     }
 }

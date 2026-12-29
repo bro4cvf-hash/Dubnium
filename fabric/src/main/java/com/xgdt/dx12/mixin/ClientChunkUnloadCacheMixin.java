@@ -35,9 +35,7 @@ public abstract class ClientChunkUnloadCacheMixin {
 
     @Inject(method = "replaceWithPacketData", at = @At("HEAD"), remap = false)
     private void dx12$evictStaticBlockEntitiesOnReplace(
-            int x, int z, FriendlyByteBuf buf,
-            Map<Heightmap.Types, long[]> heightmaps,
-            Consumer<ClientboundLevelChunkPacketData.BlockEntityTagOutput> consumer,
+            int x, int z, ClientboundLevelChunkPacketData data,
             CallbackInfoReturnable<LevelChunk> cir) {
         StaticBlockEntityCache.getInstance().evictChunkLater(x, z);
         BlockEntityLightCache.forgetChunk(x, z);

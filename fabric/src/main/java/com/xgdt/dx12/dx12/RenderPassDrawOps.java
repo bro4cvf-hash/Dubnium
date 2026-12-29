@@ -1,8 +1,8 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.IndexType;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.systems.RenderPass;
+import com.mojang.renderpearl.api.pipeline.IndexType;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import java.nio.IntBuffer;
 import java.util.Collection;
 import java.util.List;
@@ -10,6 +10,7 @@ import java.util.function.BiConsumer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import org.jspecify.annotations.Nullable;
+import org.lwjgl.PointerBuffer;
 
 /**
  * Draw submission and multi-draw fallback helpers extracted from
@@ -50,6 +51,67 @@ final class RenderPassDrawOps {
             int indexCount = drawParameters.get();
             int baseVertex = drawParameters.get();
             pass.drawIndexed(indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+        }
+    }
+
+    static void multiDrawIndexedSeparate(Dx12RenderPassBackend pass, RenderPassBatchScratch scratch,
+        PointerBuffer elementPointers, IntBuffer elementCounts, IntBuffer baseVertices, int drawCount) {
+        if (drawCount <= 0) {
+            return;
+        }
+        int pPos = elementPointers.position();
+        int cPos = elementCounts.position();
+        int bPos = baseVertices.position();
+        if (elementPointers.remaining() < drawCount
+            || elementCounts.remaining() < drawCount
+            || baseVertices.remaining() < drawCount) {
+            throw new IllegalArgumentException("multiDrawIndexed separate buffers have fewer than " + drawCount + " entries");
+        }
+        // GL-style element pointers are byte offsets into the bound index buffer (2 bytes for SHORT, 4 for INT).
+        int indexShift = pass.lastIbType() == 0 ? 1 : 2;
+        if (drawCount >= RenderPassMultiDrawPlanner.INDIRECT_MIN_DRAWS) {
+            final long profT0 = Dx12Native.PROF ? System.nanoTime() : 0L;
+            scratch.ensureBatchCapacity(drawCount, 0);
+            for (int i = 0; i < drawCount; i++) {
+                scratch.batchFirstIdx[i] = (int) (elementPointers.get(pPos + i) >>> indexShift);
+                scratch.batchIdxCount[i] = elementCounts.get(cPos + i);
+                scratch.batchBaseVert[i] = baseVertices.get(bPos + i);
+            }
+            pass.pushDescriptors();
+            if (Dx12Native.dx12DrawIndexedIndirectBatch(pass.ctx(), scratch.batchIdxCount,
+                scratch.batchFirstIdx, scratch.batchBaseVert, drawCount, 1, 0)) {
+                if (profT0 != 0L) {
+                    Dx12RenderPassBackend.gProfDrawIndexedCalls++;
+                    Dx12RenderPassBackend.gProfDrawIndexedNs += System.nanoTime() - profT0;
+                }
+                return;
+            }
+            for (int i = 0; i < drawCount; i++) {
+                pass.drawIndexed(scratch.batchIdxCount[i], 1,
+                    scratch.batchFirstIdx[i], scratch.batchBaseVert[i], 0);
+            }
+            return;
+        }
+        for (int i = 0; i < drawCount; i++) {
+            int firstIndex = (int) (elementPointers.get(pPos + i) >>> indexShift);
+            int indexCount = elementCounts.get(cPos + i);
+            int baseVertex = baseVertices.get(bPos + i);
+            pass.drawIndexed(indexCount, 1, firstIndex, baseVertex, 0);
+        }
+    }
+
+    static void multiDrawSeparate(Dx12RenderPassBackend pass,
+        IntBuffer firstVertices, IntBuffer vertexCounts, int drawCount) {
+        if (drawCount <= 0) {
+            return;
+        }
+        int fPos = firstVertices.position();
+        int cPos = vertexCounts.position();
+        if (firstVertices.remaining() < drawCount || vertexCounts.remaining() < drawCount) {
+            throw new IllegalArgumentException("multiDraw separate buffers have fewer than " + drawCount + " entries");
+        }
+        for (int i = 0; i < drawCount; i++) {
+            pass.draw(vertexCounts.get(cPos + i), 1, firstVertices.get(fPos + i), 0);
         }
     }
 

@@ -1,8 +1,8 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.textures.AddressMode;
-import com.mojang.blaze3d.textures.FilterMode;
-import com.mojang.blaze3d.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
 import java.util.OptionalDouble;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -14,7 +14,7 @@ import net.fabricmc.api.Environment;
  * address 0=REPEAT/1=CLAMP_TO_EDGE, filter 0=NEAREST/1=LINEAR.
  */
 @Environment(EnvType.CLIENT)
-public class Dx12GpuSampler extends GpuSampler {
+public class Dx12GpuSampler implements GpuSampler {
     private final long handle;
     private final AddressMode addressModeU;
     private final AddressMode addressModeV;
@@ -82,5 +82,10 @@ public class Dx12GpuSampler extends GpuSampler {
         }
         this.closed = true;
         Dx12Native.dx12DestroyResource(this.handle);
+    }
+
+    @Override
+    public boolean isClosed() {
+        return this.closed;
     }
 }

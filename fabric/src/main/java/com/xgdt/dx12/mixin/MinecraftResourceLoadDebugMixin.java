@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import com.xgdt.dx12.dx12.ReloadInvalidationHook;
 import com.xgdt.dx12.terrain.GpuTerrainMaterialClassifier;
 import java.util.List;

@@ -200,10 +200,46 @@ bool renderUiQuads(CommandContext* ctx,
         std::memcpy(dst, quads, static_cast<size_t>(drawCount) * sizeof(GpuUiQuadInstance));
         if (gState.tier1) {
             for (uint32_t i = 0; i < drawCount; ++i) {
-                if ((dst[i].flags & kUiFlagSolidNoTex) == 0u && dst[i].texSlot >= gState.uiTexCapacity) {
+                if ((quads[i].flags & kUiFlagSolidNoTex) == 0u && quads[i].texSlot >= gState.uiTexCapacity) {
                     dst[i].texSlot = 0u;
-                    dst[i].flags |= kUiFlagSolidNoTex;
+                    dst[i].flags = quads[i].flags | kUiFlagSolidNoTex;
                 }
+            }
+        }
+
+        // Transition every sampled bindless UI texture (e.g. GuiItemAtlas, dynamic textures)
+        // into PIXEL_SHADER_RESOURCE before DrawInstanced to avoid stale/undefined reads.
+        // Read from cached CPU `quads` (never WC-mapped `dst`) to avoid ~100ns/quad WC read stalls.
+        {
+            static constexpr UINT kMaxUiBarriers = 16;
+            uint64_t seen[(kMaxUiTextures + 63) / 64] = {};
+            D3D12_RESOURCE_BARRIER barriers[kMaxUiBarriers];
+            UINT bCount = 0;
+            for (uint32_t i = 0; i < drawCount; ++i) {
+                if ((quads[i].flags & kUiFlagSolidNoTex) != 0u) continue;
+                uint32_t ts = quads[i].texSlot;
+                if (ts >= gState.uiTexCapacity) continue;
+                uint64_t bit = 1ull << (ts & 63u);
+                if (seen[ts >> 6] & bit) continue;
+                seen[ts >> 6] |= bit;
+                ID3D12Resource* res = gState.uiTexRetained[ts].Get();
+                if (!res) continue;
+                bool isActiveTarget = (ctx->activeDepthTarget && ctx->activeDepthTarget->resource.Get() == res);
+                for (size_t c = 0; !isActiveTarget && c < ctx->activeColorTargets.size(); ++c) {
+                    if (ctx->activeColorTargets[c] && ctx->activeColorTargets[c]->resource.Get() == res) {
+                        isActiveTarget = true;
+                    }
+                }
+                if (isActiveTarget) continue;
+                appendTransition(ctx, res, D3D12_RESOURCE_STATE_COMMON,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, barriers, bCount, kMaxUiBarriers);
+                if (bCount == kMaxUiBarriers) {
+                    list->ResourceBarrier(bCount, barriers);
+                    bCount = 0;
+                }
+            }
+            if (bCount > 0) {
+                list->ResourceBarrier(bCount, barriers);
             }
         }
 

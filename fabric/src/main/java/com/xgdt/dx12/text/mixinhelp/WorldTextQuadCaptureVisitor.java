@@ -1,6 +1,6 @@
 package com.xgdt.dx12.text.mixinhelp;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.gui.GpuUiTextManager;
@@ -296,6 +296,11 @@ public final class WorldTextQuadCaptureVisitor implements Font.GlyphVisitor, Ver
         if (k >= 0 && k < 4) {
             this.vl[k] = (u & 0xFFFF) | ((v & 0xFFFF) << 16);
         }
+        return this;
+    }
+
+    @Override
+    public VertexConsumer setUv3(float u, float v) {
         return this;
     }
 

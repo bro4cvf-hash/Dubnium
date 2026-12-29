@@ -1,5 +1,6 @@
 package com.xgdt.dx12.entity;
 
+import com.xgdt.dx12.dx12.Dx12GpuBlockEntitiesNative;
 import com.xgdt.dx12.dx12.Dx12GpuEntitiesNative;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -22,8 +23,11 @@ final class StaticBlockEntitySectionBatch {
     boolean dirty = true;
     boolean uploadedNative = false;
     boolean nativeRegistered = false;
+    boolean uploadedToBeEngine = false;
+    final StaticBeSectionVerify.SectionState skipState = new StaticBeSectionVerify.SectionState();
     int uniformPass = -1;
     private static ByteBuffer uploadScratch;
+    private static ByteBuffer beUploadScratch;
     byte[] packedRecords;
     int[] passes;
     float[] baseTx, baseTy, baseTz;
@@ -43,6 +47,7 @@ final class StaticBlockEntitySectionBatch {
         this.entries.add(entry);
         this.dirty = true;
         this.uploadedNative = false;
+        this.skipState.invalidate();
     }
 
     void removeEntry(StaticBlockEntityCache.CachedEntry entry) {
@@ -55,6 +60,7 @@ final class StaticBlockEntitySectionBatch {
             this.entries.remove(last);
             this.dirty = true;
             this.uploadedNative = false;
+            this.skipState.invalidate();
         }
     }
 
@@ -65,6 +71,7 @@ final class StaticBlockEntitySectionBatch {
     void markDirty() {
         this.dirty = true;
         this.uploadedNative = false;
+        this.skipState.invalidate();
     }
 
     boolean ensureNativeUploaded(GpuEntityManager mgr) {
@@ -72,17 +79,27 @@ final class StaticBlockEntitySectionBatch {
             return true;
         }
         if (!rebuildIfDirty()) {
-            if (this.nativeRegistered && Dx12GpuEntitiesNative.isLibraryLoaded()) {
-                Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
-                this.nativeRegistered = false;
-            }
-            this.uploadedNative = false;
+            unregisterNativeIfNeeded();
             return false;
         }
         if (this.uniformPass < 0 || this.partCount <= 0 || this.packedRecords == null
-                || !mgr.isInitialized() || !Dx12GpuEntitiesNative.isLibraryLoaded()) {
+                || !mgr.isInitialized()) {
             unregisterNativeIfNeeded();
             return false;
+        }
+        if (GpuBeConfig.ENABLED && mgr.isBeEngineReady()) {
+            if (tryUploadBeEngine(mgr)) {
+                return true;
+            }
+        }
+        if (!Dx12GpuEntitiesNative.isLibraryLoaded()) {
+            unregisterNativeIfNeeded();
+            return false;
+        }
+        if (this.nativeRegistered && this.uploadedToBeEngine) {
+            Dx12GpuBlockEntitiesNative.removeSection(this.sectionKey);
+            this.nativeRegistered = false;
+            this.uploadedToBeEngine = false;
         }
         int needed = this.partCount * StaticBlockEntityCache.PART_BYTES;
         if (uploadScratch == null || uploadScratch.capacity() < needed) {
@@ -97,18 +114,62 @@ final class StaticBlockEntitySectionBatch {
             mgr.markStaticPendingUpload();
             this.uploadedNative = true;
             this.nativeRegistered = true;
+            this.uploadedToBeEngine = false;
             return true;
         }
         unregisterNativeIfNeeded();
         return false;
     }
 
-    private void unregisterNativeIfNeeded() {
-        if (this.nativeRegistered && Dx12GpuEntitiesNative.isLibraryLoaded()) {
+    private boolean tryUploadBeEngine(GpuEntityManager mgr) {
+        int needed = this.partCount * GpuBePalette.INSTANCE_BYTES;
+        if (beUploadScratch == null || beUploadScratch.capacity() < needed) {
+            int cap = Math.max(needed, 64 * GpuBePalette.INSTANCE_BYTES);
+            beUploadScratch = ByteBuffer.allocateDirect(cap).order(ByteOrder.LITTLE_ENDIAN);
+        }
+        GpuBePalette palette = GpuBePalette.getInstance();
+        if (!palette.packFrom96B(this.packedRecords, this.partCount, beUploadScratch)) {
+            return false;
+        }
+        if (!palette.syncToNative()) {
+            return false;
+        }
+        if (this.nativeRegistered && !this.uploadedToBeEngine && Dx12GpuEntitiesNative.isLibraryLoaded()) {
             Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
+            this.nativeRegistered = false;
+        }
+        float localMinX = (this.minX - this.ox) - 0.125f;
+        float localMinY = (this.minY - this.oy);
+        float localMinZ = (this.minZ - this.oz) - 0.125f;
+        float localMaxX = (this.maxX - this.ox) + 0.125f;
+        float localMaxY = (this.maxY - this.oy) + 0.125f;
+        float localMaxZ = (this.maxZ - this.oz) + 0.125f;
+        if (!Dx12GpuBlockEntitiesNative.uploadSection(
+                this.sectionKey, this.ox, this.oy, this.oz, this.uniformPass,
+                localMinX, localMinY, localMinZ, localMaxX, localMaxY, localMaxZ,
+                beUploadScratch, 0, this.partCount)) {
+            return false;
+        }
+        mgr.markStaticPendingUpload();
+        this.uploadedNative = true;
+        this.nativeRegistered = true;
+        this.uploadedToBeEngine = true;
+        return true;
+    }
+
+    private void unregisterNativeIfNeeded() {
+        if (this.nativeRegistered) {
+            if (this.uploadedToBeEngine) {
+                if (Dx12GpuBlockEntitiesNative.isLibraryLoaded()) {
+                    Dx12GpuBlockEntitiesNative.removeSection(this.sectionKey);
+                }
+            } else if (Dx12GpuEntitiesNative.isLibraryLoaded()) {
+                Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
+            }
         }
         this.nativeRegistered = false;
         this.uploadedNative = false;
+        this.uploadedToBeEngine = false;
     }
 
     boolean rebuildIfDirty() {
@@ -212,16 +273,13 @@ final class StaticBlockEntitySectionBatch {
     }
 
     void reset() {
-        if (this.nativeRegistered && Dx12GpuEntitiesNative.isLibraryLoaded()) {
-            Dx12GpuEntitiesNative.removeStaticSection(this.sectionKey);
-        }
-        this.uploadedNative = false;
-        this.nativeRegistered = false;
+        unregisterNativeIfNeeded();
         this.entries.clear();
         this.partCount = 0;
         this.beCount = 0;
         this.uniformPass = -1;
         this.dirty = true;
+        this.skipState.invalidate();
         this.lastEmitFrame = -1L;
         if (this.packedRecords != null && this.packedRecords.length > 512 * 1024) {
             this.packedRecords = null;

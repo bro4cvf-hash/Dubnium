@@ -116,7 +116,7 @@ public final class ExtraBiomeAndQolMixin {
     @Mixin(GameRenderer.class)
     public static class GameRendererPostShaderMixin {
 
-        @Inject(method = "togglePostEffect()V", at = @At("HEAD"), cancellable = true, remap = false)
+        @Inject(method = "toggleSpectatorPostEffect()V", at = @At("HEAD"), cancellable = true, remap = false)
         private void dx12$preventTogglePostEffect(CallbackInfo ci) {
             if (Dx12Config.getInstance().isPreventPostShaders()) {
                 ci.cancel();
@@ -136,7 +136,7 @@ public final class ExtraBiomeAndQolMixin {
         }
 
         @Inject(
-            method = "setPostEffect(Lnet/minecraft/resources/Identifier;)V",
+            method = "setSpectatedEntityPostEffect(Lnet/minecraft/resources/Identifier;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false

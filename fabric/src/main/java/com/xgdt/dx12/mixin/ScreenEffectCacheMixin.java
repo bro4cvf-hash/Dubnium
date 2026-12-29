@@ -13,8 +13,14 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Wave 17C: Per-tick + exact block-corner cache for
- * {@code ScreenEffectRenderer.getViewBlockingState(Player)}.
+ * Wave 17C (DISABLED for MC 26.3 — removed from {@code gl4dx12.mixins.json}):
+ * Per-tick + exact block-corner cache for {@code ScreenEffectRenderer.getViewBlockingState(Player)}.
+ *
+ * <p>TODO(26.3): {@code getViewBlockingState} moved to
+ * {@code net.minecraft.client.renderer.extract.LevelExtractor#getViewBlockingState(LocalPlayer, Frustum)}
+ * and now intersects with {@code frustum.getNearPlaneBounds().move(player.getEyePosition())}.
+ * Because the result now depends on camera orientation/frustum every frame, the old cache key
+ * {@code (level, playerId, tickCount, minX, maxX, minY, maxY, minZ, maxZ)} is no longer exact.
  *
  * <p>MC 26.2 bytecode checks the 8 corners of the player's eye bounding box:
  * {@code x ± 0.5f * bbWidth * 0.8f}, {@code eyeY ± 0.5f * 0.1f * scale},

@@ -22,7 +22,7 @@ public abstract class LambDynLightsCompatMixin {
     @Unique
     private static int dx12$pendingParticleLightBatch;
 
-    @Inject(method = "updateAll", at = @At("HEAD"), require = 0, remap = false)
+    @Inject(method = "onStartLevelTick()V", at = @At("HEAD"), require = 0, remap = false)
     private void dx12$drainParticleLightBatch(CallbackInfo ci) {
         if (!ModCompatFlags.isLambDynLightsLoaded()) {
             return;

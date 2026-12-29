@@ -19,6 +19,17 @@ public final class ModCompatFlags {
     public static final String MOD_SKIN_LAYERS_3D = "skinlayers3d";
     public static final String MOD_MORE_CULLING = "moreculling";
     public static final String MOD_BETTER_BIOME_BLEND = "betterbiomeblend";
+    public static final String MOD_SODIUM = "sodium";
+    public static final String MOD_SODIUM_EXTRA = "sodium-extra";
+    public static final String MOD_ASYNC_PARTICLES = "asyncparticles";
+    public static final String MOD_LITHIUM = "lithium";
+    public static final String MOD_IXERIS = "ixeris";
+    public static final String MOD_VISK = "visk";
+    public static final String MOD_WALKSYLIB = "walksylib";
+    public static final String MOD_OBE = "obe";
+    public static final String MOD_C2ME_OPTS_WORLDGEN_VANILLA = "c2me-opts-worldgen-vanilla";
+    public static final String MOD_RESOURCEFULLIB = "resourcefullib";
+    public static final String MOD_PHYSICSMOD = "physicsmod";
 
     private static final ConcurrentHashMap<String, Boolean> CACHE = new ConcurrentHashMap<>();
 
@@ -74,6 +85,50 @@ public final class ModCompatFlags {
 
     public static boolean isBetterBiomeBlendLoaded() {
         return isModLoaded(MOD_BETTER_BIOME_BLEND);
+    }
+
+    public static boolean isSodiumLoaded() {
+        return isModLoaded(MOD_SODIUM);
+    }
+
+    public static boolean isSodiumExtraLoaded() {
+        return isModLoaded(MOD_SODIUM_EXTRA);
+    }
+
+    public static boolean isAsyncParticlesLoaded() {
+        return isModLoaded(MOD_ASYNC_PARTICLES);
+    }
+
+    public static boolean isLithiumLoaded() {
+        return isModLoaded(MOD_LITHIUM);
+    }
+
+    public static boolean isIxerisLoaded() {
+        return isModLoaded(MOD_IXERIS);
+    }
+
+    public static boolean isViskLoaded() {
+        return isModLoaded(MOD_VISK);
+    }
+
+    public static boolean isWalksyLibLoaded() {
+        return isModLoaded(MOD_WALKSYLIB);
+    }
+
+    public static boolean isObeLoaded() {
+        return isModLoaded(MOD_OBE);
+    }
+
+    public static boolean isC2meOptsWorldgenVanillaLoaded() {
+        return isModLoaded(MOD_C2ME_OPTS_WORLDGEN_VANILLA);
+    }
+
+    public static boolean isResourcefulLibLoaded() {
+        return isModLoaded(MOD_RESOURCEFULLIB);
+    }
+
+    public static boolean isPhysicsModLoaded() {
+        return isModLoaded(MOD_PHYSICSMOD);
     }
 
     public static void resetForTest() {

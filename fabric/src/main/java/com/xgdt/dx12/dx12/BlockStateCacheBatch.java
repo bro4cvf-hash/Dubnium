@@ -1,7 +1,10 @@
 package com.xgdt.dx12.dx12;
 
+import com.xgdt.dx12.compat.ModCompatFlags;
 import com.xgdt.dx12.config.Dx12Config;
 import net.minecraft.world.level.block.FlowerPotBlock;
+import net.minecraft.world.level.block.LightBlock;
+import net.minecraft.world.level.block.ScaffoldingBlock;
 import net.minecraft.world.level.block.WeatheringCopper;
 import net.minecraft.world.level.block.state.BlockState;
 
@@ -45,10 +48,14 @@ public final class BlockStateCacheBatch {
             state.initCache();
             return;
         }
-        // Avoid JVM <clinit> deadlocks: FlowerPotBlock#isRandomlyTicking and WeatheringCopper.getNext
-        // read static fields on Blocks (via memoized supplier lock in WeatheringCopper), which would
-        // deadlock ForkJoinPool workers while the main thread holds the Blocks <clinit> monitor.
-        if (state.getBlock() instanceof FlowerPotBlock || state.getBlock() instanceof WeatheringCopper) {
+        // Avoid JVM <clinit> deadlocks: FlowerPotBlock#isRandomlyTicking, WeatheringCopper.getNext,
+        // ScaffoldingBlock#getShape (via Block.asItem -> Items.<clinit>), and LightBlock#getShape
+        // (via Items.LIGHT) read static fields on Blocks/Items, which would deadlock ForkJoinPool
+        // workers while the main thread holds the Blocks <clinit> monitor.
+        if (state.getBlock() instanceof FlowerPotBlock
+                || state.getBlock() instanceof WeatheringCopper
+                || state.getBlock() instanceof ScaffoldingBlock
+                || state.getBlock() instanceof LightBlock) {
             state.initCache();
             return;
         }
@@ -70,7 +77,7 @@ public final class BlockStateCacheBatch {
         if (batch == null || batch.isEmpty()) {
             return;
         }
-        if (batch.size() < PARALLEL_THRESHOLD) {
+        if (batch.size() < PARALLEL_THRESHOLD || isFerriteCoreLoaded()) {
             for (BlockState state : batch) {
                 state.initCache();
             }
@@ -92,6 +99,10 @@ public final class BlockStateCacheBatch {
                 }
             }
         });
+    }
+
+    private static boolean isFerriteCoreLoaded() {
+        return ModCompatFlags.isModLoaded("ferritecore");
     }
 
     private static boolean isEnabled() {

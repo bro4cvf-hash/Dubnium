@@ -3,6 +3,7 @@
 #include "dx12_scene_internal.h"
 
 #include "dx12_device.h"
+#include "dx12_timed_lock.h"
 
 #include <algorithm>
 #include <cstring>
@@ -184,7 +185,7 @@ int pollCompletedStaticCopies() {
         return 0;
     }
 
-    std::lock_guard<std::mutex> lock(gScene.pendingMutex);
+    TimedLockGuard lock(gScene.pendingMutex, kMtxScenePending);
     return pollCompletedStaticCopiesLocked();
 }
 
@@ -193,7 +194,7 @@ void flushPendingStaticCopies(CommandContext* ctx) {
     const gpu_terrain::ActiveTargetInfo target = gpu_terrain::getActiveTargetInfo();
     if (!target.ready || !target.sectionBuffer) return;
 
-    std::lock_guard<std::mutex> lock(gScene.pendingMutex);
+    TimedLockGuard lock(gScene.pendingMutex, kMtxScenePending);
     pollCompletedStaticCopiesLocked();
     if (gScene.extDirtySectionSlots.empty() || !gScene.sectionStagingPtr || !gScene.sectionStaging) {
         return;

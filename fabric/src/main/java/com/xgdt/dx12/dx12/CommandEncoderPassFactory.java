@@ -1,8 +1,8 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.systems.RenderPass;
-import com.mojang.blaze3d.systems.RenderPassDescriptor;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import java.util.List;
 import java.util.Optional;
 import java.util.OptionalDouble;
@@ -106,7 +106,7 @@ final class CommandEncoderPassFactory {
             }
         }
 
-        RenderPass.RenderArea area = descriptor.renderArea;
+        RenderPass.RenderArea area = descriptor.renderArea();
         int x = 0, y = 0, w = 0, h = 0;
         if (area != null) {
             x = area.x();

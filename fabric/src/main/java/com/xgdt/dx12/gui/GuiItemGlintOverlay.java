@@ -1,7 +1,7 @@
 package com.xgdt.dx12.gui;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
 import com.xgdt.dx12.config.Dx12Config;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.render.GuiItemAtlas;
@@ -16,6 +16,7 @@ import net.minecraft.client.renderer.state.gui.GuiRenderState;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
+import net.minecraft.client.resources.model.geometry.ItemQuads;
 import net.minecraft.resources.Identifier;
 
 import java.lang.invoke.MethodHandles;
@@ -83,7 +84,7 @@ public final class GuiItemGlintOverlay {
                     layerClass, "specialRenderer", SpecialModelRenderer.class);
             foilType = layerLookup.findVarHandle(
                     layerClass, "foilType", ItemStackRenderState.FoilType.class);
-            quads = layerLookup.findVarHandle(layerClass, "quads", List.class);
+            quads = layerLookup.findVarHandle(layerClass, "quads", ItemQuads.class);
             ok = true;
         } catch (Throwable ignored) {
             ok = false;
@@ -151,7 +152,8 @@ public final class GuiItemGlintOverlay {
                 if ((boolean) USES_BLOCK_LIGHT.get(layer)) {
                     usesBlockLight = true;
                 }
-                List<BakedQuad> quads = (List<BakedQuad>) QUADS.get(layer);
+                ItemQuads itemQuads = (ItemQuads) QUADS.get(layer);
+                List<BakedQuad> quads = itemQuads != null ? itemQuads.all() : null;
                 if (!hasAnimatedSprite && quads != null) {
                     for (int q = 0, n = quads.size(); q < n; q++) {
                         BakedQuad quad = quads.get(q);

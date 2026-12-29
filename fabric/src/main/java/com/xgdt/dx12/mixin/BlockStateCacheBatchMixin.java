@@ -10,8 +10,9 @@ import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 /**
- * Defers {@link BlockState#initCache()} calls inside {@code Blocks.<clinit>} and runs them
- * in parallel at {@code TAIL} via {@link BlockStateCacheBatch}.
+ * Defers {@link BlockState#initCache()} calls inside {@code Blocks#lambda$static$429()V}
+ * (invoked via {@code SolidDebugger.runAndDump} from {@code Blocks.<clinit>} in MC 26.3)
+ * and runs them in parallel at {@code TAIL} via {@link BlockStateCacheBatch}.
  *
  * <p>{@code Block.BLOCK_STATE_REGISTRY.add(state)} stays untouched on the main thread so
  * numeric block-state IDs preserve exact vanilla ordering.
@@ -20,7 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class BlockStateCacheBatchMixin {
 
     @Redirect(
-        method = "<clinit>",
+        method = "lambda$static$429()V",
         at = @At(
             value = "INVOKE",
             target = "Lnet/minecraft/world/level/block/state/BlockState;initCache()V"
@@ -31,7 +32,7 @@ public abstract class BlockStateCacheBatchMixin {
         BlockStateCacheBatch.deferOrInit(state);
     }
 
-    @Inject(method = "<clinit>", at = @At("TAIL"), remap = false)
+    @Inject(method = "lambda$static$429()V", at = @At("TAIL"), remap = false)
     private static void dx12$flushInitCache(CallbackInfo ci) {
         BlockStateCacheBatch.flush();
     }

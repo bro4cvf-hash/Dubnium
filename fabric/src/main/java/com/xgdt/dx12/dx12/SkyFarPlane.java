@@ -1,9 +1,9 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.pipeline.DepthStencilState;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.platform.CompareOp;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.pipeline.CompareOp;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import java.util.Set;

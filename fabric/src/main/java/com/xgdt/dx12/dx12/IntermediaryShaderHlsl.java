@@ -1,6 +1,7 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.vulkan.glsl.ShaderCompileException;
+import com.mojang.renderpearl.backend.api.SpvModule;
+import com.mojang.renderpearl.util.ShaderCompileException;
 import java.nio.ByteBuffer;
 import java.nio.IntBuffer;
 import java.util.List;
@@ -11,6 +12,7 @@ import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.util.spvc.Spvc;
+import org.lwjgl.util.spvc.SpvcHLSLResourceBinding;
 import org.lwjgl.util.spvc.SpvcHlslVertexAttributeRemap;
 import org.lwjgl.util.spvc.SpvcReflectedResource;
 
@@ -118,6 +120,67 @@ final class IntermediaryShaderHlsl {
                     System.err.println("[dx12-java] [" + name + "] spvc HLSL (no inject):\n" + result);
                 }
                 return result;
+            } finally {
+                Spvc.spvc_context_destroy(context);
+            }
+        }
+    }
+
+    static String spvToHlsl(String name, ByteBuffer spirv,
+        List<SpvModule.Reflection.InterfaceVariable> inputs, boolean isVertex,
+        int pushConstantSlot) throws ShaderCompileException {
+        try (MemoryStack stack = MemoryStack.stackPush()) {
+            PointerBuffer pointer = stack.callocPointer(1);
+            throwIfError(Spvc.spvc_context_create(pointer), "Couldn't create spvc context");
+            long context = pointer.get(0);
+            try {
+                throwIfError(Spvc.spvc_context_parse_spirv(context, spirv.asIntBuffer(),
+                    (long) (spirv.remaining() / 4), pointer), "Couldn't parse spirv");
+                long ir = pointer.get(0);
+                throwIfError(Spvc.spvc_context_create_compiler(context, Spvc.SPVC_BACKEND_HLSL, ir, 1, pointer),
+                    "Couldn't create HLSL compiler");
+                long compiler = pointer.get(0);
+                throwIfError(Spvc.spvc_compiler_create_compiler_options(compiler, pointer),
+                    "Couldn't create compiler options");
+                long options = pointer.get(0);
+                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
+                    Spvc.SPVC_COMPILER_OPTION_HLSL_SHADER_MODEL, 51), "Couldn't set HLSL shader model");
+                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
+                    Spvc.SPVC_COMPILER_OPTION_HLSL_POINT_SIZE_COMPAT, 1),
+                    "Couldn't set HLSL point size compat");
+                throwIfError(Spvc.spvc_compiler_options_set_uint(options,
+                    Spvc.SPVC_COMPILER_OPTION_HLSL_POINT_COORD_COMPAT, 1),
+                    "Couldn't set HLSL point coord compat");
+                throwIfError(Spvc.spvc_compiler_install_compiler_options(compiler, options),
+                    "Couldn't install compiler options");
+                if (pushConstantSlot >= 0) {
+                    SpvcHLSLResourceBinding rb = SpvcHLSLResourceBinding.calloc(stack);
+                    Spvc.spvc_hlsl_resource_binding_init(rb);
+                    rb.stage(isVertex ? 0 : 4);
+                    rb.desc_set(Spvc.SPVC_HLSL_PUSH_CONSTANT_DESC_SET);
+                    rb.binding(Spvc.SPVC_HLSL_PUSH_CONSTANT_BINDING);
+                    rb.cbv().register_space(0).register_binding(pushConstantSlot);
+                    throwIfError(Spvc.spvc_compiler_hlsl_add_resource_binding(compiler, rb),
+                        "Couldn't bind push constant register");
+                }
+                if (isVertex && !inputs.isEmpty()) {
+                    for (SpvModule.Reflection.InterfaceVariable input : inputs) {
+                        int loc = input.location();
+                        String semantic = (loc == 0) ? "POSITION" : ("TEXCOORD" + (loc - 1));
+                        SpvcHlslVertexAttributeRemap remap = SpvcHlslVertexAttributeRemap.calloc(stack);
+                        remap.location(loc);
+                        remap.semantic(stack.UTF8(semantic));
+                        throwIfError(Spvc.spvc_compiler_hlsl_add_vertex_attribute_remap(
+                            compiler, remap, 1), "Couldn't add vertex attribute remap");
+                    }
+                }
+                int compileResult = Spvc.spvc_compiler_compile(compiler, pointer);
+                if (compileResult != 0) {
+                    String detail = Spvc.spvc_context_get_last_error_string(context);
+                    throwIfError(compileResult, "Couldn't compile HLSL"
+                        + (detail != null && !detail.isEmpty() ? ": " + detail : ""));
+                }
+                return MemoryUtil.memUTF8(pointer.get(0));
             } finally {
                 Spvc.spvc_context_destroy(context);
             }

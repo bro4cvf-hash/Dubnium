@@ -54,8 +54,7 @@ public final class GpuEntityConfig {
      * hotbar/inventory items or {@code PictureInPictureRenderer}) or in an orthographic pass.
      */
     public static boolean isOffscreenOrGuiPass() {
-        return RenderSystem.outputColorTextureOverride != null
-            || RenderSystem.outputDepthTextureOverride != null
+        return !RenderSystem.isRenderingLevel
             || RenderSystem.getProjectionType() == ProjectionType.ORTHOGRAPHIC;
     }
 

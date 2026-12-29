@@ -119,6 +119,7 @@ final class Dx12DebugDiagHandler {
             entityMap.put("nativeLastError", com.xgdt.dx12.dx12.Dx12GpuEntitiesNative.getLastError());
         }
         entityMap.put("staticBeCache", StaticBlockEntityCache.getInstance().snapshotStats());
+        entityMap.put("gpuBe", entity.snapshotBeDiag());
 
         long dmOk = DirectTerrainMesher.getDirectOkCount();
         long dmFb = DirectTerrainMesher.getDirectFallbackCount();

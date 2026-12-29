@@ -19,12 +19,36 @@ final class RenderProfSpikeLogger {
 
     private static final long[] spikeInterval = new long[SPIKE_RING_SIZE];
     private static final long[] spikeCycles = new long[SPIKE_RING_SIZE];
+    private static final long[] spikePf = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeKt100ns = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeUt100ns = new long[SPIKE_RING_SIZE];
+    private static final long[] spikeCswAbs = new long[SPIKE_RING_SIZE];
     private static final long[] spikeOutside = new long[SPIKE_RING_SIZE];
     private static final long[] spikeRecReady = new long[SPIKE_RING_SIZE];
     private static final long[] spikeWaitSub = new long[SPIKE_RING_SIZE];
     private static final long[][] spikeStages = new long[SPIKE_RING_SIZE][Dx12RenderProf.N];
     private static final long[][] spikeWrd = new long[SPIKE_RING_SIZE][Dx12WorldProf.N];
     private static volatile double baselineCyclesPerMs;
+    private static volatile boolean osStatsSupported = true;
+    private static volatile boolean cswSupported = true;
+    private static volatile boolean mtxSupported = true;
+    private static final long[] OS_STATS_START = new long[4];
+    private static final long[] OS_STATS_END = new long[4];
+    private static long prevStartCyc, prevStartPf, prevStartKt, prevStartUt;
+
+    static void sampleOsStatsStart(long[] outDelta) {
+        // Keep per-frame Render-thread overhead at ~15ns: QueryThreadCycleTime only.
+        // Heavy OS queries (NtQuerySystemInformation / K32GetProcessMemoryInfo) run on
+        // the MIN_PRIORITY background logger thread once per 500ms spike window.
+        long nowCyc = Dx12Native.dx12QueryThreadCycleTime();
+        outDelta[0] = prevStartCyc != 0L ? Math.max(0L, nowCyc - prevStartCyc) : 0L;
+        outDelta[1] = 0L; outDelta[2] = 0L; outDelta[3] = 0L;
+        prevStartCyc = nowCyc;
+    }
+
+    static void sampleOsStatsEnd() {
+        // No-op: avoid kernel working-set / timer syscalls on Render thread every frame.
+    }
 
     private RenderProfSpikeLogger() {}
 
@@ -46,6 +70,16 @@ final class RenderProfSpikeLogger {
     }
 
     static void recordFrame(long dtNs, long deltaCycles, long[] cur) {
+        recordFrame(dtNs, deltaCycles, 0L, 0L, 0L, cur);
+    }
+
+    static void recordFrame(
+            long dtNs,
+            long deltaCycles,
+            long deltaPf,
+            long deltaKt100ns,
+            long deltaUt100ns,
+            long[] cur) {
         if (!spikeThreadStarted) {
             startSpikeThread();
         }
@@ -62,6 +96,10 @@ final class RenderProfSpikeLogger {
             int idx = spikeWriteSeq & (SPIKE_RING_SIZE - 1);
             spikeInterval[idx] = dtNs;
             spikeCycles[idx] = deltaCycles;
+            spikePf[idx] = deltaPf;
+            spikeKt100ns[idx] = deltaKt100ns;
+            spikeUt100ns[idx] = deltaUt100ns;
+            spikeCswAbs[idx] = -1L;
             spikeOutside[idx] = dtNs - cur[Dx12RenderProf.FRAME];
             spikeRecReady[idx] = rdy;
             spikeWaitSub[idx] = wsub;
@@ -90,6 +128,8 @@ final class RenderProfSpikeLogger {
             int readClippedCount = initialClippedCount;
             long prevGcCount = -1L;
             long prevGcTimeMs = -1L;
+            long prevCsw = -1L;
+            long[] mtxOut = new long[8];
             long[] localAcc = new long[Dx12RenderProf.N];
             long[] localGpu = new long[Dx12RenderProf.WAVE_COUNT];
             long[] localFallback = new long[Dx12RenderProf.WAVE_COUNT];
@@ -160,7 +200,39 @@ final class RenderProfSpikeLogger {
                 int idx = bestSeq & (SPIKE_RING_SIZE - 1);
                 long[] st = spikeStages[idx];
                 long[] wrd = spikeWrd[idx];
-                printSpike(total, idx, st, wrd, dGcC, dGcMs);
+                long cswAbs = -1L;
+                if (cswSupported && Dx12Native.isLoaded()) {
+                    try {
+                        cswAbs = Dx12Native.dx12QueryContextSwitches();
+                    } catch (UnsatisfiedLinkError ignored) {
+                        cswSupported = false;
+                    }
+                }
+                long cswDelta = (cswAbs >= 0L && prevCsw >= 0L && cswAbs >= prevCsw) ? (cswAbs - prevCsw) : -1L;
+                if (cswAbs >= 0L) {
+                    prevCsw = cswAbs;
+                }
+                if (osStatsSupported && Dx12Native.isLoaded()) {
+                    try {
+                        Dx12Native.dx12QueryThreadOsStats(OS_STATS_END);
+                        if (prevStartPf > 0L && OS_STATS_END[1] >= prevStartPf) {
+                            spikePf[idx] = OS_STATS_END[1] - prevStartPf;
+                        }
+                        prevStartPf = OS_STATS_END[1];
+                    } catch (UnsatisfiedLinkError ignored) {
+                        osStatsSupported = false;
+                    }
+                }
+                boolean hasMtx = false;
+                if (mtxSupported && Dx12Native.isLoaded()) {
+                    try {
+                        Dx12Native.dx12QueryMutexWaitStats(mtxOut);
+                        hasMtx = (mtxOut[4] | mtxOut[5] | mtxOut[6] | mtxOut[7]) > 0L;
+                    } catch (UnsatisfiedLinkError ignored) {
+                        mtxSupported = false;
+                    }
+                }
+                printSpike(total, idx, st, wrd, dGcC, dGcMs, cswDelta, hasMtx ? mtxOut : null);
                 readSeq = w;
             }
         }, "dx12-spike-logger");
@@ -169,7 +241,8 @@ final class RenderProfSpikeLogger {
         t.start();
     }
 
-    private static void printSpike(int total, int idx, long[] st, long[] wrd, long dGcC, long dGcMs) {
+    private static void printSpike(
+            int total, int idx, long[] st, long[] wrd, long dGcC, long dGcMs, long cswDelta, long[] mtx) {
         long cyc = spikeCycles[idx];
         String cycSuffix = "";
         if (cyc > 0L) {
@@ -183,10 +256,26 @@ final class RenderProfSpikeLogger {
                     + " cycPerMs=" + fmt2(base / 1_000_000.0) + "M";
             }
         }
+        long pf = spikePf[idx];
+        long kt = spikeKt100ns[idx];
+        long ut = spikeUt100ns[idx];
+        String osSuffix = (pf > 0L || kt > 0L || ut > 0L)
+            ? " pf=" + pf + " kt=" + fmt2(kt / 10_000.0) + "ms ut=" + fmt2(ut / 10_000.0) + "ms"
+            : "";
+        if (cswDelta >= 0L) {
+            osSuffix += " csw=" + cswDelta;
+        }
+        if (mtx != null) {
+            osSuffix += " mtxE=" + mtx[0] + "/" + mtx[4]
+                + " mtxB=" + mtx[1] + "/" + mtx[5]
+                + " mtxS=" + mtx[2] + "/" + mtx[6]
+                + " mtxP=" + mtx[3] + "/" + mtx[7];
+        }
         System.err.println("[dx12-spike] n=" + total
             + (spikeClippedCount > 0 ? " clip=" + spikeClippedCount : "")
             + " dt=" + RenderProfReport.ms(spikeInterval[idx]) + "ms"
             + cycSuffix
+            + osSuffix
             + " out=" + RenderProfReport.ms(spikeOutside[idx]) + "ms"
             + " frm=" + RenderProfReport.ms(st[Dx12RenderProf.FRAME]) + "ms"
             + " ext=" + RenderProfReport.ms(st[Dx12RenderProf.EXTRACT]) + "ms"

@@ -164,22 +164,22 @@ public abstract class DebugChartMergeMixin implements DebugChartMerge.FlushableS
     public abstract static class AbstractDebugChartMixin {
 
         @Inject(
-                method = "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;II)V",
+                method = "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;III)V",
                 at = @At("HEAD"),
                 remap = false)
         private void dx12_enterDebugChart(
-                GuiGraphicsExtractor graphics, int x, int width, CallbackInfo ci) {
+                GuiGraphicsExtractor graphics, int x, int width, int unused, CallbackInfo ci) {
             if (graphics != null) {
                 DebugChartMerge.enter(graphics.guiRenderState);
             }
         }
 
         @Inject(
-                method = "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;II)V",
+                method = "extractRenderState(Lnet/minecraft/client/gui/GuiGraphicsExtractor;III)V",
                 at = @At("RETURN"),
                 remap = false)
         private void dx12_exitDebugChart(
-                GuiGraphicsExtractor graphics, int x, int width, CallbackInfo ci) {
+                GuiGraphicsExtractor graphics, int x, int width, int unused, CallbackInfo ci) {
             if (graphics != null) {
                 DebugChartMerge.exit(graphics.guiRenderState);
             }

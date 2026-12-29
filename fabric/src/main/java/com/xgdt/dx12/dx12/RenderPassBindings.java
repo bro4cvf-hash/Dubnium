@@ -1,10 +1,10 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.textures.GpuSampler;
-import com.mojang.blaze3d.textures.GpuTexture;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 import org.jspecify.annotations.Nullable;
@@ -257,7 +257,7 @@ final class RenderPassBindings {
     }
 
     void pushDescriptors(long ctx, @Nullable Dx12CommandEncoderBackend encoder,
-        @Nullable Dx12CompiledRenderPipeline pipeline) {
+        @Nullable Dx12CompiledRenderPipeline pipeline, long activePsoHandle) {
         if (!this.anyDescriptorDirty) {
             return;
         }
@@ -320,7 +320,7 @@ final class RenderPassBindings {
                 viewTexHandles[i] = 0L;
             }
         }
-        long pipelineHandle = pipeline.handle();
+        long pipelineHandle = activePsoHandle != 0L ? activePsoHandle : pipeline.handle();
         if (encoder != null && encoder.matchesLastDescriptors(
                 pipelineHandle, count, types, buffers, offsets, lengths, texelFormats, views)) {
             return;

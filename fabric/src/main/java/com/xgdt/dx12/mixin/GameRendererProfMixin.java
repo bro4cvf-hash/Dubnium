@@ -1,9 +1,11 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.resource.GraphicsResourceAllocator;
-import com.mojang.blaze3d.systems.CommandEncoder;
-import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.dx12.Dx12WorldProf;
 import net.minecraft.client.DeltaTracker;
@@ -16,6 +18,7 @@ import net.minecraft.client.renderer.SubmitNodeStorage;
 import net.minecraft.client.renderer.feature.FeatureRenderDispatcher;
 import net.minecraft.client.renderer.state.LightmapRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.client.renderer.state.level.PlayerRenderState;
 import org.joml.Matrix4fc;
 import org.joml.Vector4f;
 import org.spongepowered.asm.mixin.Mixin;
@@ -33,7 +36,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 public abstract class GameRendererProfMixin {
 
     @Shadow
-    private void renderItemInHand(CameraRenderState cameraRenderState, float partialTicks, Matrix4fc modelViewMatrix) {
+    private void renderItemInHand(CameraRenderState cameraRenderState, PlayerRenderState playerRenderState, GpuTextureView target) {
         throw new AssertionError();
     }
 
@@ -48,23 +51,23 @@ public abstract class GameRendererProfMixin {
     }
 
     @Inject(method = "render", at = @At("HEAD"), remap = false)
-    private void dx12_profRenderHead(DeltaTracker deltaTracker, boolean advanceGameTime, CallbackInfo ci) {
+    private void dx12_profRenderHead(CallbackInfo ci) {
         Dx12RenderProf.begin(Dx12RenderProf.RENDER);
     }
 
     @Inject(method = "render", at = @At("RETURN"), remap = false)
-    private void dx12_profRenderReturn(DeltaTracker deltaTracker, boolean advanceGameTime, CallbackInfo ci) {
+    private void dx12_profRenderReturn(CallbackInfo ci) {
         Dx12RenderProf.end(Dx12RenderProf.RENDER);
     }
 
     @Inject(method = "renderLevel", at = @At("HEAD"), remap = false)
-    private void dx12_profRenderLevelHead(DeltaTracker deltaTracker, CallbackInfo ci) {
+    private void dx12_profRenderLevelHead(CallbackInfo ci) {
         Dx12RenderProf.begin(Dx12RenderProf.WORLD);
         Dx12WorldProf.onHead();
     }
 
     @Inject(method = "renderLevel", at = @At("RETURN"), remap = false)
-    private void dx12_profRenderLevelReturn(DeltaTracker deltaTracker, CallbackInfo ci) {
+    private void dx12_profRenderLevelReturn(CallbackInfo ci) {
         Dx12WorldProf.onReturn();
         Dx12RenderProf.end(Dx12RenderProf.WORLD);
     }
@@ -103,24 +106,24 @@ public abstract class GameRendererProfMixin {
         method = "renderLevel",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;Lnet/minecraft/client/DeltaTracker;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lorg/joml/Matrix4fc;Lcom/mojang/blaze3d/buffers/GpuBufferSlice;Lorg/joml/Vector4f;Z)V"),
+            target = "Lnet/minecraft/client/renderer/LevelRenderer;render(Lcom/mojang/blaze3d/resource/GraphicsResourceAllocator;ZLnet/minecraft/client/renderer/state/level/CameraRenderState;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;Lorg/joml/Vector4f;ZZ)V"),
         remap = false)
     private void dx12_profLevelRender(LevelRenderer lr, GraphicsResourceAllocator alloc,
-                                      DeltaTracker dt, boolean outline, CameraRenderState cam,
-                                      Matrix4fc mv, GpuBufferSlice fog, Vector4f fogColor, boolean sky) {
+                                      boolean outline, CameraRenderState cam,
+                                      GpuBufferSlice fog, Vector4f fogColor, boolean sky, boolean isOit) {
         Dx12WorldProf.onLvlStart();
         try {
-            lr.render(alloc, dt, outline, cam, mv, fog, fogColor, sky);
+            lr.render(alloc, outline, cam, fog, fogColor, sky, isOit);
         } finally {
             Dx12WorldProf.onLvlEnd();
         }
     }
 
     @Redirect(
-        method = "renderLevel",
+        method = "render3dHud",
         at = @At(
             value = "INVOKE",
-            target = "Lcom/mojang/blaze3d/systems/CommandEncoder;clearDepthTexture(Lcom/mojang/blaze3d/textures/GpuTexture;D)V"),
+            target = "Lcom/mojang/renderpearl/api/commands/CommandEncoder;clearDepthTexture(Lcom/mojang/renderpearl/api/textures/GpuTexture;D)V"),
         remap = false)
     private void dx12_profClearDepth(CommandEncoder enc, GpuTexture tex, double d) {
         Dx12WorldProf.onClrStart();
@@ -132,45 +135,46 @@ public abstract class GameRendererProfMixin {
     }
 
     @Redirect(
-        method = "renderLevel",
+        method = "render3dHud",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;FLorg/joml/Matrix4fc;)V"),
+            target = "Lnet/minecraft/client/renderer/GameRenderer;renderItemInHand(Lnet/minecraft/client/renderer/state/level/CameraRenderState;Lnet/minecraft/client/renderer/state/level/PlayerRenderState;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"),
         remap = false)
-    private void dx12_profHand(GameRenderer self, CameraRenderState cam, float pt, Matrix4fc mv) {
+    private void dx12_profHand(GameRenderer self, CameraRenderState cam, PlayerRenderState player, GpuTextureView target) {
         Dx12WorldProf.begin(Dx12WorldProf.HAND);
         try {
-            this.renderItemInHand(cam, pt, mv);
+            this.renderItemInHand(cam, player, target);
         } finally {
             Dx12WorldProf.end(Dx12WorldProf.HAND);
         }
     }
 
     @Redirect(
-        method = "renderLevel",
+        method = "renderItemInHand",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lnet/minecraft/client/renderer/SubmitNodeStorage;)V"),
+            target = "Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher;renderAllFeatures(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/client/renderer/feature/FeatureRenderDispatcher$PreparedFrame;)V"),
         remap = false)
-    private void dx12_profFeatAll(FeatureRenderDispatcher d, SubmitNodeStorage s) {
+    private void dx12_profFeatAll(RenderPass pass, FeatureRenderDispatcher.PreparedFrame frame) {
         Dx12WorldProf.begin(Dx12WorldProf.FEATURES_ALL);
         try {
-            d.renderAllFeatures(s);
+            FeatureRenderDispatcher.renderAllFeatures(pass, frame);
         } finally {
             Dx12WorldProf.end(Dx12WorldProf.FEATURES_ALL);
         }
     }
 
     @Redirect(
-        method = "renderLevel",
+        method = "render3dHud",
         at = @At(
             value = "INVOKE",
-            target = "Lnet/minecraft/client/renderer/DebugCrosshairRenderer;render(Lnet/minecraft/client/renderer/state/level/CameraRenderState;I)V"),
+            target = "Lnet/minecraft/client/renderer/DebugCrosshairRenderer;render(Lnet/minecraft/client/renderer/state/level/CameraRenderState;ILcom/mojang/renderpearl/api/textures/GpuTextureView;Lcom/mojang/renderpearl/api/textures/GpuTextureView;)V"),
         remap = false)
-    private void dx12_profCrosshair(DebugCrosshairRenderer r, CameraRenderState cam, int scale) {
+    private void dx12_profCrosshair(DebugCrosshairRenderer r, CameraRenderState cam, int scale,
+                                    GpuTextureView color, GpuTextureView depth) {
         Dx12WorldProf.begin(Dx12WorldProf.CROSSHAIR);
         try {
-            r.render(cam, scale);
+            r.render(cam, scale, color, depth);
         } finally {
             Dx12WorldProf.end(Dx12WorldProf.CROSSHAIR);
         }

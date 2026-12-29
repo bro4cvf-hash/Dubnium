@@ -1,6 +1,6 @@
 package com.xgdt.dx12.item;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;

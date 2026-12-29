@@ -1,74 +1,226 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.pipeline.BindGroupLayout;
-import com.mojang.blaze3d.pipeline.CompiledRenderPipeline;
-import com.mojang.blaze3d.pipeline.RenderPipeline;
-import com.mojang.blaze3d.vertex.VertexFormat;
-import java.util.ArrayList;
-import java.util.HashSet;
+import com.mojang.renderpearl.api.pipeline.BindGroupLayout;
+import com.mojang.renderpearl.api.pipeline.ColorTargetState;
+import com.mojang.renderpearl.api.pipeline.DepthStencilState;
+import com.mojang.renderpearl.api.pipeline.PolygonMode;
+import com.mojang.renderpearl.api.pipeline.PrimitiveTopology;
+import com.mojang.renderpearl.api.pipeline.UniformType;
+import com.mojang.renderpearl.backend.api.BackendRenderPipeline;
+import java.nio.ByteBuffer;
 import java.util.List;
-import java.util.Set;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
+import org.jspecify.annotations.Nullable;
 
 /**
- * DX12 编译后的渲染管线：持有一条 {@link RenderPipeline} 对应的原生
- * {@code Dx12Pipeline*}（已含 D3DCompile 字节码 + root signature + PSO）。
- * 由 {@link Dx12Device#precompilePipeline} 创建，{@link Dx12Device#clearPipelineCache}
- * 统一销毁。
+ * DX12 compiled render pipeline implementing MC 26.3's {@link BackendRenderPipeline}.
  *
- * bindings 不再在编译期固化，而是由 {@link #buildBindings()} 从
- * {@link RenderPipeline#getBindGroupLayouts()} + shader modules 动态推导，
- * 与官方 Blaze3D 的 BindGroupLayout 体系保持一致。
+ * <p>Holds the default native {@code Dx12Pipeline*} handle plus lazily compiled
+ * {@code flipY} (offscreen GUI atlas/PIP) and {@code deferredSky} (reverse-Z far-plane
+ * clamp) variants derived from an immutable {@link VariantInputs} snapshot captured
+ * before {@code PipelineBuilder} closes the temporary {@code SpvModule}s.
  */
 @Environment(EnvType.CLIENT)
-public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline, AutoCloseable {
-    private final RenderPipeline info;
-    private final long handle;                 // native Dx12Pipeline*
-    private final Dx12IntermediaryShaderModule vertexShader;  // 用于 buildBindings() 推导
-    private final Dx12IntermediaryShaderModule fragmentShader; // 用于 buildBindings() 推导
-    private final String vertexHlsl;
-    private final String fragmentHlsl;
-    /** P59：bindings 在管线生命周期内恒定，缓存以避免每帧重复构建（含 stream/集合分配）。 */
-    private volatile List<Dx12BindGroupEntry> cachedBindings;
-    private int[] bindingTypes;
-    private String[] bindingNames;
-    private int[] texelFormatOrdinals;
-    private boolean hasTexelBuffer;
+public final class Dx12CompiledRenderPipeline implements BackendRenderPipeline {
+    private final String name;
+    private final long defaultHandle;
+    private volatile long flipYHandle;
+    private volatile long deferredSkyHandle;
+    private volatile boolean closed;
+
+    private final @Nullable VariantInputs variantInputs;
     private final boolean hasDepthStencilState;
     private final int[] vertexStrides;
+    private final int[] bindingTypes;
+    private final String[] bindingNames;
+    private final int[] texelFormatOrdinals;
+    private final boolean hasTexelBuffer;
+    private final int pushConstantsSize;
+    private final int pushConstantSlot;
 
-    public Dx12CompiledRenderPipeline(RenderPipeline info, long handle,
-        Dx12IntermediaryShaderModule vertexShader,
-        Dx12IntermediaryShaderModule fragmentShader,
-        String vertexHlsl, String fragmentHlsl) {
-        this(info, handle, vertexShader, fragmentShader, vertexHlsl, fragmentHlsl, false);
+    static final class VariantInputs {
+        final String name;
+        final String rawVertHlsl;
+        final String rawFragHlsl;
+        final List<String> semanticNames;
+        final List<ColorTargetState> colorTargets;
+        final @Nullable DepthStencilState depthStencilState;
+        final PrimitiveTopology topology;
+        final boolean cull;
+        final PolygonMode polygonMode;
+        final List<BackendRenderPipeline.CreateInfo.VertexBuffer> vertexBuffers;
+        final List<BackendRenderPipeline.CreateInfo.AttribBinding> attribBindings;
+        final List<BindGroupLayout.UniformDescription> uniforms;
+        final int pushConstantsSize;
+        final int pushConstantSlot;
+
+        private VariantInputs(String name, String rawVertHlsl, String rawFragHlsl,
+            List<String> semanticNames, List<ColorTargetState> colorTargets,
+            @Nullable DepthStencilState depthStencilState, PrimitiveTopology topology,
+            boolean cull, PolygonMode polygonMode,
+            List<BackendRenderPipeline.CreateInfo.VertexBuffer> vertexBuffers,
+            List<BackendRenderPipeline.CreateInfo.AttribBinding> attribBindings,
+            List<BindGroupLayout.UniformDescription> uniforms,
+            int pushConstantsSize, int pushConstantSlot) {
+            this.name = name;
+            this.rawVertHlsl = rawVertHlsl;
+            this.rawFragHlsl = rawFragHlsl;
+            this.semanticNames = semanticNames;
+            this.colorTargets = colorTargets;
+            this.depthStencilState = depthStencilState;
+            this.topology = topology;
+            this.cull = cull;
+            this.polygonMode = polygonMode;
+            this.vertexBuffers = vertexBuffers;
+            this.attribBindings = attribBindings;
+            this.uniforms = uniforms;
+            this.pushConstantsSize = pushConstantsSize;
+            this.pushConstantSlot = pushConstantSlot;
+        }
+
+        static VariantInputs capture(BackendRenderPipeline.CreateInfo info,
+            String rawVertHlsl, String rawFragHlsl, List<String> semanticNames) {
+            List<BindGroupLayout.UniformDescription> uniforms = List.copyOf(info.uniforms());
+            int pcSize = info.pushConstantsSize();
+            int pcSlot = pcSize > 0 ? uniforms.size() : -1;
+            return new VariantInputs(
+                info.name(),
+                rawVertHlsl,
+                rawFragHlsl,
+                List.copyOf(semanticNames),
+                new java.util.ArrayList<>(info.colorTargetStates()),
+                info.depthStencilState(),
+                info.primitiveTopology(),
+                info.cull(),
+                info.polygonMode(),
+                List.copyOf(info.vertexBuffers()),
+                List.copyOf(info.attribBindings()),
+                uniforms,
+                pcSize,
+                pcSlot
+            );
+        }
+
+        long compileVariant(boolean flipY, boolean deferredSky) {
+            String vs = this.rawVertHlsl;
+            String ps = this.rawFragHlsl;
+            if (this.name.contains("animate_sprite") || flipY) {
+                vs = Dx12ShaderCompiler.injectVertexYFlip(vs);
+            }
+            if (deferredSky) {
+                vs = SkyFarPlane.patchVertexShader(vs, SkyFarPlane.isZeroToOneDepth());
+            }
+            ps = Dx12ShaderCompiler.alignPsInputsWithVsOutputs(vs, ps);
+            ps = Dx12ShaderCompiler.fixFxcSwitchDiscard(ps);
+            String[] diag = ShaderCompilerDiag.applyDiagnostics(this.name, flipY, vs, ps);
+            vs = diag[0];
+            ps = diag[1];
+            ByteBuffer desc = DevicePipelineDescBuilder.buildNativeDesc(this, vs, ps, flipY, deferredSky);
+            return Dx12Native.dx12CreateGraphicsPipeline(desc);
+        }
     }
 
-    public Dx12CompiledRenderPipeline(RenderPipeline info, long handle,
-        Dx12IntermediaryShaderModule vertexShader,
-        Dx12IntermediaryShaderModule fragmentShader,
-        String vertexHlsl, String fragmentHlsl,
-        boolean forceDepthStencilState) {
-        this.info = info;
-        this.handle = handle;
-        this.vertexShader = vertexShader;
-        this.fragmentShader = fragmentShader;
-        this.vertexHlsl = vertexHlsl;
-        this.fragmentHlsl = fragmentHlsl;
-        this.hasDepthStencilState = forceDepthStencilState
-            || (info != null && info.getDepthStencilState() != null);
-        VertexFormat[] formatBindings = info != null ? info.getVertexFormatBindings() : null;
-        int strideLen = formatBindings != null ? Math.max(16, formatBindings.length) : 16;
-        int[] strides = new int[strideLen];
-        if (formatBindings != null) {
-            for (int i = 0; i < formatBindings.length; i++) {
-                if (formatBindings[i] != null) {
-                    strides[i] = formatBindings[i].getVertexSize();
-                }
+    public Dx12CompiledRenderPipeline(BackendRenderPipeline.CreateInfo info, long defaultHandle,
+        @Nullable VariantInputs variantInputs, boolean forceDepthStencilState) {
+        this.name = info.name();
+        this.defaultHandle = defaultHandle;
+        this.variantInputs = variantInputs;
+        this.hasDepthStencilState = forceDepthStencilState || info.depthStencilState() != null;
+
+        int strideLen = 16;
+        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : info.vertexBuffers()) {
+            if (vb.bufferSlot() + 1 > strideLen) {
+                strideLen = vb.bufferSlot() + 1;
             }
         }
+        int[] strides = new int[strideLen];
+        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : info.vertexBuffers()) {
+            strides[vb.bufferSlot()] = vb.stride();
+        }
         this.vertexStrides = strides;
+
+        List<BindGroupLayout.UniformDescription> uniforms = info.uniforms();
+        int uCount = uniforms.size();
+        this.pushConstantsSize = info.pushConstantsSize();
+        this.pushConstantSlot = this.pushConstantsSize > 0 ? uCount : -1;
+        int totalCount = uCount + (this.pushConstantSlot >= 0 ? 1 : 0);
+        int[] types = new int[totalCount];
+        String[] names = new String[totalCount];
+        int[] texelOrds = new int[totalCount];
+        boolean anyTexel = false;
+        for (int i = 0; i < uCount; i++) {
+            BindGroupLayout.UniformDescription u = uniforms.get(i);
+            names[i] = u.name();
+            UniformType ut = u.type();
+            if (ut == UniformType.UNIFORM_BUFFER) {
+                types[i] = 0;
+            } else if (ut == UniformType.COMBINED_IMAGE_SAMPLER) {
+                types[i] = 1;
+            } else {
+                types[i] = 2;
+                texelOrds[i] = u.gpuFormat().ordinal();
+                anyTexel = true;
+            }
+        }
+        if (this.pushConstantSlot >= 0) {
+            types[this.pushConstantSlot] = 0;
+            names[this.pushConstantSlot] = "$push_constants";
+        }
+        this.bindingTypes = types;
+        this.bindingNames = names;
+        this.texelFormatOrdinals = texelOrds;
+        this.hasTexelBuffer = anyTexel;
+    }
+
+    public String name() {
+        return this.name;
+    }
+
+    public long handle() {
+        return this.defaultHandle;
+    }
+
+    /** Seeds precompiled variant handles created on a background loader thread. */
+    void seedVariants(long flipYHandle, long deferredSkyHandle) {
+        if (flipYHandle != 0L) {
+            this.flipYHandle = flipYHandle;
+        }
+        if (deferredSkyHandle != 0L) {
+            this.deferredSkyHandle = deferredSkyHandle;
+        }
+    }
+
+    /** Returns (or lazily compiles) the native PSO handle for the requested pass mode. */
+    long getOrCompileVariant(boolean flipY, boolean deferredSky) {
+        if (this.closed) {
+            return 0L;
+        }
+        if (flipY) {
+            long h = this.flipYHandle;
+            if (h == 0L && this.variantInputs != null) {
+                synchronized (this) {
+                    if (!this.closed && (h = this.flipYHandle) == 0L) {
+                        h = this.variantInputs.compileVariant(true, false);
+                        this.flipYHandle = h;
+                    }
+                }
+            }
+            return h != 0L ? h : this.defaultHandle;
+        }
+        if (deferredSky) {
+            long h = this.deferredSkyHandle;
+            if (h == 0L && this.variantInputs != null) {
+                synchronized (this) {
+                    if (!this.closed && (h = this.deferredSkyHandle) == 0L) {
+                        h = this.variantInputs.compileVariant(false, true);
+                        this.deferredSkyHandle = h;
+                    }
+                }
+            }
+            return h != 0L ? h : this.defaultHandle;
+        }
+        return this.defaultHandle;
     }
 
     boolean hasDepthStencilState() {
@@ -80,121 +232,54 @@ public final class Dx12CompiledRenderPipeline implements CompiledRenderPipeline,
     }
 
     int[] bindingTypes() {
-        if (this.cachedBindings == null) {
-            this.buildBindings();
-        }
         return this.bindingTypes;
     }
 
     String[] bindingNames() {
-        if (this.cachedBindings == null) {
-            this.buildBindings();
-        }
         return this.bindingNames;
     }
 
     int[] texelFormatOrdinals() {
-        if (this.cachedBindings == null) {
-            this.buildBindings();
-        }
         return this.texelFormatOrdinals;
     }
 
     boolean hasTexelBuffer() {
-        if (this.cachedBindings == null) {
-            this.buildBindings();
-        }
         return this.hasTexelBuffer;
     }
 
-    public RenderPipeline info() {
-        return this.info;
+    int pushConstantsSize() {
+        return this.pushConstantsSize;
     }
 
-    public long handle() {
-        return this.handle;
+    int pushConstantSlot() {
+        return this.pushConstantSlot;
     }
 
-    /**
-     * 从 pipeline info 的 BindGroupLayout + shader modules 动态推导绑定条目列表，
-     * 逻辑镜像 {@link Dx12ShaderCompiler#addToBindGroup}。
-     */
-    public List<Dx12BindGroupEntry> buildBindings() {
-        List<Dx12BindGroupEntry> cached = this.cachedBindings;
-        if (cached != null) {
-            return cached;
-        }
-        List<BindGroupLayout.UniformDescription> allUniforms =
-            BindGroupLayout.flattenUniforms(this.info.getBindGroupLayouts());
-        List<String> allSamplers =
-            BindGroupLayout.flattenSamplers(this.info.getBindGroupLayouts());
-        Set<String> allNames = new HashSet<>();
-        allUniforms.forEach(u -> allNames.add(u.name()));
-        allNames.addAll(allSamplers);
-
-        List<Dx12BindGroupEntry> entries = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
-        for (Dx12IntermediaryShaderModule shader : List.of(vertexShader, fragmentShader)) {
-            for (Dx12IntermediaryShaderModule.SpvUniformBuffer buf : shader.uniformBuffers()) {
-                String name = buf.name();
-                if (!allNames.contains(name) || !seen.add(name)) continue;
-                entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.UNIFORM_BUFFER, name, null));
-            }
-            for (Dx12IntermediaryShaderModule.SpvSampler sampler : shader.samplers()) {
-                String name = sampler.name();
-                if (!allNames.contains(name) || !seen.add(name)) continue;
-                BindGroupLayout.UniformDescription utbDesc = null;
-                for (int i = 0; i < allUniforms.size(); i++) {
-                    BindGroupLayout.UniformDescription d = allUniforms.get(i);
-                    if (d.name().equals(name)) {
-                        utbDesc = d;
-                        break;
-                    }
-                }
-                if (utbDesc != null) {
-                    entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.TEXEL_BUFFER, name,
-                        utbDesc.gpuFormat()));
-                } else {
-                    entries.add(new Dx12BindGroupEntry(Dx12BindGroupEntry.Type.SAMPLED_IMAGE, name, null));
-                }
-            }
-        }
-        List<Dx12BindGroupEntry> result = List.copyOf(entries);
-        int count = result.size();
-        int[] types = new int[count];
-        String[] names = new String[count];
-        int[] texelOrds = new int[count];
-        boolean anyTexel = false;
-        for (int i = 0; i < count; i++) {
-            Dx12BindGroupEntry entry = result.get(i);
-            names[i] = entry.name();
-            switch (entry.type()) {
-                case UNIFORM_BUFFER -> types[i] = 0;
-                case SAMPLED_IMAGE -> types[i] = 1;
-                case TEXEL_BUFFER -> {
-                    types[i] = 2;
-                    texelOrds[i] = entry.texelBufferFormat().ordinal();
-                    anyTexel = true;
-                }
-            }
-        }
-        this.bindingTypes = types;
-        this.bindingNames = names;
-        this.texelFormatOrdinals = texelOrds;
-        this.hasTexelBuffer = anyTexel;
-        this.cachedBindings = result;
-        return result;
+    public boolean isValid() {
+        return !this.closed && this.defaultHandle != 0L;
     }
 
     @Override
-    public boolean isValid() {
-        return this.handle != 0;
+    public boolean isClosed() {
+        return this.closed || this.defaultHandle == 0L;
     }
 
     @Override
     public void close() {
-        if (this.handle != 0) {
-            Dx12Native.dx12DestroyPipeline(this.handle);
+        if (this.closed) {
+            return;
+        }
+        this.closed = true;
+        if (this.defaultHandle != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.defaultHandle);
+        }
+        if (this.flipYHandle != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.flipYHandle);
+            this.flipYHandle = 0L;
+        }
+        if (this.deferredSkyHandle != 0L) {
+            Dx12Native.dx12DestroyPipeline(this.deferredSkyHandle);
+            this.deferredSkyHandle = 0L;
         }
     }
 }

@@ -96,6 +96,11 @@ JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_flushMeshUp
     ge::flushMeshUploads(toCtx(ctx));
 }
 
+JNIEXPORT void JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_prepareFrame(
+    JNIEnv*, jclass, jlong ctx, jlong lightmapViewHandle, jlong shadowTexViewHandle) {
+    ge::prepareFrame(toCtx(ctx), toObj(lightmapViewHandle), toObj(shadowTexViewHandle));
+}
+
 JNIEXPORT jint JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuEntitiesNative_registerSkin(
     JNIEnv*, jclass, jlong texViewHandle) {
     return static_cast<jint>(ge::registerSkin(toObj(texViewHandle)));

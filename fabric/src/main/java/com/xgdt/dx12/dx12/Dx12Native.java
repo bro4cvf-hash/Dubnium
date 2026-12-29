@@ -870,6 +870,15 @@ public final class Dx12Native {
     /** Query the current thread's CPU cycle counter via Win32 {@code QueryThreadCycleTime}. */
     public static native long dx12QueryThreadCycleTime();
 
+    /** Query current thread OS stats: [0]=cycles, [1]=pageFaults, [2]=kernel100ns, [3]=user100ns. */
+    public static native void dx12QueryThreadOsStats(long[] out);
+
+    /** Query context switches (spike-only); returns -1 on error. */
+    public static native long dx12QueryContextSwitches();
+
+    /** Query native mutex wait stats: [0..3]=waitUs, [4..7]=contentions (E, B, S, P). */
+    public static native void dx12QueryMutexWaitStats(long[] out);
+
     private Dx12Native() {
     }
 }

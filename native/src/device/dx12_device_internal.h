@@ -308,6 +308,8 @@ D3D12_PRIMITIVE_TOPOLOGY_TYPE toTopologyType(int t);
 D3D12_PRIMITIVE_TOPOLOGY toPrimitiveTopology(int t);
 bool compileShaderBytecode(const std::vector<uint8_t>& src, const char* stageName,
     const char* target, ComPtr<ID3DBlob>& out, std::string& err);
+bool compileShaderDxil(const std::vector<uint8_t>& src, const char* stageName,
+    const wchar_t* target, std::vector<uint8_t>& outDxil, std::string& err);
 
 bool buildGraphicsRootSignature(const PipelineDesc& desc, std::string& outRsKey,
     ComPtr<ID3D12RootSignature>& outRootSig, std::string& err);

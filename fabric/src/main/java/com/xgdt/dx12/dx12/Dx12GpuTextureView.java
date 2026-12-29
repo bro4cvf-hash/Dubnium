@@ -1,7 +1,7 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.textures.GpuTexture;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
@@ -9,15 +9,18 @@ import net.fabricmc.api.Environment;
  * D3D12-backed {@link GpuTextureView} (an SRV over a {@link Dx12GpuTexture}).
  */
 @Environment(EnvType.CLIENT)
-public class Dx12GpuTextureView extends GpuTextureView {
+public class Dx12GpuTextureView implements GpuTextureView {
+    private final GpuTexture texture;
+    private final int mipLevels;
     private long handle;
     private boolean closed;
     /** P3b：本 view 的 base mip（render pass 绑 RTV 时须用，图集逐级上传 mip）。 */
     private final int baseMip;
 
     public Dx12GpuTextureView(GpuTexture texture, int baseMipLevel, int mipLevels) {
-        super(texture, baseMipLevel, mipLevels);
+        this.texture = texture;
         this.baseMip = baseMipLevel;
+        this.mipLevels = mipLevels;
         Dx12GpuTexture dx12Texture = (Dx12GpuTexture) texture;
         // 镜像 VulkanGpuTextureView：构造时注册 view 引用，close() 时 removeViews
         dx12Texture.addViews();
@@ -25,6 +28,31 @@ public class Dx12GpuTextureView extends GpuTextureView {
         if (this.handle == 0) {
             throw new IllegalStateException("dx12CreateTextureView returned a null handle");
         }
+    }
+
+    @Override
+    public GpuTexture texture() {
+        return this.texture;
+    }
+
+    @Override
+    public int baseMipLevel() {
+        return this.baseMip;
+    }
+
+    @Override
+    public int mipLevels() {
+        return this.mipLevels;
+    }
+
+    @Override
+    public int getWidth(int mipLevel) {
+        return this.texture.getWidth(this.baseMip + mipLevel);
+    }
+
+    @Override
+    public int getHeight(int mipLevel) {
+        return this.texture.getHeight(this.baseMip + mipLevel);
     }
 
     /** Native handle ({@code Dx12Object*} as long). */

@@ -1,6 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.gui.ExtraTogglesPolicy;
 import net.minecraft.client.Camera;
@@ -16,6 +17,8 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.MoonPhase;
 import net.minecraft.world.level.material.FogType;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3fc;
+import org.joml.Vector4fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -168,72 +171,72 @@ public final class ExtraFogSkyTogglesMixin {
     public static class SkyRendererMixin {
 
         @Inject(
-            method = "renderSun(FLcom/mojang/blaze3d/vertex/PoseStack;)V",
+            method = "renderSun(Lcom/mojang/renderpearl/api/commands/RenderPass;FLcom/mojang/blaze3d/vertex/PoseStack;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleSun(float alpha, PoseStack poseStack, CallbackInfo ci) {
+        private void dx12$toggleSun(RenderPass pass, float alpha, PoseStack poseStack, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkySun()) {
                 ci.cancel();
             }
         }
 
         @Inject(
-            method = "renderMoon(Lnet/minecraft/world/level/MoonPhase;FLcom/mojang/blaze3d/vertex/PoseStack;)V",
+            method = "renderMoon(Lcom/mojang/renderpearl/api/commands/RenderPass;Lnet/minecraft/world/level/MoonPhase;FLcom/mojang/blaze3d/vertex/PoseStack;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleMoon(MoonPhase phase, float alpha, PoseStack poseStack, CallbackInfo ci) {
+        private void dx12$toggleMoon(RenderPass pass, MoonPhase phase, float alpha, PoseStack poseStack, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkyMoon()) {
                 ci.cancel();
             }
         }
 
         @Inject(
-            method = "renderStars(FLcom/mojang/blaze3d/vertex/PoseStack;)V",
+            method = "renderStars(Lcom/mojang/renderpearl/api/commands/RenderPass;FLcom/mojang/blaze3d/vertex/PoseStack;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleStars(float alpha, PoseStack poseStack, CallbackInfo ci) {
+        private void dx12$toggleStars(RenderPass pass, float alpha, PoseStack poseStack, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkyStars()) {
                 ci.cancel();
             }
         }
 
         @Inject(
-            method = "renderSkyDisc(I)V",
+            method = "renderSkyDisc(Lcom/mojang/renderpearl/api/commands/RenderPass;Lorg/joml/Vector3fc;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleSkyDisc(int skyColor, CallbackInfo ci) {
+        private void dx12$toggleSkyDisc(RenderPass pass, Vector3fc skyColor, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkyGradient()) {
                 ci.cancel();
             }
         }
 
         @Inject(
-            method = "renderDarkDisc()V",
+            method = "renderDarkDisc(Lcom/mojang/renderpearl/api/commands/RenderPass;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleDarkDisc(CallbackInfo ci) {
+        private void dx12$toggleDarkDisc(RenderPass pass, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkyGradient()) {
                 ci.cancel();
             }
         }
 
         @Inject(
-            method = "renderSunriseAndSunset(Lcom/mojang/blaze3d/vertex/PoseStack;FI)V",
+            method = "renderSunriseAndSunset(Lcom/mojang/renderpearl/api/commands/RenderPass;Lcom/mojang/blaze3d/vertex/PoseStack;FLorg/joml/Vector4fc;)V",
             at = @At("HEAD"),
             cancellable = true,
             remap = false
         )
-        private void dx12$toggleSunriseSunset(PoseStack poseStack, float sunAngle, int sunriseColor, CallbackInfo ci) {
+        private void dx12$toggleSunriseSunset(RenderPass pass, PoseStack poseStack, float sunAngle, Vector4fc sunriseColor, CallbackInfo ci) {
             if (!Dx12Config.getInstance().isSkyGradient()) {
                 ci.cancel();
             }

@@ -77,6 +77,7 @@ void writeStaticFrameSrvsLocked(ID3D12Device* dev, UINT base) {
 
 void shutdownStaticSectionsLocked() {
     gState.staticSections.clear();
+    gState.staticSectionCount.store(0, std::memory_order_release);
     gState.staticFreeList.clear();
     gState.staticDeferredFrees.clear();
     gState.staticUsedInstances = 0;
@@ -96,14 +97,14 @@ bool uploadStaticSection(uint64_t sectionKey, float ox, float oy, float oz, int 
     }
     if (passMode < kPassOpaque || passMode >= kPassCount) passMode = kPassOpaque;
 
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     if (!gState.ready) return false;
     DeviceContext& dc = deviceContextForJni();
     if (!dc.device) return false;
     if (!ensureStaticBufferLocked(dc.device.Get())) {
         auto stale = gState.staticSections.find(sectionKey);
         if (stale != gState.staticSections.end()) {
-            freeSectionRangeLocked(stale->second); gState.staticSections.erase(stale);
+            freeSectionRangeLocked(stale->second); gState.staticSections.erase(stale); gState.staticSectionCount.store(static_cast<uint32_t>(gState.staticSections.size()), std::memory_order_release);
         }
         return false;
     }
@@ -113,7 +114,7 @@ bool uploadStaticSection(uint64_t sectionKey, float ox, float oy, float oz, int 
     auto existing = gState.staticSections.find(sectionKey);
     if (existing != gState.staticSections.end()) {
         freeSectionRangeLocked(existing->second);
-        gState.staticSections.erase(existing);
+        gState.staticSections.erase(existing); gState.staticSectionCount.store(static_cast<uint32_t>(gState.staticSections.size()), std::memory_order_release);
     }
 
     int gpuOffset = allocFromFreeList(gState.staticFreeList, instanceCount, gState.staticUsedInstances);
@@ -149,25 +150,25 @@ bool uploadStaticSection(uint64_t sectionKey, float ox, float oy, float oz, int 
     }
 
     StaticSection sec{ sectionKey, ox, oy, oz, passMode, gpuOffset, instanceCount, maxIdx };
-    gState.staticSections[sectionKey] = sec; return true;
+    gState.staticSections[sectionKey] = sec; gState.staticSectionCount.store(static_cast<uint32_t>(gState.staticSections.size()), std::memory_order_release); return true;
 }
 
 void removeStaticSection(uint64_t sectionKey) {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     auto it = gState.staticSections.find(sectionKey);
     if (it == gState.staticSections.end()) return;
-    freeSectionRangeLocked(it->second); gState.staticSections.erase(it);
+    freeSectionRangeLocked(it->second); gState.staticSections.erase(it); gState.staticSectionCount.store(static_cast<uint32_t>(gState.staticSections.size()), std::memory_order_release);
 }
 
 void clearStaticSections() {
-    std::lock_guard<std::mutex> lock(gState.mutex);
+    TimedLockGuard lock(gState.mutex, kMtxEntities);
     for (const auto& kv : gState.staticSections) freeSectionRangeLocked(kv.second);
-    gState.staticSections.clear();
+    gState.staticSections.clear(); gState.staticSectionCount.store(0, std::memory_order_release);
 }
 
-int getStaticSectionCount() { std::lock_guard<std::mutex> lock(gState.mutex); return static_cast<int>(gState.staticSections.size()); }
+int getStaticSectionCount() { return static_cast<int>(gState.staticSectionCount.load(std::memory_order_acquire)); }
 int getStaticInstanceCount() {
-    std::lock_guard<std::mutex> lock(gState.mutex); int total = 0;
+    TimedLockGuard lock(gState.mutex, kMtxEntities); int total = 0;
     for (const auto& kv : gState.staticSections) total += kv.second.count;
     return total;
 }
@@ -175,7 +176,7 @@ int getStaticInstanceCount() {
 void renderStaticSections(CommandContext* ctx, double camX, double camY, double camZ,
                           Dx12Object* lightmapView, bool hasDepth, bool /*flipY*/,
                           int width, int height) {
-    if (!ctx || !ctx->commandList) return;
+    if (!ctx || !ctx->commandList || gState.staticSectionCount.load(std::memory_order_acquire) == 0) return;
 
     struct DrawItem {
         uint32_t gpuOffset;
@@ -196,27 +197,27 @@ void renderStaticSections(CommandContext* ctx, double camX, double camY, double 
     sDrawItems.clear();
 
     {
-        std::lock_guard<std::mutex> lock(gState.mutex);
+        TimedLockGuard lock(gState.mutex, kMtxEntities);
         if (!gState.ready || !gState.staticInstanceBuf || gState.staticSections.empty()) return;
         DeviceContext& dc = deviceContextForJni();
         if (!dc.device) return;
         ID3D12Device* dev = dc.device.Get();
 
+        const bool inPass = (ctx->inRenderPass != 0);
         syncCommandListGeneration(ctx);
-        ensureBootstrapUploadsLocked(ctx);
+        if (!inPass) ensureBootstrapUploadsLocked(ctx);
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
         markSlotUsed(slot);
 
-        if (!gState.pendingSkinTransitions.empty()) {
+        if (!inPass && !gState.pendingSkinTransitions.empty()) {
             D3D12_RESOURCE_BARRIER barriers[64];
             UINT bCount = 0;
             appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
             if (bCount > 0) list->ResourceBarrier(bCount, barriers);
         }
-        if (lightmapView && lightmapView->sourceTexture) {
+        if (!inPass && lightmapView && lightmapView->sourceTexture)
             transitionTextureTo(ctx, lightmapView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-        }
 
         const UINT passIdx = kStaticPassIdx;
         UINT base = frameDescBase(slot, passIdx);
@@ -266,7 +267,7 @@ void renderStaticSections(CommandContext* ctx, double camX, double camY, double 
             gState.indexState = kIndexArenaReadState;
             ++nb;
         }
-        if (nb > 0) list->ResourceBarrier(nb, b);
+        if (nb > 0 && !inPass) list->ResourceBarrier(nb, b);
 
         int revZ = (gState.lastFrameFlags & kFrameFlagReverseZ) ? 1 : 0;
         int depthIdx = hasDepth ? 1 : 0;

@@ -1,17 +1,20 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.GpuFormat;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.buffers.GpuFence;
-import com.mojang.blaze3d.pipeline.CompiledRenderPipeline;
-import com.mojang.blaze3d.systems.CommandEncoder;
-import com.mojang.blaze3d.systems.GpuSurface;
-import com.mojang.blaze3d.systems.SurfaceException;
-import com.mojang.blaze3d.textures.AddressMode;
-import com.mojang.blaze3d.textures.FilterMode;
-import com.mojang.blaze3d.textures.GpuSampler;
-import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.commands.GpuFence;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.device.GpuSurface;
+import com.mojang.renderpearl.api.device.SurfaceException;
+import com.mojang.renderpearl.api.pipeline.CompiledRenderPipeline;
+import com.mojang.renderpearl.api.textures.AddressMode;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.frontend.FrontendCommandEncoder;
+import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import java.nio.ByteBuffer;
 import java.util.OptionalDouble;
 import net.fabricmc.api.EnvType;
@@ -158,17 +161,25 @@ final class BackendSelfTest {
      * 时 compilePipeline 返回无效管线并记 error，这里再抛异常终止自检。
      */
     static void selfTestPipelines(Dx12Device device) {
+        if (com.mojang.blaze3d.systems.RenderSystem.tryGetDevice() == null) {
+            LOGGER.info("[dx12] Pipeline self-test skipped during createDevice (RenderSystem device not yet initialized)");
+            return;
+        }
+        GpuDevice frontend = new FrontendGpuDevice(device);
         String[] names = { "pipeline/gui", "pipeline/gui_textured" };
         for (String name : names) {
-            CompiledRenderPipeline pipeline = switch (name) {
-                case "pipeline/gui" -> device.precompilePipeline(
-                    RenderPipelines.GUI, BackendSelfTestShaders.EMBEDDED_SHADER_SOURCE);
-                default -> device.precompilePipeline(
-                    RenderPipelines.GUI_TEXTURED, BackendSelfTestShaders.EMBEDDED_SHADER_SOURCE);
+            var target = switch (name) {
+                case "pipeline/gui" -> RenderPipelines.GUI;
+                default -> RenderPipelines.GUI_TEXTURED;
             };
-            if (!pipeline.isValid()) {
+            CompiledRenderPipeline pipeline = frontend.compilePipeline(
+                target, BackendSelfTestShaders.EMBEDDED_SHADER_SOURCE, Runnable::run)
+                .join()
+                .finishCompile();
+            if (pipeline == null || pipeline.isClosed()) {
                 throw new IllegalStateException("native pipeline compile failed for " + name);
             }
+            pipeline.close();
         }
         LOGGER.info("[dx12] Pipeline self-test OK (GLSL->SPIR-V->HLSL->DXBC->PSO for core/gui + core/position_tex_color)");
     }
@@ -176,19 +187,13 @@ final class BackendSelfTest {
     /**
      * P5：创建 DXGI swapchain（绑定真实窗口 HWND）→ 配置 → acquire →
      * 用纯红色清空 Backbuffer → submit → present。
-     * 首帧会向 MC 真实窗口 present 一次红色，用于验证渲染链路是否打通。
-     * 随后回退不影响游戏（游戏有自己的 surface/lifecycle）。
-     *
-     * 注意：使用 Dx12GpuSurface 而非 GpuSurface 包装类，因为 clearToRed 走
-     * 非 blit 路径（null srcTex = ClearRenderTargetView），绕过了 hasBlittedTexture
-     * 标志，GpuSurface.present() 会因此抛出 IllegalStateException。
      */
     static void selfTestSurface(Dx12Device device, long window) throws SurfaceException {
         Dx12CommandEncoderBackend encoderBackend = new Dx12CommandEncoderBackend();
-        CommandEncoder encoder = new CommandEncoder(null, device, encoderBackend);
+        CommandEncoder encoder = new FrontendCommandEncoder(null, device, encoderBackend);
         Dx12GpuSurface dxSurface = null;
         try {
-            dxSurface = (Dx12GpuSurface) device.createSurface(window);
+            dxSurface = (Dx12GpuSurface) device.createSurface(window, () -> false);
             GpuSurface.PresentMode mode = GpuSurface.PresentMode.getSupportedVsyncMode(
                 dxSurface.supportedPresentModes(), false);
             dxSurface.configure(new GpuSurface.Configuration(640, 480, mode));

@@ -81,6 +81,38 @@ D3D12_PRIMITIVE_TOPOLOGY toPrimitiveTopology(int t) {
     }
 }
 
+static std::string rewriteSampleToSampleLevel0(const std::string& hlsl) {
+    const std::string needle = ".Sample(";
+    std::string out;
+    out.reserve(hlsl.size() + 128);
+    size_t pos = 0;
+    while (pos < hlsl.size()) {
+        size_t hit = hlsl.find(needle, pos);
+        if (hit == std::string::npos) {
+            out.append(hlsl, pos, std::string::npos);
+            break;
+        }
+        out.append(hlsl, pos, hit - pos);
+        out.append(".SampleLevel(");
+        size_t i = hit + needle.size();
+        int depth = 1;
+        while (i < hlsl.size() && depth > 0) {
+            char c = hlsl[i];
+            if (c == '(') ++depth;
+            else if (c == ')') --depth;
+            if (depth == 0) {
+                out.append(", 0.0f)");
+                ++i;
+                break;
+            }
+            out.push_back(c);
+            ++i;
+        }
+        pos = i;
+    }
+    return out;
+}
+
 bool compileShaderBytecode(const std::vector<uint8_t>& src, const char* stageName,
     const char* target, ComPtr<ID3DBlob>& out, std::string& err) {
     static const UINT sCompileFlags = []() {
@@ -94,6 +126,31 @@ bool compileShaderBytecode(const std::vector<uint8_t>& src, const char* stageNam
     HRESULT hr = psocache::compileShaderCached(
         reinterpret_cast<const char*>(src.data()), src.size(), stageName, nullptr, nullptr,
         "main", target, sCompileFlags, 0, &out, &errBlob);
+    if (FAILED(hr) && target && std::strcmp(target, "ps_5_1") == 0) {
+        std::string firstMsg;
+        if (errBlob && errBlob->GetBufferSize() > 0) {
+            firstMsg.assign(static_cast<const char*>(errBlob->GetBufferPointer()),
+                errBlob->GetBufferSize());
+        }
+        // FXC ps_5_1 rejects implicit-gradient .Sample() inside varying-iteration loops (X3570 + X3511).
+        if (firstMsg.find("X3570") != std::string::npos && firstMsg.find("X3511") != std::string::npos) {
+            std::string patched = rewriteSampleToSampleLevel0(
+                std::string(reinterpret_cast<const char*>(src.data()), src.size()));
+            ComPtr<ID3DBlob> retryErr;
+            HRESULT retryHr = psocache::compileShaderCached(
+                patched.data(), patched.size(), stageName, nullptr, nullptr,
+                "main", target, sCompileFlags, 0, &out, &retryErr);
+            if (SUCCEEDED(retryHr)) {
+                dbgLog("compileShaderBytecode: %s (%s) succeeded via SampleLevel(0) fallback for X3570/X3511",
+                    stageName ? stageName : "?", target);
+                return true;
+            }
+            if (retryErr && retryErr->GetBufferSize() > 0) {
+                errBlob = std::move(retryErr);
+                hr = retryHr;
+            }
+        }
+    }
     if (FAILED(hr)) {
         std::string msg;
         if (errBlob && errBlob->GetBufferSize() > 0) {
@@ -102,7 +159,24 @@ bool compileShaderBytecode(const std::vector<uint8_t>& src, const char* stageNam
         }
         err = std::string("D3DCompile(") + target + ") hr=0x" + hrText(hr)
             + (msg.empty() ? "" : "\n" + msg);
-        std::fprintf(stderr, "[dx12] COMPILE FAIL %s\n%s\n", target, msg.c_str());
+        dbgLog("COMPILE FAIL %s (%s): hr=0x%s\n%s",
+            stageName ? stageName : "?", target ? target : "?",
+            hrText(hr).c_str(), msg.c_str());
+        if (const char* lp = std::strchr(msg.c_str(), '(')) {
+            int errLine = std::atoi(lp + 1);
+            if (errLine > 0) {
+                std::string s(reinterpret_cast<const char*>(src.data()), src.size());
+                int cur = 1, lo = errLine - 10, hi = errLine + 12;
+                size_t p = 0;
+                while (p < s.size() && cur <= hi) {
+                    size_t nl = s.find('\n', p);
+                    if (nl == std::string::npos) nl = s.size();
+                    if (cur >= lo) dbgLog("  %4d: %.*s", cur, (int)(nl - p), s.data() + p);
+                    p = nl + 1;
+                    ++cur;
+                }
+            }
+        }
         return false;
     }
     return true;

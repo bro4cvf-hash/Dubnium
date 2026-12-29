@@ -1,19 +1,19 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import java.util.function.Consumer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
 /**
- * 3-slot UPLOAD ring buffer for {@link Dx12TransientMemory#allocateGpuMapped},
- * mirroring {@code MappableRingBuffer} rotation with dynamic PoT resize hysteresis.
+ * 4-slot UPLOAD ring buffer for {@link Dx12TransientMemory#allocateGpuMapped},
+ * matching native {@code kCommandRingSize = 4} with dynamic PoT resize hysteresis.
  */
 @Environment(EnvType.CLIENT)
 final class TransientMemoryUboRing {
-    /** allocateGpuMapped ring buffer 路数（镜像 MappableRingBuffer.BUFFER_COUNT=3）。 */
-    static final int UBO_RING_COUNT = 3;
+    /** allocateGpuMapped ring buffer 路数（对齐 native kCommandRingSize=4，防止 4 帧飞行覆盖）。 */
+    static final int UBO_RING_COUNT = 4;
     /** 仅 buffer-to-buffer 上传使用的最小对齐（D3D12 CBV 要求 256B）。 */
     static final long UNIFORM_BLOCK_ALIGNMENT = 256L;
 
@@ -29,7 +29,7 @@ final class TransientMemoryUboRing {
     private long uboRingOffset = 0L;
 
     TransientMemoryUboRing() {
-        // 预分配 3 路 UPLOAD 缓冲（同 MappableRingBuffer 构造时的 3 个 buffer）
+        // 预分配 4 路 UPLOAD 缓冲（对齐 native kCommandRingSize=4）
         // 由 Dx12TransientMemory 自身持有，仅在 close() 或被更大缓冲替换延迟释放时 close。
         long initialUboCapacity = uboRingSizer.currentCapacity();
         for (int i = 0; i < UBO_RING_COUNT; i++) {
@@ -54,7 +54,7 @@ final class TransientMemoryUboRing {
         }
         long alignedOffset = roundUpSafe(uboRingOffset, align);
         if (alignedOffset > slotCap || size > slotCap - alignedOffset) {
-            // 每帧独占 1 路 ring（3 路 > FRAMES_IN_FLIGHT=2），不可在帧内推进 uboRingIdx，
+            // 每帧独占 1 路 ring（4 路 == kCommandRingSize），不可在帧内推进 uboRingIdx，
             // 否则下一帧 rotate() 会提前复用仍在 GPU 上飞行的路；超出时回退独立 frame 登记缓冲。
             recordUboBytes(size);
             Dx12GpuBuffer overflow = new Dx12GpuBuffer(

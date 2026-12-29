@@ -7,6 +7,7 @@ import com.xgdt.dx12.config.Dx12Config;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Coerce;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -20,7 +21,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(targets = "xaero.common.minimap.render.MinimapRenderer")
 public abstract class XaeroCompatMixin {
     @Inject(method = "renderMinimap", at = @At("HEAD"), remap = false, require = 0)
-    private void gl4dx12$onRenderMinimapHead(CallbackInfo ci) {
+    private void gl4dx12$onRenderMinimapHead(
+        @Coerce Object session,
+        @Coerce Object processor,
+        int x, int y, int width, int height,
+        double scale, float alpha, int radarLimit, float partialTicks,
+        @Coerce Object bufferProvider,
+        CallbackInfo ci
+    ) {
         if (!Dx12Config.getInstance().isModCompatXaero()) {
             return;
         }
@@ -30,7 +38,14 @@ public abstract class XaeroCompatMixin {
     }
 
     @Inject(method = "renderMinimap", at = @At("RETURN"), remap = false, require = 0)
-    private void gl4dx12$onRenderMinimapReturn(CallbackInfo ci) {
+    private void gl4dx12$onRenderMinimapReturn(
+        @Coerce Object session,
+        @Coerce Object processor,
+        int x, int y, int width, int height,
+        double scale, float alpha, int radarLimit, float partialTicks,
+        @Coerce Object bufferProvider,
+        CallbackInfo ci
+    ) {
         if (!Dx12Config.getInstance().isModCompatXaero()) {
             return;
         }

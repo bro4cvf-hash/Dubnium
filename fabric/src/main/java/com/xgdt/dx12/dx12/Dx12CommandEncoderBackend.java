@@ -1,15 +1,15 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.buffers.GpuFence;
-import com.mojang.blaze3d.systems.CommandEncoderBackend;
-import com.mojang.blaze3d.systems.GpuQueryPool;
-import com.mojang.blaze3d.systems.RenderPass;
-import com.mojang.blaze3d.systems.RenderPassBackend;
-import com.mojang.blaze3d.systems.RenderPassDescriptor;
-import com.mojang.blaze3d.systems.TransientMemory;
-import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.GpuFence;
+import com.mojang.renderpearl.backend.api.CommandEncoderBackend;
+import com.mojang.renderpearl.api.commands.GpuQueryPool;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.backend.api.RenderPassBackend;
+import com.mojang.renderpearl.api.commands.RenderPassDescriptor;
+import com.mojang.renderpearl.api.buffers.TransientMemory;
+import com.mojang.renderpearl.api.textures.GpuTexture;
 import java.nio.ByteBuffer;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
@@ -99,6 +99,9 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
 
     public boolean dx12HasActiveRenderPass() {
         return this.currentRenderPass != null;
+    }
+    public void dx12InvalidateActivePassState() {
+        if (this.currentRenderPass != null) this.currentRenderPass.invalidateCachedState(); else this.invalidatePipelineCache();
     }
 
     /** Invalidates cross-pass PSO and IA (VB/IB) caches (called after list reset/submit/end/ExecuteBundle). */
@@ -243,7 +246,7 @@ public class Dx12CommandEncoderBackend implements CommandEncoderBackend {
     @Override
     public void clearColorAndDepthTextures(GpuTexture colorTexture, Vector4fc clearColor,
         GpuTexture depthTexture, double clearDepth, int regionX, int regionY,
-        int regionWidth, int regionHeight) {
+        int regionWidth, int regionHeight, int mipLevel) {
         CommandEncoderOps.clearColorAndDepthRegion(this, this.stateCache, colorTexture, clearColor,
             depthTexture, clearDepth, regionX, regionY, regionWidth, regionHeight);
     }

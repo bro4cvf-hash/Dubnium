@@ -1,15 +1,14 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.GLFWErrorCapture;
-import com.mojang.blaze3d.shaders.GpuDebugOptions;
-import com.mojang.blaze3d.shaders.ShaderSource;
-import com.mojang.blaze3d.systems.BackendCreationException;
-import com.mojang.blaze3d.systems.GpuBackend;
-import com.mojang.blaze3d.systems.GpuDevice;
+import com.mojang.renderpearl.api.device.BackendCreationException;
+import com.mojang.renderpearl.api.device.GpuBackend;
+import com.mojang.renderpearl.api.device.GpuDebugOptions;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.frontend.FrontendGpuDevice;
 import com.xgdt.dx12.config.Dx12Config;
-import java.util.Locale;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
+import org.lwjgl.sdl.SDLVideo;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -31,6 +30,7 @@ import org.slf4j.LoggerFactory;
 public class Dx12Backend implements GpuBackend {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
     private static volatile boolean reflexActive;
+    private long lastSdlWindow;
 
     public static boolean isReflexActive() {
         return reflexActive;
@@ -42,57 +42,44 @@ public class Dx12Backend implements GpuBackend {
     }
 
     @Override
-    public void setWindowHints() {
-        // DX12 needs no GLFW window hints (Vulkan sets NO_API; GL sets its context hints).
+    public void loadLibrary() throws BackendCreationException {
+        // Native library dx12_mc.dll is loaded lazily via Dx12Native static initializer.
     }
 
     @Override
-    public void handleWindowCreationErrors(GLFWErrorCapture.Error error) throws BackendCreationException {
-        if (error != null) {
-            throw new BackendCreationException(
-                String.format(Locale.ROOT, "GLFW_ERROR: 0x%X", error.error()),
-                BackendCreationException.Reason.GLFW_ERROR);
-        }
-        throw new BackendCreationException(
-            "Failed to create window for DX12", BackendCreationException.Reason.GLFW_ERROR);
+    public void unloadLibrary() {
+        // No-op: JVM owns loaded native library lifetime.
     }
 
     @Override
-    public GpuDevice createDevice(long window, ShaderSource defaultShaderSource,
-        GpuDebugOptions debugOptions, Runnable criticalShaderLoader) throws BackendCreationException {
-        // P6: createDevice returns a real, live GpuDevice. The game then drives
-        // the full vanilla render flow through our backend (RenderSystem
-        // initRenderer, surface, per-frame render passes, present) with no
-        // GL/Vulkan fallback. Self-tests run against the live device; only a
-        // failure closes it and rethrows so the game can fall back.
+    public long createWindow(String title, int width, int height, long flags) {
+        long handle = SDLVideo.SDL_CreateWindow(title, width, height, flags);
+        this.lastSdlWindow = handle;
+        return handle;
+    }
+
+    @Override
+    public GpuDevice createDevice(GpuDebugOptions debugOptions) throws BackendCreationException {
         try {
-            Dx12Device device = new Dx12Device(defaultShaderSource);
+            Dx12Device device = new Dx12Device();
             try {
                 BackendSelfTest.selfTestJavaResources(device);
                 BackendSelfTest.selfTestCommandLayer(device);
                 BackendSelfTest.selfTestPipelines(device);
-                BackendSelfTest.selfTestSurface(device, window);
+                if (this.lastSdlWindow != 0L) {
+                    BackendSelfTest.selfTestSurface(device, this.lastSdlWindow);
+                }
             } catch (Throwable t) {
                 device.close();
                 throw t;
             }
-            // P6 诊断：自测阶段用嵌入 GLSL 填充了 pipeline cache，且 DIAG 绿色覆盖已生效。
-            // 必须在返回给游戏前清除，否则 getOrCompilePipeline 会命中自测缓存条目，
-            // 导致真实游戏 shader 从未被编译，屏幕显示的是自测阶段的嵌入 shader 输出（紫色）。
-            device.clearPipelineCache();
-            // 设备就绪后把配置里的上采样参数推送到原生 blit 管线。
             pushUpscaleParams();
-            // 同上，把帧生成参数推送到原生渲染线程。
             pushFrameGenParams();
-            // NGX（DLSS）：有 App ID 才会真正初始化，否则原生侧只记一条日志。
             pushNgxConfig();
-            // DLSS 超分/帧生成配置（必须在 NGX 初始化之后推送）。
             pushDlssConfig();
-            // XeSS 超分配置（与 DLSS 超分互斥，原生侧优先 DLSS）。
             pushXessConfig();
-            // Reflex AntiLag 低延迟帧对齐配置。
             pushReflexConfig();
-            return new GpuDevice(device, criticalShaderLoader);
+            return new FrontendGpuDevice(device);
         } catch (Throwable t) {
             LOGGER.error("[dx12] D3D12 self-test failed", t);
             throw new BackendCreationException(

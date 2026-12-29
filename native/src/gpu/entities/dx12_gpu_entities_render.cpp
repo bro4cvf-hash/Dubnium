@@ -43,27 +43,64 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
     D3D12_GPU_DESCRIPTOR_HANDLE frameDescGpu{};
     D3D12_GPU_DESCRIPTOR_HANDLE bindlessDescGpu{};
 
-    int instBase = 0;
-    int nSmall = 0, nMed0 = 0, nMed1 = 0, nMed2 = 0, nLarge = 0;
+    int instBase = 0, nZero = 0, nSmall = 0, nMed0 = 0, nMed1 = 0, nMed2 = 0, nLarge = 0;
     uint32_t maxSmallIdx = 0, maxMed0Idx = 0, maxMed1Idx = 0, maxMed2Idx = 0;
     uint64_t indirectByteOffset = 0;
 
+    // Classify (and partition mixed batches) outside gState.mutex on caller's instances array.
+    auto classify = [&](int cnt) {
+        nSmall = nMed0 = nMed1 = nMed2 = nLarge = nZero = 0;
+        maxSmallIdx = maxMed0Idx = maxMed1Idx = maxMed2Idx = 0;
+        for (int i = 0; i < cnt; ++i) {
+            uint32_t ic = instances[i].indexCount;
+            if (ic == 0) ++nZero;
+            else if (ic <= kPullCubeIndices) { ++nSmall; if (ic > maxSmallIdx) maxSmallIdx = ic; }
+            else if (ic <= kPullMed0Indices) { ++nMed0; if (ic > maxMed0Idx) maxMed0Idx = ic; }
+            else if (ic <= kPullMed1Indices) { ++nMed1; if (ic > maxMed1Idx) maxMed1Idx = ic; }
+            else if (ic <= kPullMaxIndices) { ++nMed2; if (ic > maxMed2Idx) maxMed2Idx = ic; }
+            else ++nLarge;
+        }
+    };
+    static thread_local std::vector<GpuEntityPartInstance> sScratch;
+    auto partition = [&](int cnt, int total) {
+        sScratch.resize(static_cast<size_t>(total));
+        GpuEntityPartInstance* sc = sScratch.data();
+        int wS = 0, w0 = nSmall, w1 = w0 + nMed0, w2 = w1 + nMed1, wL = w2 + nMed2;
+        for (int i = 0; i < cnt; ++i) {
+            uint32_t ic = instances[i].indexCount;
+            if (ic == 0) continue;
+            if (ic <= kPullCubeIndices) sc[wS++] = instances[i];
+            else if (ic <= kPullMed0Indices) sc[w0++] = instances[i];
+            else if (ic <= kPullMed1Indices) sc[w1++] = instances[i];
+            else if (ic <= kPullMaxIndices) sc[w2++] = instances[i];
+            else sc[wL++] = instances[i];
+        }
+    };
+    classify(instanceCount);
+    int nTotal = nSmall + nMed0 + nMed1 + nMed2 + nLarge;
+    if (nTotal == 0) return;
+    bool isHomogeneous = (nZero == 0) && (nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal || nMed2 == nTotal || nLarge == nTotal);
+    if (!isHomogeneous) partition(instanceCount, nTotal);
+
     {
-        std::lock_guard<std::mutex> lock(gState.mutex);
+        TimedLockGuard lock(gState.mutex, kMtxEntities);
         if (!gState.ready) return;
 
         DeviceContext& dc = deviceContextForJni();
         if (!dc.device) return;
         ID3D12Device* dev = dc.device.Get();
 
+        const bool inPass = (ctx->inRenderPass != 0);
         syncCommandListGeneration(ctx);
-        ensureBootstrapUploadsLocked(ctx);
+        if (!inPass) {
+            ensureBootstrapUploadsLocked(ctx);
+        }
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
         markSlotUsed(slot);
 
         // Safe fallback if a skin was registered after flushMeshUploads(ctx).
-        if (!gState.pendingSkinTransitions.empty()) {
+        if (!inPass && !gState.pendingSkinTransitions.empty()) {
             D3D12_RESOURCE_BARRIER barriers[64];
             UINT bCount = 0;
             appendPendingSkinTransitionsLocked(ctx, barriers, bCount, 64);
@@ -72,7 +109,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
             }
         }
 
-        if (lightmapView && lightmapView->sourceTexture) {
+        if (!inPass && lightmapView && lightmapView->sourceTexture) {
             transitionTextureTo(ctx, lightmapView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
 
@@ -84,78 +121,20 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         gState.frameDescCursor[slot] = passIdx + 1;
 
         int remaining = gState.maxInstances - gState.partInstanceCursor[slot];
-        if (remaining <= 0) {
-            setErr("partInstanceRing exhausted for frame slot");
-            return;
+        if (remaining <= 0) { setErr("partInstanceRing exhausted for frame slot"); return; }
+        if (instanceCount > remaining) {
+            classify(remaining);
+            nTotal = nSmall + nMed0 + nMed1 + nMed2 + nLarge;
+            if (nTotal == 0) return;
+            isHomogeneous = (nZero == 0) && (nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal || nMed2 == nTotal || nLarge == nTotal);
+            if (!isHomogeneous) partition(remaining, nTotal);
         }
-        int count = std::min(instanceCount, remaining);
-
-        // 1. Classify into 5 buckets: small (<=36), med0 (<=64), med1 (<=128), med2 (<=256), large (>256).
-        int nZero = 0;
-        for (int i = 0; i < count; ++i) {
-            uint32_t ic = instances[i].indexCount;
-            if (ic == 0) {
-                ++nZero;
-            } else if (ic <= kPullCubeIndices) {
-                ++nSmall;
-                if (ic > maxSmallIdx) maxSmallIdx = ic;
-            } else if (ic <= kPullMed0Indices) {
-                ++nMed0;
-                if (ic > maxMed0Idx) maxMed0Idx = ic;
-            } else if (ic <= kPullMed1Indices) {
-                ++nMed1;
-                if (ic > maxMed1Idx) maxMed1Idx = ic;
-            } else if (ic <= kPullMaxIndices) {
-                ++nMed2;
-                if (ic > maxMed2Idx) maxMed2Idx = ic;
-            } else {
-                ++nLarge;
-            }
-        }
-
-        const int nPull = nSmall + nMed0 + nMed1 + nMed2;
-        const int nTotal = nPull + nLarge;
-        if (nTotal == 0) return;
 
         instBase = gState.partInstanceCursor[slot];
         gState.partInstanceCursor[slot] += nTotal;
         GpuEntityPartInstance* instDst = gState.partInstancePtr[slot] + instBase;
-
-        // 2. Upload instances sequentially to write-combined UPLOAD memory.
-        const bool isHomogeneous = (nZero == 0) && (
-            nSmall == nTotal || nMed0 == nTotal || nMed1 == nTotal ||
-            nMed2 == nTotal || nLarge == nTotal);
-
-        if (isHomogeneous) {
-            std::memcpy(instDst, instances, static_cast<size_t>(nTotal) * sizeof(GpuEntityPartInstance));
-        } else {
-            // Partition in cached CPU scratch memory first to avoid write-combined thrashing.
-            gState.scratchInstances.resize(static_cast<size_t>(nTotal));
-            GpuEntityPartInstance* scratch = gState.scratchInstances.data();
-
-            int wSmall = 0;
-            int wMed0  = nSmall;
-            int wMed1  = wMed0 + nMed0;
-            int wMed2  = wMed1 + nMed1;
-            int wLarge = wMed2 + nMed2;
-
-            for (int i = 0; i < count; ++i) {
-                uint32_t ic = instances[i].indexCount;
-                if (ic == 0) continue;
-                if (ic <= kPullCubeIndices) {
-                    scratch[wSmall++] = instances[i];
-                } else if (ic <= kPullMed0Indices) {
-                    scratch[wMed0++] = instances[i];
-                } else if (ic <= kPullMed1Indices) {
-                    scratch[wMed1++] = instances[i];
-                } else if (ic <= kPullMaxIndices) {
-                    scratch[wMed2++] = instances[i];
-                } else {
-                    scratch[wLarge++] = instances[i];
-                }
-            }
-            std::memcpy(instDst, scratch, static_cast<size_t>(nTotal) * sizeof(GpuEntityPartInstance));
-        }
+        const GpuEntityPartInstance* src = isHomogeneous ? instances : sScratch.data();
+        std::memcpy(instDst, src, static_cast<size_t>(nTotal) * sizeof(GpuEntityPartInstance));
 
         // 3. Populate a disjoint per-pass descriptor block so earlier passes keep their lightmap SRV.
         // Cache CPU handle per (slot, passIdx) to skip redundant CopyDescriptorsSimple.
@@ -175,7 +154,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
         }
 
         // 4. Transition arenas once to combined read states (batched; zero barriers between nPull and nLarge).
-        {
+        if (!inPass) {
             D3D12_RESOURCE_BARRIER arenaBarriers[2] = {};
             UINT abCount = 0;
             if (gState.vertexArena && gState.vertexState != kVertexArenaReadState) {
@@ -214,9 +193,7 @@ void renderPartsWindow(CommandContext* ctx, int passMode,
 
                 GpuEntityDrawCmd* cmdDst = gState.indirectArgPtr[slot] + cmdBase;
                 int largeLocalStart = nSmall + nMed0 + nMed1 + nMed2;
-                const GpuEntityPartInstance* srcLarge = isHomogeneous
-                    ? instances + largeLocalStart
-                    : gState.scratchInstances.data() + largeLocalStart;
+                const GpuEntityPartInstance* srcLarge = src + largeLocalStart;
                 for (int i = 0; i < nLarge; ++i) {
                     const GpuEntityPartInstance& inst = srcLarge[i];
                     GpuEntityDrawCmd& cmd = cmdDst[i];

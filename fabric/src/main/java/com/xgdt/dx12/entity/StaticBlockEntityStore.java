@@ -28,10 +28,10 @@ final class StaticBlockEntityStore {
 
     private int storeEpoch = 1;
 
-    int size() { return this.entries.size(); }
-    int getChunkCount() { return this.chunkIndex.size(); }
-    int getSectionCount() { return this.sectionBatches.size(); }
-    int getStoreEpoch() { return this.storeEpoch; }
+    int size() { return this.entries.size(); } int getChunkCount() { return this.chunkIndex.size(); }
+    int getSectionCount() { return this.sectionBatches.size(); } int getStoreEpoch() { return this.storeEpoch; }
+    StaticBlockEntitySectionBatch getSectionBatch(long key) { return this.sectionBatches.get(key); }
+    void invalidateSectionSkipForChunk(int cx, int cz) { for (StaticBlockEntitySectionBatch b : this.sectionBatches.values()) if ((b.ox >> 4) == cx && (b.oz >> 4) == cz) b.skipState.invalidate(); }
 
     StaticBlockEntityCache.CachedEntry getMatching(
             long posKey, Object blockState, int lightPacked, boolean xmasFlag, int epoch, long frameSerial) {
@@ -140,6 +140,8 @@ final class StaticBlockEntityStore {
         }
         if (!this.sectionBatches.isEmpty()) {
             GpuEntityManager.getInstance().clearStaticSections();
+        } else {
+            GpuBePalette.getInstance().clear();
         }
         this.sectionBatches.clear();
     }

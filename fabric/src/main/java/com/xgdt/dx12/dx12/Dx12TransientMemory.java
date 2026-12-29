@@ -1,8 +1,8 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.systems.TransientMemory;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.TransientMemory;
 import java.nio.ByteBuffer;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -35,7 +35,7 @@ import net.fabricmc.api.Environment;
  */
 @Environment(EnvType.CLIENT)
 public class Dx12TransientMemory implements TransientMemory {
-    static final int FRAMES_IN_FLIGHT = 2;
+    static final int FRAMES_IN_FLIGHT = 4;
 
     /**
      * 纯 Java 动态 PoT 扩容/滞后缩容尺寸器（供 {@link Dx12TransientMemory} 和单元测试共用，

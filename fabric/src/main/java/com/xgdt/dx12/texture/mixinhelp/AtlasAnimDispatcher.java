@@ -1,6 +1,6 @@
 package com.xgdt.dx12.texture.mixinhelp;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;

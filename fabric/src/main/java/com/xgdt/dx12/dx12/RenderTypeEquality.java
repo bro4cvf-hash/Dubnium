@@ -36,7 +36,6 @@ public final class RenderTypeEquality implements Hash.Strategy<PreparedRenderTyp
         int h = System.identityHashCode(o.pipeline());
         h = 31 * h + Objects.hashCode(o.scissorState());
         h = 31 * h + Objects.hashCode(o.dynamicTransforms());
-        h = 31 * h + Objects.hashCode(o.outputTarget());
         h = 31 * h + Objects.hashCode(o.textures());
         return h;
     }
@@ -52,7 +51,6 @@ public final class RenderTypeEquality implements Hash.Strategy<PreparedRenderTyp
         return a.pipeline() == b.pipeline()
             && Objects.equals(a.scissorState(), b.scissorState())
             && Objects.equals(a.dynamicTransforms(), b.dynamicTransforms())
-            && Objects.equals(a.outputTarget(), b.outputTarget())
             && Objects.equals(a.textures(), b.textures());
     }
 }

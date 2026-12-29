@@ -1,11 +1,12 @@
 package com.xgdt.dx12.mixin;
 
-import net.minecraft.client.renderer.DynamicUniformStorage;
+import net.minecraft.client.renderer.DynamicGpuDataStorageMapped;
+import net.minecraft.client.renderer.DynamicGpuDataStorageNonMapped;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
-@Mixin(DynamicUniformStorage.class)
+@Mixin({DynamicGpuDataStorageMapped.class, DynamicGpuDataStorageNonMapped.class})
 public abstract class DynamicUniformStorageMixin {
     private static final int MIN_INITIAL_CAPACITY = 128;
 
@@ -13,7 +14,7 @@ public abstract class DynamicUniformStorageMixin {
         method = "<init>",
         at = @At("HEAD"),
         argsOnly = true,
-        ordinal = 1,
+        ordinal = 2,
         remap = false
     )
     private static int dx12$bumpInitialCapacity(int initialCapacity) {

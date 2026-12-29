@@ -1,7 +1,7 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.GpuFormat;
-import com.mojang.blaze3d.textures.GpuTexture;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.backend.common.BaseGpuTexture;
 import com.xgdt.dx12.texture.GpuAnimTexConfig;
 import java.util.Locale;
 import net.fabricmc.api.EnvType;
@@ -14,7 +14,7 @@ import net.fabricmc.api.Environment;
  * committed D3D12 texture resource and returns a handle ({@code Dx12Object*}).
  */
 @Environment(EnvType.CLIENT)
-public class Dx12GpuTexture extends GpuTexture {
+public class Dx12GpuTexture extends BaseGpuTexture {
     /** P68/GPU anim tex: custom native usage bit for D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS. */
     private static final int USAGE_UAV = 32;
     private static final int USAGE_CUBEMAP = 16;

@@ -1,7 +1,7 @@
 package com.xgdt.dx12.gui.mixinhelp;
 
 import com.mojang.blaze3d.ProjectionType;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
@@ -255,9 +255,15 @@ public final class GpuUiFrameHelper {
     }
 
     public void onRenderReturn() {
+        GpuUiTextManager manager = GpuUiTextManager.getInstance();
         if (this.gpuQuadTotal > 0 || this.captureActive) {
-            GpuUiTextManager.getInstance().clearUiQuadsOnly();
+            manager.clearUiQuadsOnly();
             resetFrameState();
+        }
+        // Always close the combined world-text + HUD frame so skipped/early-return draws
+        // cannot leave inFrame=true and stall native frameSlot rotation across frames.
+        if (manager.isInFrame()) {
+            manager.endHudFrame();
         }
     }
 

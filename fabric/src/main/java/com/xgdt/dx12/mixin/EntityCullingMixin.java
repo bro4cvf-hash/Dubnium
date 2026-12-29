@@ -23,6 +23,7 @@ public class EntityCullingMixin {
         double camX,
         double camY,
         double camZ,
+        float partialTick,
         CallbackInfoReturnable<Boolean> cir
     ) {
         if (!cir.getReturnValueZ()) {

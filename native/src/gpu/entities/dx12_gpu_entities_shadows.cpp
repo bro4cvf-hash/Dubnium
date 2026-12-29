@@ -33,8 +33,11 @@ void renderShadows(CommandContext* ctx,
         if (!dc.device) return;
         ID3D12Device* dev = dc.device.Get();
 
+        const bool inPass = (ctx->inRenderPass != 0);
         syncCommandListGeneration(ctx);
-        ensureBootstrapUploadsLocked(ctx);
+        if (!inPass) {
+            ensureBootstrapUploadsLocked(ctx);
+        }
 
         UINT slot = ctx->currentListSlot % kFrameSlots;
         markSlotUsed(slot);
@@ -59,12 +62,14 @@ void renderShadows(CommandContext* ctx,
         std::memcpy(gState.shadowInstancePtr[slot] + shadowBase, shadows,
             static_cast<size_t>(count) * sizeof(GpuShadowInstance));
 
-        if (shadowTexView && shadowTexView->sourceTexture) {
+        if (!inPass && shadowTexView && shadowTexView->sourceTexture) {
             transitionTextureTo(ctx, shadowTexView->sourceTexture, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
 
-        transitionRes(list, gState.shadowIndexBuf.Get(), gState.shadowIdxState,
-            D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        if (!inPass) {
+            transitionRes(list, gState.shadowIndexBuf.Get(), gState.shadowIdxState,
+                D3D12_RESOURCE_STATE_INDEX_BUFFER);
+        }
 
         UINT base = frameDescBase(slot, passIdx);
         const uint64_t shadowTexKey = (shadowTexView && shadowTexView->cpuHandle.ptr != 0)

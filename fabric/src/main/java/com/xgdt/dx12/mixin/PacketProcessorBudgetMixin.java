@@ -70,13 +70,13 @@ public abstract class PacketProcessorBudgetMixin {
             return true;
         }
         int count = this.dx12_pktCounter++;
-        if (!this.dx12_slowMode && count != 0 && (count & 7) != 0) {
+        if (!this.dx12_slowMode && count != 0 && (count & PacketBudget.CHECK_MASK) != 0) {
             return false;
         }
         long now = System.nanoTime();
         if (!this.dx12_slowMode && count != 0) {
             long elapsed = now - this.dx12_lastCheckNs;
-            if (PacketBudget.isSlowPacket(elapsed >> 3) || elapsed >= (budget.budgetNs() >> 2)) {
+            if (PacketBudget.isSlowPacket(elapsed >> PacketBudget.CHECK_SHIFT) || elapsed >= (budget.budgetNs() >> 2)) {
                 this.dx12_slowMode = true;
             }
         }

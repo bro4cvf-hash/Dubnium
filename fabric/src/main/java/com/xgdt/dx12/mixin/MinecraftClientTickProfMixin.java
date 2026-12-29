@@ -63,8 +63,8 @@ public class MinecraftClientTickProfMixin {
             BlockEntityTickSlicer.clearShared();
             AnimateTickSlicer.clearShared();
             AtlasAnimDispatcher.clearPendingStaggered();
-            if (this.particleEngine != null) {
-                ((ParticleTickSlicer.SlicedEngine) this.particleEngine).dx12_clearParticleSlices();
+            if (this.particleEngine instanceof ParticleTickSlicer.SlicedEngine sliced) {
+                sliced.dx12_clearParticleSlices();
             }
             return;
         }
@@ -77,7 +77,7 @@ public class MinecraftClientTickProfMixin {
         boolean beActive = BlockEntityTickSlicer.ENABLED && BlockEntityTickSlicer.DEFAULT_SLICES > 1;
         boolean animActive = normalLevel && AnimateTickSlicer.ENABLED && AnimateTickSlicer.DEFAULT_SLICES > 1;
         boolean ptActive = normalLevel && ParticleTickSlicer.ENABLED && ParticleTickSlicer.DEFAULT_SLICES > 1
-                && this.particleEngine != null;
+                && this.particleEngine instanceof ParticleTickSlicer.SlicedEngine;
         if (!entActive && !beActive && !animActive && !ptActive) {
             return;
         }
@@ -267,21 +267,6 @@ public class MinecraftClientTickProfMixin {
             textureManager.tick();
         } finally {
             Dx12RenderProf.end(Dx12RenderProf.ANIM_TEXTURES);
-        }
-    }
-
-    @Redirect(
-        method = "tick()V",
-        at = @At(
-            value = "INVOKE",
-            target = "Lnet/minecraft/client/particle/ParticleEngine;tick()V"),
-        remap = false)
-    private void dx12_profTickParticles(ParticleEngine engine) {
-        Dx12RenderProf.begin(Dx12RenderProf.TICK_PARTICLES);
-        try {
-            engine.tick();
-        } finally {
-            Dx12RenderProf.end(Dx12RenderProf.TICK_PARTICLES);
         }
     }
 

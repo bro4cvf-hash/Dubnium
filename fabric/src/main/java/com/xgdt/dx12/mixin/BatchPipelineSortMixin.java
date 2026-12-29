@@ -1,11 +1,13 @@
 package com.xgdt.dx12.mixin;
 
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.xgdt.dx12.dx12.BatchOrder;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.List;
 import net.minecraft.client.renderer.feature.FeatureFrameContext;
 import net.minecraft.client.renderer.feature.RenderTypeFeatureRenderer;
+import net.minecraft.client.renderer.oit.OitStage;
 import net.minecraft.client.renderer.rendertype.PreparedRenderType;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -55,13 +57,15 @@ public abstract class BatchPipelineSortMixin {
     }
 
     @Inject(
-        method = "executeGroup(Lnet/minecraft/client/renderer/feature/FeatureFrameContext;ILjava/util/List;Z)V",
+        method = "executeGroup(Lnet/minecraft/client/renderer/feature/FeatureFrameContext;Lnet/minecraft/client/renderer/oit/OitStage;Lcom/mojang/renderpearl/api/commands/RenderPass;ILjava/util/List;Z)V",
         at = @At("HEAD"),
         remap = false
     )
     @SuppressWarnings("unchecked")
     private void dx12$sortOpaqueBatchByPipeline(
         FeatureFrameContext context,
+        OitStage oitStage,
+        RenderPass renderPass,
         int groupIndex,
         List<?> submits,
         boolean sorted,

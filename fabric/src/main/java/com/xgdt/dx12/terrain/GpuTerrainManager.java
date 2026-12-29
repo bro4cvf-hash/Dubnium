@@ -195,9 +195,18 @@ public final class GpuTerrainManager {
             long cmdCtx, org.joml.Matrix4fc viewProj, double camX, double camY, double camZ,
             float nearPlane, float farPlane, float fogR, float fogG, float fogB, float fogA,
             float fogStart, float fogEnd, long depthTexHandle, boolean flipY, int width, int height) {
+        return flushAndCull(cmdCtx, viewProj, camX, camY, camZ, nearPlane, farPlane,
+                fogR, fogG, fogB, fogA, fogStart, fogEnd, depthTexHandle, flipY, width, height, true);
+    }
+
+    public boolean flushAndCull(
+            long cmdCtx, org.joml.Matrix4fc viewProj, double camX, double camY, double camZ,
+            float nearPlane, float farPlane, float fogR, float fogG, float fogB, float fogA,
+            float fogStart, float fogEnd, long depthTexHandle, boolean flipY, int width, int height,
+            boolean allowTwoPhase) {
         return GpuTerrainCullRenderer.flushAndCull(this, state, fadeController, uniforms,
                 cmdCtx, viewProj, camX, camY, camZ, nearPlane, farPlane,
-                fogR, fogG, fogB, fogA, fogStart, fogEnd, depthTexHandle, flipY, width, height);
+                fogR, fogG, fogB, fogA, fogStart, fogEnd, depthTexHandle, flipY, width, height, allowTwoPhase);
     }
 
     public void renderPass(long cmdCtx, int pass, long atlasViewHandle, long lightmapViewHandle,

@@ -1,7 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -10,6 +10,7 @@ import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import com.xgdt.dx12.entity.GpuEntityConfig;
 import com.xgdt.dx12.entity.GpuEntityManager;
+import com.xgdt.dx12.entity.GpuEntityPrePass;
 import java.util.Collection;
 import java.util.function.Predicate;
 import net.minecraft.client.Camera;
@@ -104,45 +105,30 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                 if (!GpuEntityConfig.shouldUseGpuEntities() || GpuEntityConfig.isOffscreenOrGuiPass()) {
                     return;
                 }
+                Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
+                if (encoder == null) return;
+                boolean inActivePass = encoder.dx12HasActiveRenderPass();
                 GpuEntityManager mgr = GpuEntityManager.getInstance();
-                boolean isWorldStatic = mgr.consumeWorldStaticDraw();
                 boolean hasStatic = false;
-                if (isWorldStatic) {
-                    com.xgdt.dx12.entity.StaticBlockEntityCache.getInstance().flushPendingNativeSync(mgr);
+                if (mgr.consumeWorldStaticDraw()) {
+                    if (!inActivePass) com.xgdt.dx12.entity.StaticBlockEntityCache.getInstance().flushPendingNativeSync(mgr);
                     hasStatic = mgr.hasStaticSections();
                 }
                 boolean hasSolid = mgr.getSolidCount() > 0;
                 boolean hasCutout = mgr.getCutoutCount() > 0;
                 boolean hasCutoutCull = mgr.getCutoutCullCount() > 0;
-                if (!hasSolid && !hasCutout && !hasCutoutCull && !hasStatic) {
-                    return;
-                }
-
-                Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
-                if (encoder == null || encoder.dx12HasActiveRenderPass()) {
-                    return;
-                }
-                encoder.dx12EnsureListOpen();
+                if (!hasSolid && !hasCutout && !hasCutoutCull && !hasStatic) return;
+                if (inActivePass && !GpuEntityPrePass.isPreparedThisFrame()) return;
+                if (!inActivePass) encoder.dx12EnsureListOpen();
                 long cmdCtx = encoder.dx12NativeHandle();
-                if (cmdCtx == 0L) {
-                    return;
-                }
                 Minecraft mc = Minecraft.getInstance();
-                if (mc == null || mc.gameRenderer == null) {
-                    return;
-                }
+                if (cmdCtx == 0L || mc == null || mc.gameRenderer == null) return;
                 RenderTarget rt = mc.gameRenderer.mainRenderTarget();
                 Camera camera = mc.gameRenderer.mainCamera();
-                if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null) {
-                    return;
-                }
-                if (!(rt.getColorTexture() instanceof Dx12GpuTexture colorTex)) {
-                    return;
-                }
+                if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null) return;
+                if (!(rt.getColorTexture() instanceof Dx12GpuTexture colorTex)) return;
                 long lightmapHandle = dx12_getLightmapHandle(mc);
-                if (lightmapHandle == 0L) {
-                    return;
-                }
+                if (lightmapHandle == 0L) return;
 
                 ActiveLevelProjection.computeViewProj(camera, DX12_VIEW_PROJ);
                 long depthHandle = (rt.getDepthTexture() instanceof Dx12GpuTexture depthTex)
@@ -150,6 +136,13 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                         : 0L;
                 boolean hasDepth = depthHandle != 0L;
                 boolean flipY = false;
+
+                if (inActivePass) {
+                    GpuEntityPrePass.drawSolidInActivePass(encoder, mgr, cmdCtx, camera,
+                            lightmapHandle, hasDepth, flipY, rt.width, rt.height,
+                            hasStatic, hasSolid, hasCutout, hasCutoutCull);
+                    return;
+                }
 
                 // Only break the open sticky pass if new mesh/skin/bootstrap uploads require barriers.
                 // setFrameUniforms writes to the mapped UPLOAD ring and is safe inside a render pass.
@@ -164,8 +157,8 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                     try {
                         if (hasStatic) {
                             var camPos = camera.position();
-                            mgr.renderStaticSections(
-                                    cmdCtx, camPos.x, camPos.y, camPos.z,
+                            mgr.renderStaticSectionsWithViewProj(
+                                    cmdCtx, DX12_VIEW_PROJ, camPos.x, camPos.y, camPos.z,
                                     lightmapHandle, hasDepth, flipY, rt.width, rt.height);
                         }
                         if (hasSolid) {
@@ -212,26 +205,17 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                 }
 
                 Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
-                if (encoder == null || encoder.dx12HasActiveRenderPass()) {
-                    return;
-                }
-                encoder.dx12EnsureListOpen();
+                if (encoder == null) return;
+                boolean inActivePass = encoder.dx12HasActiveRenderPass();
+                if (inActivePass && !GpuEntityPrePass.isPreparedThisFrame()) return;
+                if (!inActivePass) encoder.dx12EnsureListOpen();
                 long cmdCtx = encoder.dx12NativeHandle();
-                if (cmdCtx == 0L) {
-                    return;
-                }
                 Minecraft mc = Minecraft.getInstance();
-                if (mc == null || mc.gameRenderer == null) {
-                    return;
-                }
+                if (cmdCtx == 0L || mc == null || mc.gameRenderer == null) return;
                 RenderTarget rt = mc.gameRenderer.mainRenderTarget();
                 Camera camera = mc.gameRenderer.mainCamera();
-                if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null) {
-                    return;
-                }
-                if (!(rt.getColorTexture() instanceof Dx12GpuTexture colorTex)) {
-                    return;
-                }
+                if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null) return;
+                if (!(rt.getColorTexture() instanceof Dx12GpuTexture colorTex)) return;
 
                 boolean needsLightmap = hasTranslucent || hasDecal || hasGlint;
                 long lightmapHandle = needsLightmap ? dx12_getLightmapHandle(mc) : 0L;
@@ -250,6 +234,13 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                         : 0L;
                 boolean hasDepth = depthHandle != 0L;
                 boolean flipY = false;
+
+                if (inActivePass) {
+                    GpuEntityPrePass.drawTranslucentInActivePass(encoder, mgr, cmdCtx,
+                            lightmapHandle, shadowTexHandle, hasDepth, flipY, rt.width, rt.height,
+                            drawTranslucent, drawDecal, drawGlint, drawShadows);
+                    return;
+                }
 
                 // Only break the open sticky pass if new mesh/skin/bootstrap uploads require barriers.
                 // setFrameUniforms writes to the mapped UPLOAD ring and is safe inside a render pass.

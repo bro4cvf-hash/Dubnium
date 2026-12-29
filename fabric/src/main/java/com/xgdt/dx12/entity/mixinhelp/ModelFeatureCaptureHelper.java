@@ -1,6 +1,6 @@
 package com.xgdt.dx12.entity.mixinhelp;
 
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
@@ -13,6 +13,7 @@ import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.TextureManager;
+import net.minecraft.client.renderer.texture.UvMapping;
 import net.minecraft.resources.Identifier;
 
 /**
@@ -45,7 +46,12 @@ public final class ModelFeatureCaptureHelper {
             boolean groupCaptureEnabled,
             TextureManager texMgr,
             GpuEntityManager mgr) {
-        TextureAtlasSprite sprite = submit.sprite();
+        UvMapping uvMapping = submit.uvMapping();
+        if (uvMapping != null && !(uvMapping instanceof TextureAtlasSprite)) {
+            recordSkip(false);
+            return OUTCOME_SKIPPED;
+        }
+        TextureAtlasSprite sprite = (TextureAtlasSprite) uvMapping;
         boolean hasSprite = sprite != null;
         if (!groupCaptureEnabled || submit.sheetedDecalPose() != null) {
             recordSkip(hasSprite);

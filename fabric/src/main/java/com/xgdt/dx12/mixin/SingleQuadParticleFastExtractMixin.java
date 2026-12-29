@@ -114,6 +114,11 @@ public abstract class SingleQuadParticleFastExtractMixin extends Particle {
         if (!GpuParticleConfig.shouldUseGpuParticles()) {
             return;
         }
+        // Match QuadParticleRenderStateGpuMixin: avoid capturing into GpuParticleManager while
+        // executeTranslucentAfterTerrain skips flush inside an active MC 26.3 RenderPass.
+        if (Boolean.TRUE) {
+            return;
+        }
 
         Quaternionf q = DX12_SCRATCH_QUAT.get();
         q.identity();

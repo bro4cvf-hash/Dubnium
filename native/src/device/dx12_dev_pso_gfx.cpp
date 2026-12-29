@@ -112,8 +112,72 @@ static bool buildGraphicsPsoVariant(
         pso, gfxRsKey.data(), gfxRsKey.size(), variantTag);
     HRESULT h = psocache::getOrCreateGraphicsPso(
         gCtx.device.Get(), psoKey, pso, IID_PPV_ARGS(&out));
+    if (h == E_INVALIDARG && !vsBytes.empty() && !psBytes.empty()) {
+        // Fallback to native SM 6.0 DXIL via dxcompiler.dll when FXC ps_5_1 emits DXBC rejected by the driver.
+        std::vector<uint8_t> vsDxil, psDxil;
+        std::string dxcErr;
+        if (compileShaderDxil(vsBytes, "vertex", L"vs_6_0", vsDxil, dxcErr)
+            && compileShaderDxil(psBytes, "fragment", L"ps_6_0", psDxil, dxcErr)) {
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC dxilDesc = pso;
+            dxilDesc.VS.pShaderBytecode = vsDxil.data();
+            dxilDesc.VS.BytecodeLength = vsDxil.size();
+            dxilDesc.PS.pShaderBytecode = psDxil.data();
+            dxilDesc.PS.BytecodeLength = psDxil.size();
+            HRESULT dh = gCtx.device->CreateGraphicsPipelineState(&dxilDesc, IID_PPV_ARGS(&out));
+            dbgLog("  CreateGraphicsPipelineState SM 6.0 DXIL fallback: vs=%zu ps=%zu hr=0x%08X",
+                vsDxil.size(), psDxil.size(), (unsigned)dh);
+            if (SUCCEEDED(dh)) {
+                return true;
+            }
+            h = dh;
+        }
+    }
     if (FAILED(h)) {
         e = "createGraphicsPipeline: CreateGraphicsPipelineState hr=" + hrText(h);
+        dbgLog("  CreateGraphicsPipelineState FAILED: %s (dsv=%d numRT=%d rt0=%d inputElts=%u)",
+            e.c_str(), (int)pso.DSVFormat, (int)pso.NumRenderTargets,
+            (int)pso.RTVFormats[0], (UINT)pso.InputLayout.NumElements);
+        {
+            std::string bStr;
+            for (const auto& b : desc.bindings) {
+                bStr += " (t=" + std::to_string((int)b.type) + ",r=" + std::to_string((int)b.reg) + ")";
+            }
+            dbgLog("  desc.bindings[%zu]:%s", desc.bindings.size(), bStr.c_str());
+            for (const char* tag : { "VS", "PS" }) {
+                const auto& bytes = (tag[0] == 'V') ? vsBytes : psBytes;
+                std::string s(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+                size_t p = 0;
+                int shown = 0;
+                while (p < s.size() && shown < 48) {
+                    size_t nl = s.find('\n', p);
+                    if (nl == std::string::npos) nl = s.size();
+                    std::string line = s.substr(p, nl - p);
+                    if (line.find("register(") != std::string::npos
+                        || line.find("SPIRV_Cross_Input") != std::string::npos
+                        || line.find("SPIRV_Cross_Output") != std::string::npos) {
+                        dbgLog("  %s: %s", tag, line.c_str());
+                        ++shown;
+                    }
+                    p = nl + 1;
+                }
+            }
+            for (UINT i = 0; i < pso.InputLayout.NumElements; ++i) {
+                const auto& ie = inputLayout[i];
+                dbgLog("  IL[%u]: %s%u fmt=%d slot=%u off=%u", i, ie.SemanticName, ie.SemanticIndex,
+                    (int)ie.Format, ie.InputSlot, ie.AlignedByteOffset);
+            }
+            dbgLog("  pso: vsB=%zu psB=%zu top=%d fill=%d cull=%d dEn=%d dW=%d dFn=%d bias=%d slope=%.3f",
+                (size_t)pso.VS.BytecodeLength, (size_t)pso.PS.BytecodeLength,
+                (int)pso.PrimitiveTopologyType, (int)rs.FillMode, (int)rs.CullMode,
+                (int)ds.DepthEnable, (int)ds.DepthWriteMask, (int)ds.DepthFunc,
+                (int)rs.DepthBias, (double)rs.SlopeScaledDepthBias);
+            dbgLog("  blend: en=%d src=%d dst=%d op=%d srcA=%d dstA=%d opA=%d mask=%u rawMask=%d",
+                (int)blend.RenderTarget[0].BlendEnable, (int)blend.RenderTarget[0].SrcBlend,
+                (int)blend.RenderTarget[0].DestBlend, (int)blend.RenderTarget[0].BlendOp,
+                (int)blend.RenderTarget[0].SrcBlendAlpha, (int)blend.RenderTarget[0].DestBlendAlpha,
+                (int)blend.RenderTarget[0].BlendOpAlpha, (unsigned)blend.RenderTarget[0].RenderTargetWriteMask,
+                (int)desc.colorTargets[0].writeMask);
+        }
         dbgLog("  === D3D12 validation messages ===");
         if (gCtx.infoQueue) {
             UINT64 count = gCtx.infoQueue->GetNumStoredMessages();
@@ -195,7 +259,7 @@ Dx12Pipeline* createGraphicsPipeline(const PipelineDesc& desc, std::string& err)
         rt.DestBlendAlpha = toD3d12BlendFactor(ct.dstAlpha);
         rt.BlendOpAlpha = toD3d12BlendOp(ct.alphaOp);
         rt.LogicOp = D3D12_LOGIC_OP_NOOP;
-        rt.RenderTargetWriteMask = ct.writeMask;  // MC 掩码位序与 D3D12 一致（R=1,G=2,B=4,A=8）
+        rt.RenderTargetWriteMask = static_cast<UINT8>(ct.writeMask & 0x0F);  // D3D12 rejects bits > 0x0F (e.g. 0xFF) with E_INVALIDARG
     }
 
     D3D12_RASTERIZER_DESC rs{};

@@ -153,9 +153,14 @@ void clearAsyncRenderCtx() {
 
 namespace {
 
-const std::vector<PROCESSOR_NUMBER>& getPhysicalCoreProcessors() {
-    static const std::vector<PROCESSOR_NUMBER> sCores = []() {
-        std::vector<PROCESSOR_NUMBER> out;
+struct PhysCoreInfo {
+    PROCESSOR_NUMBER pn{};
+    KAFFINITY mask = 0;
+};
+
+const std::vector<PhysCoreInfo>& getPhysicalCoreProcessors() {
+    static const std::vector<PhysCoreInfo> sCores = []() {
+        std::vector<PhysCoreInfo> out;
         DWORD bufLen = 0;
         GetLogicalProcessorInformationEx(RelationProcessorCore, nullptr, &bufLen);
         if (GetLastError() != ERROR_INSUFFICIENT_BUFFER || bufLen == 0) {
@@ -181,11 +186,11 @@ const std::vector<PROCESSOR_NUMBER>& getPhysicalCoreProcessors() {
                         mask >>= 1;
                         ++firstBit;
                     }
-                    PROCESSOR_NUMBER pn{};
-                    pn.Group = ga.Group;
-                    pn.Number = static_cast<BYTE>(firstBit);
-                    pn.Reserved = 0;
-                    out.push_back(pn);
+                    PhysCoreInfo entry{};
+                    entry.pn.Group = ga.Group;
+                    entry.pn.Number = static_cast<BYTE>(firstBit);
+                    entry.mask = ga.Mask;
+                    out.push_back(entry);
                 }
             }
             offset += info->Size;
@@ -193,6 +198,39 @@ const std::vector<PROCESSOR_NUMBER>& getPhysicalCoreProcessors() {
         return out;
     }();
     return sCores;
+}
+
+#ifndef THREAD_POWER_THROTTLING_CURRENT_VERSION
+#define THREAD_POWER_THROTTLING_CURRENT_VERSION 1
+#endif
+#ifndef THREAD_POWER_THROTTLING_EXECUTION_SPEED
+#define THREAD_POWER_THROTTLING_EXECUTION_SPEED 0x1
+#endif
+
+struct Dx12ThreadPowerThrottlingState {
+    ULONG Version;
+    ULONG ControlMask;
+    ULONG StateMask;
+};
+
+void disableThreadPowerThrottling(const char* role) {
+    if (!role || (std::strcmp(role, "main") != 0 && std::strcmp(role, "render") != 0)) return;
+    using SetThreadInfoFn = BOOL(WINAPI*)(HANDLE, int, LPVOID, DWORD);
+    static const SetThreadInfoFn sFn = []() -> SetThreadInfoFn {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        return k32 ? reinterpret_cast<SetThreadInfoFn>(GetProcAddress(k32, "SetThreadInformation")) : nullptr;
+    }();
+    if (!sFn) return;
+    Dx12ThreadPowerThrottlingState state{
+        THREAD_POWER_THROTTLING_CURRENT_VERSION,
+        THREAD_POWER_THROTTLING_EXECUTION_SPEED,
+        0
+    };
+    constexpr int kThreadPowerThrottling = 4;
+    if (!sFn(GetCurrentThread(), kThreadPowerThrottling, &state, sizeof(state))) {
+        dbgLogInfo("powerThrottle: role=%s tid=%lu SetThreadInformation failed err=%lu",
+            role, (unsigned long)GetCurrentThreadId(), (unsigned long)GetLastError());
+    }
 }
 
 void applyIdealCoreForRole(const char* role) {
@@ -203,16 +241,8 @@ void applyIdealCoreForRole(const char* role) {
     }();
     if (!sEnabled) return;
 
-    size_t coreIdx = 0;
-    bool isMain = false;
-    if (std::strcmp(role, "main") == 0) {
-        coreIdx = 0;
-        isMain = true;
-    } else if (std::strcmp(role, "render") == 0) {
-        coreIdx = 1;
-    } else {
-        return;
-    }
+    const bool isMain = (std::strcmp(role, "main") == 0);
+    if (!isMain && std::strcmp(role, "render") != 0) return;
 
     const auto& cores = getPhysicalCoreProcessors();
     const size_t physCores = cores.size();
@@ -229,24 +259,38 @@ void applyIdealCoreForRole(const char* role) {
         return;
     }
 
-    PROCESSOR_NUMBER target = cores[coreIdx % physCores];
+    // Shift main/render off Core 0 (DPC/interrupt core) when >= 4 physical cores exist.
+    size_t coreIdx = (physCores >= 4) ? (isMain ? 2 : 3) : (isMain ? 0 : 1);
+    const char* envVal = std::getenv(isMain ? "DX12_CORE_MAIN" : "DX12_CORE_RENDER");
+    if (envVal && envVal[0] != '\0') {
+        const int parsed = std::atoi(envVal);
+        if (parsed >= 0) coreIdx = static_cast<size_t>(parsed);
+    }
+
+    const PhysCoreInfo& target = cores[coreIdx % physCores];
     PROCESSOR_NUMBER prev{};
-    const BOOL ok = SetThreadIdealProcessorEx(GetCurrentThread(), &target, &prev);
-    if (!logged.exchange(true, std::memory_order_relaxed)) {
-        if (ok) {
-            dbgLogInfo("idealCore: role=%s tid=%lu group=%u proc=%u physCores=%zu",
-                role,
-                (unsigned long)GetCurrentThreadId(),
-                (unsigned)target.Group,
-                (unsigned)target.Number,
-                physCores);
-        } else {
-            dbgLogInfo("idealCore: role=%s tid=%lu SetThreadIdealProcessorEx failed err=%lu physCores=%zu",
-                role,
-                (unsigned long)GetCurrentThreadId(),
-                (unsigned long)GetLastError(),
-                physCores);
+    const BOOL ok = SetThreadIdealProcessorEx(GetCurrentThread(), const_cast<PROCESSOR_NUMBER*>(&target.pn), &prev);
+
+    static const bool sHardAff = []() {
+        const char* e = std::getenv("DX12_HARD_AFFINITY");
+        return e && e[0] == '1';
+    }();
+    bool affApplied = false;
+    if (sHardAff && physCores >= 4 && cores[0].pn.Group == 0 && cores[0].mask != 0) {
+        DWORD_PTR procMask = 0, sysMask = 0;
+        if (GetProcessAffinityMask(GetCurrentProcess(), &procMask, &sysMask)) {
+            const DWORD_PTR aff = procMask & ~static_cast<DWORD_PTR>(cores[0].mask);
+            if (aff != 0 && SetThreadAffinityMask(GetCurrentThread(), aff) != 0) {
+                affApplied = true;
+            }
         }
+    }
+
+    if (!logged.exchange(true, std::memory_order_relaxed)) {
+        dbgLogInfo("idealCore: role=%s tid=%lu ok=%d err=%lu group=%u proc=%u physCores=%zu hardAff=%d",
+            role, (unsigned long)GetCurrentThreadId(), ok ? 1 : 0,
+            ok ? 0UL : (unsigned long)GetLastError(),
+            (unsigned)target.pn.Group, (unsigned)target.pn.Number, physCores, affApplied ? 1 : 0);
     }
 }
 
@@ -255,6 +299,7 @@ void applyIdealCoreForRole(const char* role) {
 void boostCurrentThreadMmcss(const char* role) {
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);
     thread_local MmcssGuard tMmcssGuard;
+    disableThreadPowerThrottling(role);
     applyIdealCoreForRole(role);
     dbgLogInfo("boostCurrentThreadMmcss: role=%s tid=%lu mmcss=%d",
         role ? role : "unknown",

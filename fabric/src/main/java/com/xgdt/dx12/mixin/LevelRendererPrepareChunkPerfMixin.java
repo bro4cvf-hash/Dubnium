@@ -42,9 +42,9 @@ public class LevelRendererPrepareChunkPerfMixin {
     @Unique
     private PrepareChunkRendersState dx12_prepareState;
 
-    @Inject(method = "prepareChunkRenders", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = {"prepareChunkRenders", "prepareChunkRendersIndirect"}, at = @At("HEAD"), cancellable = true, remap = false)
     private void dx12_prepareChunkRendersFast(
-            Matrix4fc modelViewMatrix, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
+            Matrix4fc modelViewMatrix, boolean sortTranslucent, CallbackInfoReturnable<ChunkSectionsToRender> cir) {
         PrepareChunkRendersState state = this.dx12_prepareState;
         if (state == null) {
             state = new PrepareChunkRendersState();

@@ -1,10 +1,10 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.systems.DeviceFeatures;
-import com.mojang.blaze3d.systems.DeviceInfo;
-import com.mojang.blaze3d.systems.DeviceLimits;
-import com.mojang.blaze3d.systems.DeviceType;
-import com.mojang.blaze3d.systems.HintsAndWorkarounds;
+import com.mojang.renderpearl.api.device.DeviceFeatures;
+import com.mojang.renderpearl.api.device.DeviceInfo;
+import com.mojang.renderpearl.api.device.DeviceLimits;
+import com.mojang.renderpearl.api.device.DeviceType;
+import com.mojang.renderpearl.api.device.HintsAndWorkarounds;
 import java.util.Map;
 import java.util.Set;
 import net.fabricmc.api.EnvType;
@@ -76,10 +76,10 @@ final class DeviceSupport {
             true,         // isZZeroToOne: D3D12 NDC depth is 0..1
             "DX12",       // backendName
             timestampPeriod,
-            new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 8),
-            new DeviceFeatures(true, true, false, true, true, true, true),
+            new DeviceLimits(16, 256, 16384, Long.MAX_VALUE, 4096, 8, 65536),
+            new DeviceFeatures(true, true, true, true, true, true, true, true),
             Set.of(),
-            new HintsAndWorkarounds(false, false),
+            new HintsAndWorkarounds(false, false, false, false),
             DeviceType.DISCRETE  // heuristic; refine via DXGI adapter info
         );
     }

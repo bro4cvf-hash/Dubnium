@@ -1,6 +1,6 @@
 package com.xgdt.dx12.terrain;
 
-import java.lang.reflect.Field;
+import com.xgdt.dx12.mixin.SectionCompilerAccessor;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.client.color.block.BlockColors;
@@ -29,12 +29,7 @@ final class DirectTerrainCompiler {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
     private static final AtomicBoolean LOGGED_DIRECT_ERROR = new AtomicBoolean();
 
-    private static final Field FIELD_AMBIENT_OCCLUSION;
-    private static final Field FIELD_CUTOUT_LEAVES;
-    private static final Field FIELD_BLOCK_MODEL_SET;
-    private static final Field FIELD_FLUID_MODEL_SET;
-    private static final Field FIELD_BLOCK_COLORS;
-    static final boolean COMPILER_FIELDS_AVAILABLE;
+    static final boolean COMPILER_FIELDS_AVAILABLE = true;
 
     static final AtomicLong DIRECT_OK = new AtomicLong();
     static final AtomicLong DIRECT_FALLBACK = new AtomicLong();
@@ -43,32 +38,6 @@ final class DirectTerrainCompiler {
     private static final ThreadLocal<DirectMeshScratch> THREAD_SCRATCH =
             ThreadLocal.withInitial(DirectMeshScratch::new);
 
-    static {
-        Field ao = null, cl = null, bms = null, fms = null, bc = null;
-        boolean ok = false;
-        try {
-            ao = SectionCompiler.class.getDeclaredField("ambientOcclusion");
-            ao.setAccessible(true);
-            cl = SectionCompiler.class.getDeclaredField("cutoutLeaves");
-            cl.setAccessible(true);
-            bms = SectionCompiler.class.getDeclaredField("blockModelSet");
-            bms.setAccessible(true);
-            fms = SectionCompiler.class.getDeclaredField("fluidModelSet");
-            fms.setAccessible(true);
-            bc = SectionCompiler.class.getDeclaredField("blockColors");
-            bc.setAccessible(true);
-            ok = true;
-        } catch (Throwable ignored) {
-            ok = false;
-        }
-        FIELD_AMBIENT_OCCLUSION = ao;
-        FIELD_CUTOUT_LEAVES = cl;
-        FIELD_BLOCK_MODEL_SET = bms;
-        FIELD_FLUID_MODEL_SET = fms;
-        FIELD_BLOCK_COLORS = bc;
-        COMPILER_FIELDS_AVAILABLE = ok;
-    }
-
     private DirectTerrainCompiler() {}
 
     static SectionCompiler.Results tryCompileDirect(
@@ -76,26 +45,17 @@ final class DirectTerrainCompiler {
             SectionPos sectionPos,
             RenderSectionRegion region,
             GpuTerrainManager mgr) {
-        if (!COMPILER_FIELDS_AVAILABLE || compiler == null || sectionPos == null || region == null || mgr == null) {
+        if (compiler == null || sectionPos == null || region == null || mgr == null) {
             DIRECT_FALLBACK.incrementAndGet();
             return null;
         }
 
-        final boolean ambientOcclusion;
-        final boolean cutoutLeaves;
-        final BlockStateModelSet blockModelSet;
-        final FluidStateModelSet fluidModelSet;
-        final BlockColors blockColors;
-        try {
-            ambientOcclusion = FIELD_AMBIENT_OCCLUSION.getBoolean(compiler);
-            cutoutLeaves = FIELD_CUTOUT_LEAVES.getBoolean(compiler);
-            blockModelSet = (BlockStateModelSet) FIELD_BLOCK_MODEL_SET.get(compiler);
-            fluidModelSet = (FluidStateModelSet) FIELD_FLUID_MODEL_SET.get(compiler);
-            blockColors = (BlockColors) FIELD_BLOCK_COLORS.get(compiler);
-        } catch (Throwable ignored) {
-            DIRECT_ERROR.incrementAndGet();
-            return null;
-        }
+        SectionCompilerAccessor acc = (SectionCompilerAccessor) compiler;
+        final boolean ambientOcclusion = acc.dx12$ambientOcclusion();
+        final boolean cutoutLeaves = acc.dx12$cutoutLeaves();
+        final BlockStateModelSet blockModelSet = acc.dx12$blockModelSet();
+        final FluidStateModelSet fluidModelSet = acc.dx12$fluidModelSet();
+        final BlockColors blockColors = acc.dx12$blockColors();
 
         DirectMeshScratch scratch = THREAD_SCRATCH.get();
         DirectTerrainMesher.DirectSectionBuilder builder = scratch.builder;
@@ -103,66 +63,74 @@ final class DirectTerrainCompiler {
         scratch.fluidOutput.reset();
 
         SectionCompiler.Results results = new SectionCompiler.Results();
-        BlockPos origin = sectionPos.origin();
-        BlockPos max = origin.offset(15, 15, 15);
+        int minX = sectionPos.minBlockX();
+        int minY = sectionPos.minBlockY();
+        int minZ = sectionPos.minBlockZ();
+        BlockPos.MutableBlockPos pos = scratch.pos;
         VisGraph visGraph = new VisGraph();
         boolean gpuWater = GpuTerrainConfig.shouldUseGpuWater();
 
         BlockModelLighter.enableCaching();
         try {
-            ModelBlockRenderer modelBlockRenderer = new ModelBlockRenderer(ambientOcclusion, true, blockColors);
-            FluidRenderer fluidRenderer = new FluidRenderer(fluidModelSet);
+            ModelBlockRenderer modelBlockRenderer = scratch.getModelBlockRenderer(ambientOcclusion, blockColors);
+            FluidRenderer fluidRenderer = scratch.getFluidRenderer(fluidModelSet);
             DirectTerrainMesher.DirectBlockQuadOutput quadOutput = scratch.quadOutput;
             DirectTerrainMesher.DirectBlockQuadOutput forceOpaqueOutput = scratch.forceOpaqueOutput;
             DirectTerrainMesher.DirectFluidOutput fluidOutput = scratch.fluidOutput;
 
-            for (BlockPos pos : BlockPos.betweenClosed(origin, max)) {
-                BlockState state = region.getBlockState(pos);
-                if (state.isAir()) {
-                    continue;
-                }
-                if (state.isSolidRender()) {
-                    visGraph.setOpaque(pos);
-                }
-                if (state.hasBlockEntity()) {
-                    BlockEntity be = region.getBlockEntity(pos);
-                    if (be != null) {
-                        results.blockEntities.add(be);
-                    }
-                }
-                FluidState fluidState = state.getFluidState();
-                if (!fluidState.isEmpty()) {
-                    if (!gpuWater) {
-                        DIRECT_FALLBACK.incrementAndGet();
-                        return null;
-                    }
-                    fluidRenderer.tesselate(region, pos, fluidOutput, state, fluidState);
-                    if (builder.isOverflowOrInvalid()) {
-                        DIRECT_FALLBACK.incrementAndGet();
-                        return null;
-                    }
-                }
-                if (state.getRenderShape() == RenderShape.MODEL) {
-                    BlockQuadOutput out = ModelBlockRenderer.forceOpaque(cutoutLeaves, state)
-                            ? forceOpaqueOutput
-                            : quadOutput;
-                    modelBlockRenderer.tesselateBlock(
-                            out,
-                            SectionPos.sectionRelative(pos.getX()),
-                            SectionPos.sectionRelative(pos.getY()),
-                            SectionPos.sectionRelative(pos.getZ()),
-                            region,
-                            pos,
-                            state,
-                            blockModelSet.get(state),
-                            state.getSeed(pos));
-                    if (builder.isOverflowOrInvalid()) {
-                        DIRECT_FALLBACK.incrementAndGet();
-                        return null;
+            for (int y = minY; y < minY + 16; y++) {
+                for (int z = minZ; z < minZ + 16; z++) {
+                    for (int x = minX; x < minX + 16; x++) {
+                        pos.set(x, y, z);
+                        BlockState state = region.getBlockState(pos);
+                        if (state.isAir()) {
+                            continue;
+                        }
+                        if (state.isSolidRender()) {
+                            visGraph.setOpaque(pos);
+                        }
+                        if (state.hasBlockEntity()) {
+                            BlockEntity be = region.getBlockEntity(pos);
+                            if (be != null) {
+                                results.blockEntities.add(be);
+                            }
+                        }
+                        FluidState fluidState = state.getFluidState();
+                        if (!fluidState.isEmpty()) {
+                            if (!gpuWater) {
+                                DIRECT_FALLBACK.incrementAndGet();
+                                return null;
+                            }
+                            fluidRenderer.tesselate(region, pos, fluidOutput, state, fluidState);
+                            if (builder.isOverflowOrInvalid()) {
+                                DIRECT_FALLBACK.incrementAndGet();
+                                return null;
+                            }
+                        }
+                        if (state.getRenderShape() == RenderShape.MODEL) {
+                            BlockQuadOutput out = ModelBlockRenderer.forceOpaque(cutoutLeaves, state)
+                                    ? forceOpaqueOutput
+                                    : quadOutput;
+                            modelBlockRenderer.tesselateBlock(
+                                    out,
+                                    SectionPos.sectionRelative(x),
+                                    SectionPos.sectionRelative(y),
+                                    SectionPos.sectionRelative(z),
+                                    region,
+                                    pos,
+                                    state,
+                                    blockModelSet.get(state),
+                                    state.getSeed(pos));
+                            if (builder.isOverflowOrInvalid()) {
+                                DIRECT_FALLBACK.incrementAndGet();
+                                return null;
+                            }
+                        }
                     }
                 }
             }
         } catch (Throwable t) {
+            scratch.modelBlockRenderer = null;
             DIRECT_ERROR.incrementAndGet();
             if (LOGGED_DIRECT_ERROR.compareAndSet(false, true)) {
                 LOGGER.warn("DirectTerrainMesher failed on section {}; falling back to vanilla compiler (further errors suppressed)",
@@ -191,6 +159,7 @@ final class DirectTerrainCompiler {
     }
 
     private static final class DirectMeshScratch {
+        final BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         final DirectTerrainMesher.DirectSectionBuilder builder = new DirectTerrainMesher.DirectSectionBuilder();
         final DirectTerrainMesher.DirectBlockQuadOutput quadOutput =
                 new DirectTerrainMesher.DirectBlockQuadOutput(builder, false);
@@ -198,5 +167,29 @@ final class DirectTerrainCompiler {
                 new DirectTerrainMesher.DirectBlockQuadOutput(builder, true);
         final DirectTerrainMesher.DirectFluidOutput fluidOutput =
                 new DirectTerrainMesher.DirectFluidOutput(builder);
+
+        ModelBlockRenderer modelBlockRenderer;
+        private boolean cachedAo;
+        private BlockColors cachedBlockColors;
+
+        private FluidRenderer fluidRenderer;
+        private FluidStateModelSet cachedFluidModelSet;
+
+        ModelBlockRenderer getModelBlockRenderer(boolean ao, BlockColors blockColors) {
+            if (modelBlockRenderer == null || cachedAo != ao || cachedBlockColors != blockColors) {
+                modelBlockRenderer = new ModelBlockRenderer(ao, true, blockColors);
+                cachedAo = ao;
+                cachedBlockColors = blockColors;
+            }
+            return modelBlockRenderer;
+        }
+
+        FluidRenderer getFluidRenderer(FluidStateModelSet fluidModelSet) {
+            if (fluidRenderer == null || cachedFluidModelSet != fluidModelSet) {
+                fluidRenderer = new FluidRenderer(fluidModelSet);
+                cachedFluidModelSet = fluidModelSet;
+            }
+            return fluidRenderer;
+        }
     }
 }

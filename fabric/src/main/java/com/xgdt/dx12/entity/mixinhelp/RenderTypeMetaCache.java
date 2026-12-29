@@ -1,6 +1,6 @@
 package com.xgdt.dx12.entity.mixinhelp;
 
-import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.entity.GpuEntityManager;
 import java.lang.invoke.MethodHandles;
@@ -9,7 +9,6 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.rendertype.LayeringTransform;
-import net.minecraft.client.renderer.rendertype.OutputTarget;
 import net.minecraft.client.renderer.rendertype.RenderSetup;
 import net.minecraft.client.renderer.rendertype.RenderType;
 import net.minecraft.client.renderer.rendertype.TextureTransform;
@@ -55,7 +54,6 @@ public final class RenderTypeMetaCache {
     private static final VarHandle RS_PIPELINE;
     private static final VarHandle RS_TEXTURES;
     private static final VarHandle RS_TEX_TRANSFORM;
-    private static final VarHandle RS_OUTPUT_TARGET;
     private static final VarHandle RS_LAYERING;
     private static final VarHandle RS_USE_LIGHTMAP;
     private static final VarHandle RS_USE_OVERLAY;
@@ -66,7 +64,6 @@ public final class RenderTypeMetaCache {
         VarHandle rsPipeline = null;
         VarHandle rsTextures = null;
         VarHandle rsTexTransform = null;
-        VarHandle rsOutputTarget = null;
         VarHandle rsLayering = null;
         VarHandle rsUseLightmap = null;
         VarHandle rsUseOverlay = null;
@@ -82,7 +79,6 @@ public final class RenderTypeMetaCache {
             rsPipeline = rsLookup.findVarHandle(RenderSetup.class, "pipeline", RenderPipeline.class);
             rsTextures = rsLookup.findVarHandle(RenderSetup.class, "textures", Map.class);
             rsTexTransform = rsLookup.findVarHandle(RenderSetup.class, "textureTransform", TextureTransform.class);
-            rsOutputTarget = rsLookup.findVarHandle(RenderSetup.class, "outputTarget", OutputTarget.class);
             rsLayering = rsLookup.findVarHandle(RenderSetup.class, "layeringTransform", LayeringTransform.class);
             rsUseLightmap = rsLookup.findVarHandle(RenderSetup.class, "useLightmap", boolean.class);
             rsUseOverlay = rsLookup.findVarHandle(RenderSetup.class, "useOverlay", boolean.class);
@@ -101,7 +97,6 @@ public final class RenderTypeMetaCache {
         RS_PIPELINE = rsPipeline;
         RS_TEXTURES = rsTextures;
         RS_TEX_TRANSFORM = rsTexTransform;
-        RS_OUTPUT_TARGET = rsOutputTarget;
         RS_LAYERING = rsLayering;
         RS_USE_LIGHTMAP = rsUseLightmap;
         RS_USE_OVERLAY = rsUseOverlay;
@@ -145,7 +140,6 @@ public final class RenderTypeMetaCache {
                 || pipeline == RenderPipelines.ARMOR_CUTOUT_NO_CULL) {
             flags = GpuEntityManager.FLAG_CUTOUT_DISCARD | GpuEntityManager.FLAG_NO_BACKFACE_CULL;
         } else if (pipeline == RenderPipelines.ENTITY_TRANSLUCENT
-                || pipeline == RenderPipelines.ARMOR_TRANSLUCENT
                 || pipeline == RenderPipelines.ENTITY_TRANSLUCENT_CULL) {
             // Route sortOnUpload entity overlays (e.g. HorseMarkingLayer, WolfCollarLayer) through
             // GpuEntityManager too; splitting base and overlay across GPU/vanilla paths causes
@@ -187,9 +181,6 @@ public final class RenderTypeMetaCache {
             return skip(SKIP_PIPELINE_UNSUPPORTED);
         }
 
-        if ((OutputTarget) RS_OUTPUT_TARGET.get(setup) != OutputTarget.MAIN_TARGET) {
-            return skip(SKIP_OUTPUT_TARGET);
-        }
         if (!isGlint) {
             if ((TextureTransform) RS_TEX_TRANSFORM.get(setup) != TextureTransform.DEFAULT_TEXTURING) {
                 return skip(SKIP_TEX_OR_LAYER_TRANSFORM);

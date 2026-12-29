@@ -144,8 +144,10 @@ JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12CreateGraphicsPip
         remaining -= len;
         std::string sn(reinterpret_cast<const char*>(snBytes.data()), len);
         // 将语义名分配给对应 location 的 input element
-        if ((size_t)i < d.inputElements.size()) {
-            d.inputElements[i].semanticName = sn;
+        for (dx12mc::PipelineDesc::InputElement& el : d.inputElements) {
+            if (el.location == i) {
+                el.semanticName = sn;
+            }
         }
     }
 

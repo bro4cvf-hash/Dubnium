@@ -1,7 +1,8 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
@@ -79,9 +80,9 @@ public class WeatherEffectRendererGpuMixin {
     @Unique
     private static boolean dx12$errorLogged;
 
-    @Inject(method = "render", at = @At("HEAD"), cancellable = true, remap = false)
-    private void dx12$renderGpuWeather(Vec3 camPos, WeatherRenderState renderState, CallbackInfo ci) {
-        if (renderState == null || renderState.intensity <= 0.0f || camPos == null) {
+    @Inject(method = "render(Lnet/minecraft/client/renderer/state/level/WeatherRenderState;Lcom/mojang/renderpearl/api/commands/RenderPass;)V", at = @At("HEAD"), cancellable = true, remap = false)
+    private void dx12$renderGpuWeather(WeatherRenderState renderState, RenderPass renderPass, CallbackInfo ci) {
+        if (renderState == null || renderState.intensity <= 0.0f) {
             return;
         }
         List<WeatherEffectRenderer.ColumnInstance> rainCols = renderState.rainColumns;
@@ -111,8 +112,9 @@ public class WeatherEffectRendererGpuMixin {
             }
             RenderTarget rt = mc.gameRenderer.mainRenderTarget();
             Camera camera = mc.gameRenderer.mainCamera();
+            Vec3 camPos = camera != null ? camera.position() : null;
             TextureManager texMgr = mc.getTextureManager();
-            if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null || texMgr == null) {
+            if (rt == null || rt.width <= 0 || rt.height <= 0 || camera == null || camPos == null || texMgr == null) {
                 return;
             }
             if (!(rt.getColorTexture() instanceof Dx12GpuTexture colorTex)) {

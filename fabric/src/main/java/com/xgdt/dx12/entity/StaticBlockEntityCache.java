@@ -178,16 +178,13 @@ public final class StaticBlockEntityCache {
 
     public int size() { return this.store.size(); } public int getChunkCount() { return this.store.getChunkCount(); } public int getStoreEpoch() { return this.store.getStoreEpoch(); }
     public boolean invalidate(long posKey) { return this.store.invalidate(posKey); }
-    public void onBlockEntityRemoved(CachedEntry entry) { this.store.enqueueRemoval(entry); } public void invalidatePosLater(long posKey) { this.store.enqueueRemovedPos(posKey); }
-    public void evictChunkLater(int cx, int cz) { this.store.enqueueEvictChunk(cx, cz); } public void flushPendingNativeSync(GpuEntityManager mgr) { this.store.flushPendingNativeSync(mgr, (Level) this.currentLevel); }
+    public void onBlockEntityRemoved(CachedEntry entry) { this.store.enqueueRemoval(entry); } public void invalidatePosLater(long posKey) { this.store.enqueueRemovedPos(posKey); StaticBlockEntitySectionSkip.getInstance().enqueueDirtySectionForBlockPos(posKey); }
+    public void evictChunkLater(int cx, int cz) { this.store.enqueueEvictChunk(cx, cz); StaticBlockEntitySectionSkip.getInstance().enqueueDirtyChunk(cx, cz); } public void flushPendingNativeSync(GpuEntityManager mgr) { this.store.flushPendingNativeSync(mgr, (Level) this.currentLevel); }
     public int evictChunk(int chunkX, int chunkZ) { return this.store.evictChunk(chunkX, chunkZ); } public boolean evictOldestEntry() { return this.store.evictOldestEntry(); }
-    void ensureCapacityFor(long posKey) { this.store.ensureCapacityFor(posKey); } public void clear() { this.store.clear(); this.capture.clearPending(this == INSTANCE); }
-    public CachedEntry getMatching(long posKey, Object blockState, int lightPacked, boolean xmasFlag, int epoch) {
-        return this.store.getMatching(posKey, blockState, lightPacked, xmasFlag, epoch, this.lastFrameSerial);
-    }
-    public Map<String, Object> snapshotStats() {
-        return this.store.snapshotStats(this.statHits, this.statMisses, this.statCaptures, this.statEmittedParts);
-    }
+    StaticBlockEntitySectionBatch getSectionBatch(long key) { return this.store.getSectionBatch(key); } void invalidateSectionSkipForChunk(int cx, int cz) { this.store.invalidateSectionSkipForChunk(cx, cz); } boolean getFrameXmasFlag() { return this.frameXmasFlag; }
+    void ensureCapacityFor(long posKey) { this.store.ensureCapacityFor(posKey); } public void clear() { this.store.clear(); this.capture.clearPending(this == INSTANCE); StaticBlockEntitySectionSkip.getInstance().clear(); }
+    public CachedEntry getMatching(long posKey, Object blockState, int lightPacked, boolean xmasFlag, int epoch) { return this.store.getMatching(posKey, blockState, lightPacked, xmasFlag, epoch, this.lastFrameSerial); }
+    public Map<String, Object> snapshotStats() { Map<String, Object> m = this.store.snapshotStats(this.statHits, this.statMisses, this.statCaptures, this.statEmittedParts); StaticBlockEntitySectionSkip.getInstance().appendStats(m); return m; }
 
     public boolean put(long posKey, int wx, int wy, int wz, Object blockState,
                        int lightPacked, boolean xmasFlag, int epoch,

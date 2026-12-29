@@ -23,6 +23,27 @@ final class GpuTerrainCullRenderer {
             long depthTexHandle,
             boolean flipY,
             int width, int height) {
+        return flushAndCull(mgr, state, fadeController, uniforms,
+                cmdCtx, viewProj, camX, camY, camZ, nearPlane, farPlane,
+                fogR, fogG, fogB, fogA, fogStart, fogEnd,
+                depthTexHandle, flipY, width, height, true);
+    }
+
+    static boolean flushAndCull(
+            GpuTerrainManager mgr,
+            GpuTerrainResidencyState state,
+            GpuTerrainFadeController fadeController,
+            GpuTerrainFrameUniforms uniforms,
+            long cmdCtx,
+            org.joml.Matrix4fc viewProj,
+            double camX, double camY, double camZ,
+            float nearPlane, float farPlane,
+            float fogR, float fogG, float fogB, float fogA,
+            float fogStart, float fogEnd,
+            long depthTexHandle,
+            boolean flipY,
+            int width, int height,
+            boolean allowTwoPhase) {
         state.useTwoPhaseThisFrame = false;
         if (!mgr.ensureInitialized() || !mgr.refreshActive()) {
             return false;
@@ -71,7 +92,7 @@ final class GpuTerrainCullRenderer {
                 }
             }
         }
-        boolean twoPhaseHiZ = GpuTerrainConstants.TWO_PHASE_HIZ_ENABLED
+        boolean twoPhaseHiZ = allowTwoPhase && GpuTerrainConstants.TWO_PHASE_HIZ_ENABLED
                 && wantHiZ && !cameraMatchesPrevDepth && state.twoPhaseHiZSupported
                 && activeMaxSlot > 0 && activeMaxSlot >= GpuTerrainConstants.TWO_PHASE_HIZ_MIN_SECTIONS;
         if (twoPhaseHiZ) {

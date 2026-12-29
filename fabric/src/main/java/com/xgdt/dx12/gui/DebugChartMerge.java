@@ -1,6 +1,6 @@
 package com.xgdt.dx12.gui;
 
-import com.mojang.blaze3d.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.xgdt.dx12.config.Dx12Config;
 import java.util.ArrayList;

@@ -1,9 +1,10 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
-import com.mojang.blaze3d.textures.GpuSampler;
-import com.mojang.blaze3d.textures.GpuTexture;
-import com.mojang.blaze3d.textures.GpuTextureView;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
 import com.xgdt.dx12.dx12.Dx12Device;
@@ -15,6 +16,7 @@ import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import com.xgdt.dx12.terrain.GpuTerrainConfig;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
+import com.xgdt.dx12.terrain.mixinhelp.GpuTerrainPrePass;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import net.minecraft.client.Camera;
@@ -24,9 +26,7 @@ import net.minecraft.client.renderer.chunk.ChunkSectionLayerGroup;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
-import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
@@ -43,10 +43,6 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  */
 @Mixin(ChunkSectionsToRender.class)
 public class ChunkSectionsToRenderGpuTerrainMixin {
-    @Shadow
-    @Final
-    private GpuTextureView textureView;
-
     @Unique
     private static final Matrix4f DX12_VIEW_PROJ = new Matrix4f();
 
@@ -66,7 +62,12 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
 
     @Inject(method = "renderGroup", at = @At("HEAD"), remap = false)
     private void dx12_renderGpuTerrainOpaque(
-            ChunkSectionLayerGroup group, GpuSampler sampler, CallbackInfo ci) {
+            ChunkSectionLayerGroup group,
+            RenderPass renderPass,
+            GpuSampler sampler,
+            GpuTextureView textureView,
+            boolean oit,
+            CallbackInfo ci) {
         if (group != ChunkSectionLayerGroup.OPAQUE && group != ChunkSectionLayerGroup.TRANSLUCENT) {
             return;
         }
@@ -83,15 +84,15 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             } else if (!mgr.ensureInitialized() || !mgr.isActive()) {
                 return;
             }
-            if (!(this.textureView instanceof Dx12GpuTextureView atlasView)) {
-                return;
-            }
-            RenderTarget rt = group.outputTarget();
-            if (rt == null || rt.width <= 0 || rt.height <= 0) {
+            if (!(textureView instanceof Dx12GpuTextureView atlasView)) {
                 return;
             }
             Minecraft mc = Minecraft.getInstance();
             if (mc == null || mc.gameRenderer == null) {
+                return;
+            }
+            RenderTarget rt = mc.gameRenderer.mainRenderTarget();
+            if (rt == null || rt.width <= 0 || rt.height <= 0) {
                 return;
             }
             GpuTextureView lightmapView = mc.gameRenderer.lightmap();
@@ -112,11 +113,40 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             }
 
             Dx12CommandEncoderBackend encoder = Dx12Device.sharedEncoder();
-            if (encoder == null || encoder.dx12HasActiveRenderPass()) {
+            if (encoder == null) {
                 return;
             }
             long cmdCtx = encoder.dx12NativeHandle();
             if (cmdCtx == 0L) {
+                return;
+            }
+            if (encoder.dx12HasActiveRenderPass()) {
+                if (!GpuTerrainPrePass.isCulledThisFrame()) {
+                    return;
+                }
+                if (isTranslucent) {
+                    if (Dx12RenderProf.ENABLED) {
+                        Dx12RenderProf.begin(Dx12RenderProf.TRANSLUCENT_RENDER);
+                    }
+                    try {
+                        mgr.renderTranslucent(cmdCtx,
+                                atlasHandle, lightmapHandle, samplerHandle,
+                                true, false, rt.width, rt.height);
+                    } finally {
+                        encoder.dx12InvalidateActivePassState();
+                        if (Dx12RenderProf.ENABLED) {
+                            Dx12RenderProf.end(Dx12RenderProf.TRANSLUCENT_RENDER);
+                        }
+                    }
+                } else {
+                    try {
+                        mgr.renderSolidAndCutout(cmdCtx,
+                                atlasHandle, lightmapHandle, samplerHandle,
+                                true, false, rt.width, rt.height);
+                    } finally {
+                        encoder.dx12InvalidateActivePassState();
+                    }
+                }
                 return;
             }
             encoder.dx12EnsureListOpen();

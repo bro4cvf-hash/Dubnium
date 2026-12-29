@@ -1,7 +1,7 @@
 package com.xgdt.dx12.dx12.lod;
 
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.xgdt.dx12.dx12.Dx12GpuBuffer;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;

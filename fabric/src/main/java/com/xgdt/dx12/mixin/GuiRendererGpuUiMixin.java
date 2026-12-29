@@ -1,6 +1,6 @@
 package com.xgdt.dx12.mixin;
 
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.blaze3d.pipeline.RenderTarget;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
@@ -90,6 +90,23 @@ public abstract class GuiRendererGpuUiMixin {
     @Unique
     private final GpuUiFrameHelper dx12_frame = new GpuUiFrameHelper();
 
+    @Unique
+    private boolean dx12_drawInterceptActive;
+    @Unique
+    private GpuUiTextManager dx12_drawMgr;
+    @Unique
+    private Dx12CommandEncoderBackend dx12_drawEncoder;
+    @Unique
+    private long dx12_drawCmdCtx;
+    @Unique
+    private long dx12_drawDepthHandle;
+    @Unique
+    private boolean dx12_drawHasDepth;
+    @Unique
+    private boolean dx12_hasBeforeBlur;
+    @Unique
+    private boolean dx12_hasAfterBlur;
+
     @Inject(method = "prepare", at = @At("HEAD"))
     private void dx12_gpuUiPrepareHead(CallbackInfo ci) {
         this.dx12_frame.onPrepareHead();
@@ -127,8 +144,16 @@ public abstract class GuiRendererGpuUiMixin {
         this.dx12_frame.onAddElementReturn(this.draws.size());
     }
 
-    @Inject(method = "draw", at = @At("HEAD"), cancellable = true)
-    private void dx12_gpuUiDraw(CallbackInfo ci) {
+    @Inject(method = "draw", at = @At("HEAD"))
+    private void dx12_gpuUiDrawHead(CallbackInfo ci) {
+        this.dx12_drawInterceptActive = false;
+        this.dx12_drawMgr = null;
+        this.dx12_drawEncoder = null;
+        this.dx12_drawCmdCtx = 0L;
+        this.dx12_drawDepthHandle = 0L;
+        this.dx12_drawHasDepth = false;
+        this.dx12_hasBeforeBlur = false;
+        this.dx12_hasAfterBlur = false;
         if (!this.dx12_frame.canInterceptDraw()) {
             return;
         }
@@ -143,40 +168,128 @@ public abstract class GuiRendererGpuUiMixin {
                 || !(target.getColorTexture() instanceof Dx12GpuTexture colorTex)) {
             return;
         }
-
         try {
             GpuBufferSlice dynamicTransforms = this.dx12_frame.setupDrawState(
                     this.guiProjection, this.guiProjectionMatrixBuffer,
                     target, colorTex, encoder, mgr, mc);
             if (dynamicTransforms == null) {
+                this.dx12_frame.finishDraw(mgr);
                 return;
             }
-            long cmdCtx = encoder.dx12NativeHandle();
-            long depthHandle = (target.useDepth && target.getDepthTexture() instanceof Dx12GpuTexture dt)
+            long depthHandle = (target.hasDepth() && target.getDepthTexture() instanceof Dx12GpuTexture dt)
                     ? dt.handle()
                     : 0L;
-            boolean hasDepth = depthHandle != 0L;
-
-            // 1. Replay BEFORE_BLUR segments in exact submission order
-            dx12_replaySegments(0, this.dx12_frame.segAfterBlurStart(), DX12_BEFORE_BLUR_LABEL,
-                    target, dynamicTransforms, encoder, cmdCtx, mgr, depthHandle, hasDepth);
-
-            // 2. If AFTER_BLUR has any segments, clear depth & run blur just like vanilla GuiRenderer.draw()
-            if (this.dx12_frame.segAfterBlurStart() < this.dx12_frame.segTotal()) {
-                if (target.getDepthTexture() != null) {
-                    RenderSystem.getDevice().createCommandEncoder()
-                            .clearDepthTexture(target.getDepthTexture(), 0.0);
-                }
-                mc.gameRenderer.processBlurEffect();
-                dx12_replaySegments(this.dx12_frame.segAfterBlurStart(), this.dx12_frame.segTotal(),
-                        DX12_AFTER_BLUR_LABEL, target, dynamicTransforms, encoder, cmdCtx, mgr, depthHandle, hasDepth);
-            }
-
-            ci.cancel();
+            this.dx12_drawMgr = mgr;
+            this.dx12_drawEncoder = encoder;
+            this.dx12_drawCmdCtx = encoder.dx12NativeHandle();
+            this.dx12_drawDepthHandle = depthHandle;
+            this.dx12_drawHasDepth = depthHandle != 0L;
+            int afterStart = this.dx12_frame.segAfterBlurStart();
+            this.dx12_hasBeforeBlur = afterStart > 0;
+            this.dx12_hasAfterBlur = afterStart < this.dx12_frame.segTotal();
+            this.dx12_drawInterceptActive = true;
         } catch (Throwable t) {
-            GpuUiFrameHelper.logOnce("draw replay error", t);
-        } finally {
+            GpuUiFrameHelper.logOnce("draw setup error", t);
             this.dx12_frame.finishDraw(mgr);
+        }
+    }
+
+    @Redirect(
+            method = "draw",
+            at = @At(value = "INVOKE", target = "Ljava/util/List;isEmpty()Z")
+    )
+    private boolean dx12_gpuUiDrawsIsEmpty(List<?> list) {
+        return !this.dx12_drawInterceptActive && list.isEmpty();
+    }
+
+    @Redirect(
+            method = "draw",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/client/gui/render/GuiRenderer;firstDrawIndexAfterBlur:I",
+                    ordinal = 0
+            )
+    )
+    private int dx12_gpuUiBeforeBlurGate(GuiRenderer self) {
+        if (this.dx12_drawInterceptActive && this.dx12_hasBeforeBlur) {
+            return Math.max(1, this.firstDrawIndexAfterBlur);
+        }
+        return this.firstDrawIndexAfterBlur;
+    }
+
+    @Redirect(
+            method = "draw",
+            at = @At(
+                    value = "FIELD",
+                    target = "Lnet/minecraft/client/gui/render/GuiRenderer;firstDrawIndexAfterBlur:I",
+                    ordinal = 2
+            )
+    )
+    private int dx12_gpuUiAfterBlurGate(GuiRenderer self) {
+        if (this.dx12_drawInterceptActive) {
+            return this.dx12_hasAfterBlur ? -1 : Integer.MAX_VALUE;
+        }
+        return this.firstDrawIndexAfterBlur;
+    }
+
+    @Redirect(
+            method = "draw",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/gui/render/GuiRenderer;executeDrawRange(Ljava/util/function/Supplier;Lcom/mojang/blaze3d/pipeline/RenderTarget;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;II)V",
+                    ordinal = 0
+            )
+    )
+    private void dx12_gpuUiExecuteBeforeBlur(
+            GuiRenderer self, Supplier<String> name, RenderTarget target,
+            GpuBufferSlice dynamicTransforms, int start, int end) {
+        if (!this.dx12_drawInterceptActive) {
+            this.executeDrawRange(name, target, dynamicTransforms, start, end);
+            return;
+        }
+        try {
+            dx12_replaySegments(0, this.dx12_frame.segAfterBlurStart(), DX12_BEFORE_BLUR_LABEL,
+                    target, dynamicTransforms, this.dx12_drawEncoder, this.dx12_drawCmdCtx,
+                    this.dx12_drawMgr, this.dx12_drawDepthHandle, this.dx12_drawHasDepth);
+        } catch (Throwable t) {
+            GpuUiFrameHelper.logOnce("draw before-blur replay error", t);
+        }
+    }
+
+    @Redirect(
+            method = "draw",
+            at = @At(
+                    value = "INVOKE",
+                    target = "Lnet/minecraft/client/gui/render/GuiRenderer;executeDrawRange(Ljava/util/function/Supplier;Lcom/mojang/blaze3d/pipeline/RenderTarget;Lcom/mojang/renderpearl/api/buffers/GpuBufferSlice;II)V",
+                    ordinal = 1
+            )
+    )
+    private void dx12_gpuUiExecuteAfterBlur(
+            GuiRenderer self, Supplier<String> name, RenderTarget target,
+            GpuBufferSlice dynamicTransforms, int start, int end) {
+        if (!this.dx12_drawInterceptActive) {
+            this.executeDrawRange(name, target, dynamicTransforms, start, end);
+            return;
+        }
+        try {
+            dx12_replaySegments(this.dx12_frame.segAfterBlurStart(), this.dx12_frame.segTotal(),
+                    DX12_AFTER_BLUR_LABEL, target, dynamicTransforms, this.dx12_drawEncoder,
+                    this.dx12_drawCmdCtx, this.dx12_drawMgr, this.dx12_drawDepthHandle, this.dx12_drawHasDepth);
+        } catch (Throwable t) {
+            GpuUiFrameHelper.logOnce("draw after-blur replay error", t);
+        }
+    }
+
+    @Inject(method = "draw", at = @At("RETURN"))
+    private void dx12_gpuUiDrawReturn(CallbackInfo ci) {
+        if (this.dx12_drawInterceptActive) {
+            GpuUiTextManager mgr = this.dx12_drawMgr;
+            this.dx12_drawInterceptActive = false;
+            this.dx12_drawMgr = null;
+            this.dx12_drawEncoder = null;
+            if (mgr != null) {
+                this.dx12_frame.finishDraw(mgr);
+            }
         }
     }
 

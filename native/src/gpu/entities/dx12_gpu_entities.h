@@ -205,4 +205,26 @@ bool sortTranslucentBackToFront(const uint8_t* src, size_t srcByteCap,
                                 int count,
                                 bool* outAlreadySorted = nullptr);
 
+// Read-only view of shared geometry arena & skin table for dedicated renderers (e.g. dx12_gpu_block_entities).
+struct SharedArenaInfo {
+    ID3D12Resource* vertexArena = nullptr;
+    ID3D12Resource* indexArena = nullptr;
+    int maxVertices = 0;
+    int maxIndices = 0;
+    uint32_t maxSkinSlots = 0;
+    bool tier1Mode = false;
+    bool ready = false;
+};
+SharedArenaInfo getSharedArenaInfo();
+
+// Sync command list generation, ensure bootstrap/whiteTex uploaded, and transition
+// pending skins plus vertexArena/indexArena to combined read states under gState.mutex.
+void prepareExternalRead(CommandContext* ctx);
+
+// Pre-pass preparation (must run OUTSIDE an active RenderPass): runs bootstrap uploads,
+// pending skin transitions, optional lightmap/shadowTex transitions, and transitions
+// arenas/staticInstanceBuf/shadowIndexBuf into their read states so subsequent draws
+// can record barrier-free inside an active RenderPass.
+void prepareFrame(CommandContext* ctx, Dx12Object* lightmapView, Dx12Object* shadowTexView);
+
 }  // namespace dx12mc::gpu_entities

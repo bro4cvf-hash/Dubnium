@@ -1,10 +1,12 @@
 package com.xgdt.dx12.dx12;
 
-import com.mojang.blaze3d.pipeline.RenderPipeline;
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.pipeline.RenderPipeline;
+import com.mojang.renderpearl.api.pipeline.ShaderType;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.shaderpack.ShaderPackManager;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.client.renderer.state.level.LevelRenderState;
@@ -12,6 +14,8 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Matrix4f;
 
+import java.lang.invoke.MethodHandles;
+import java.lang.invoke.VarHandle;
 import java.util.List;
 
 /**
@@ -47,8 +51,16 @@ public final class OutlineScissor {
     /** Reusable empty sentinel representing a projected region completely outside the screen. */
     public static final Rect EMPTY = new Rect(0, 0, 0, 0);
 
-    private OutlineScissor() {
+    private static final VarHandle ENTITY_OUTLINE_TARGET_VH = findOutlineTargetHandle();
+
+    private static VarHandle findOutlineTargetHandle() {
+        try {
+            return MethodHandles.privateLookupIn(LevelRenderer.class, MethodHandles.lookup())
+                    .findVarHandle(LevelRenderer.class, "entityOutlineTarget", RenderTarget.class);
+        } catch (Throwable ignored) { return null; }
     }
+
+    private OutlineScissor() { }
 
     /**
      * Integer screen-space rectangle {@code [minX, minY, maxX, maxY]} with bottom-left origin.
@@ -236,7 +248,7 @@ public final class OutlineScissor {
         if (!isEnabled() || pipeline == null) {
             return null;
         }
-        Identifier fragId = pipeline.getFragmentShader();
+        Identifier fragId = pipeline.getShaders().get(ShaderType.FRAGMENT);
         if (!isVanillaOutlinePass(passName, fragId != null ? fragId.toString() : null)) {
             return null;
         }
@@ -246,7 +258,9 @@ public final class OutlineScissor {
             return null;
         }
 
-        RenderTarget target = minecraft.levelRenderer.entityOutlineTarget();
+        RenderTarget target = ENTITY_OUTLINE_TARGET_VH != null
+            ? (RenderTarget) ENTITY_OUTLINE_TARGET_VH.get(minecraft.levelRenderer)
+            : null;
         if (target == null || target.width <= 0 || target.height <= 0) {
             return null;
         }

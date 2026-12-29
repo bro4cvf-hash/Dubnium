@@ -34,7 +34,7 @@ public abstract class VectorInternerMixin {
     private Vector3fc to;
 
     @Inject(
-        method = "<init>(Lorg/joml/Vector3fc;Lorg/joml/Vector3fc;Ljava/util/Map;Lnet/minecraft/client/resources/model/cuboid/CuboidRotation;ZI)V",
+        method = "<init>(Lorg/joml/Vector3fc;Lorg/joml/Vector3fc;Ljava/util/Map;Lnet/minecraft/client/resources/model/cuboid/CuboidRotation;Lnet/minecraft/core/Direction;I)V",
         at = @At("RETURN"),
         remap = false
     )
@@ -43,7 +43,7 @@ public abstract class VectorInternerMixin {
         Vector3fc to,
         Map<Direction, CuboidFace> faces,
         CuboidRotation rotation,
-        boolean shade,
+        Direction shadeDirection,
         int lightEmission,
         CallbackInfo ci
     ) {

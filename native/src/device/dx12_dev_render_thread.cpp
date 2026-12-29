@@ -1,4 +1,5 @@
 #include "dx12_device_internal.h"
+#include "dx12_timed_lock.h"
 
 namespace dx12mc::dev {
 
@@ -99,7 +100,7 @@ DWORD WINAPI renderThreadFunc(LPVOID /*param*/) {
             gAsyncOwnsPresent.store(true, std::memory_order_release);
             const UINT64 submittedNow = gSubmittedFramesAtomic.fetch_add(1, std::memory_order_seq_cst) + 1;
             if (gPresentWaiters.load(std::memory_order_acquire) > 0) {
-                std::lock_guard<std::mutex> lk(gPresentMtx);
+                TimedLockGuard lk(gPresentMtx, kMtxPresent);
                 gSubmittedFrames = submittedNow;
                 gPresentCv.notify_all();
             }
@@ -163,7 +164,17 @@ void waitForPendingPresentsBounded(UINT maxInFlight) {
         WaiterGuard() { gPresentWaiters.fetch_add(1, std::memory_order_seq_cst); }
         ~WaiterGuard() { gPresentWaiters.fetch_sub(1, std::memory_order_release); }
     };
-    std::unique_lock<std::mutex> lk(gPresentMtx);
+    std::unique_lock<std::mutex> lk(gPresentMtx, std::defer_lock);
+    if (!lk.try_lock()) {
+        const int64_t tLock0 = timedLockQpcNow();
+        lk.lock();
+        const int64_t dtLock = timedLockQpcNow() - tLock0;
+        MutexWaitCounters& mc = mutexWaitCounters();
+        if (dtLock > 0) {
+            mc.waitTicks[kMtxPresent].fetch_add(static_cast<uint64_t>(dtLock), std::memory_order_relaxed);
+        }
+        mc.contentions[kMtxPresent].fetch_add(1u, std::memory_order_relaxed);
+    }
     WaiterGuard waiterGuard;
     auto donePred = [allowed] {
         return gSubmittedFramesAtomic.load(std::memory_order_acquire) <=

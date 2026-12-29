@@ -17,15 +17,14 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * MoreCulling is absent or uses a different versioned signature.
  */
 @Pseudo
-@Mixin(targets = "ca.fxco.moreculling.MoreCullingClient", remap = false)
+@Mixin(targets = "ca.fxco.moreculling.MoreCullingFabric", remap = false)
 public abstract class MoreCullingDisableMixin {
 
-    @Inject(method = "onInitializeClient", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    @Inject(method = "onInitializeClient", at = @At("TAIL"), require = 0, remap = false)
     private void dx12$disableMoreCullingInit(CallbackInfo ci) {
         if (!ModCompatFlags.isMoreCullingLoaded() || !Dx12Config.getInstance().isDisableSupersededMods()) {
             return;
         }
         SupersededModsGuard.disableMoreCullingConfig();
-        ci.cancel();
     }
 }

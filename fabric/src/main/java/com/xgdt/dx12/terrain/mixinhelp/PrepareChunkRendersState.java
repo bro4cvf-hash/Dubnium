@@ -1,20 +1,20 @@
 package com.xgdt.dx12.terrain.mixinhelp;
 
-import com.mojang.blaze3d.IndexType;
-import com.mojang.blaze3d.buffers.GpuBuffer;
-import com.mojang.blaze3d.buffers.GpuBufferSlice;
-import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.textures.GpuTextureView;
 import com.mojang.blaze3d.vertex.TlsfAllocator;
 import com.mojang.blaze3d.vertex.UberGpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import com.mojang.renderpearl.api.pipeline.IndexType;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.cull.UberAllocCache;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.objects.ObjectArrayList;
 import java.util.ArrayList;
 import java.util.List;
-import net.minecraft.client.renderer.DynamicUniforms;
+import net.minecraft.client.renderer.DynamicGpuData;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.chunk.ChunkSectionsToRender;
 import net.minecraft.client.renderer.chunk.SectionMesh;
@@ -51,10 +51,14 @@ public final class PrepareChunkRendersState {
     private long lastVisibleLastNode;
 
     public ChunkSectionsToRender prepare(
-            Matrix4fc modelViewMatrix,
-            ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections,
-            TextureManager textureManager,
-            SectionRenderDispatcher dispatcher) {
+            Matrix4fc modelViewMatrix, ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections,
+            TextureManager textureManager, SectionRenderDispatcher dispatcher) {
+        return prepare(modelViewMatrix, visibleSections, textureManager, dispatcher, 0L);
+    }
+
+    public ChunkSectionsToRender prepare(
+            Matrix4fc modelViewMatrix, ObjectArrayList<SectionRenderDispatcher.RenderSection> visibleSections,
+            TextureManager textureManager, SectionRenderDispatcher dispatcher, long fadeMillis) {
         if (this.disabled) {
             return null;
         }
@@ -64,7 +68,7 @@ public final class PrepareChunkRendersState {
             final int[] strides = this.buckets.ensureVertexStrides(layers, layerCount);
             final Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>[] maps =
                 this.buckets.resetDrawGroups(layers, layerCount);
-            final ArrayList<DynamicUniforms.ChunkSectionInfo> infos =
+            final ArrayList<DynamicGpuData.ChunkSectionInfo> infos =
                 this.buckets.resetSectionInfos(visibleSections.size());
 
             int maxIndicesRequired = 0;
@@ -75,18 +79,20 @@ public final class PrepareChunkRendersState {
 
             if (dispatcher != null) {
                 maxIndicesRequired = this.collectSectionDraws(
-                    modelViewMatrix, visibleSections, dispatcher, layers, layerCount,
-                    strides, maps, infos, atlasWidth, atlasHeight
+                    visibleSections, dispatcher, layers, layerCount,
+                    strides, maps, infos, fadeMillis
                 );
             } else {
                 this.resetSkipCache();
             }
 
-            final DynamicUniforms.ChunkSectionInfo[] infoArr = this.buckets.copySectionInfos(infos);
+            final DynamicGpuData.ChunkSectionInfo[] infoArr = this.buckets.copySectionInfos(infos);
+            final GpuBufferSlice terrainUbo =
+                RenderSystem.getDynamicUniforms().writeTerrainTransform(modelViewMatrix, atlasWidth, atlasHeight);
             final GpuBufferSlice[] chunkSectionSlices =
                 RenderSystem.getDynamicUniforms().writeChunkSections(infoArr);
-            return new ChunkSectionsToRender(
-                textureView, this.buckets.drawGroups, maxIndicesRequired, chunkSectionSlices
+            return new ChunkSectionsToRender.DrawSeparate(
+                terrainUbo, this.buckets.flattenDrawGroups(layers, layerCount), maxIndicesRequired, chunkSectionSlices
             );
         } catch (Throwable t) {
             this.disabled = true;
@@ -98,16 +104,10 @@ public final class PrepareChunkRendersState {
     }
 
     private int collectSectionDraws(
-            Matrix4fc modelViewMatrix,
             ObjectArrayList<SectionRenderDispatcher.RenderSection> visible,
-            SectionRenderDispatcher dispatcher,
-            ChunkSectionLayer[] layers,
-            int layerCount,
-            int[] strides,
+            SectionRenderDispatcher dispatcher, ChunkSectionLayer[] layers, int layerCount, int[] strides,
             Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>[] maps,
-            ArrayList<DynamicUniforms.ChunkSectionInfo> infos,
-            int atlasWidth,
-            int atlasHeight) {
+            ArrayList<DynamicGpuData.ChunkSectionInfo> infos, long fadeMillis) {
         final int sectionCount = visible.size();
         final boolean useUberCache = this.uberCache.ensureCache(dispatcher, layers);
         final UberGpuBuffer<SectionMesh>[] cachedVBs = useUberCache ? this.uberCache.cachedVertexBuffers : null;
@@ -167,8 +167,8 @@ public final class PrepareChunkRendersState {
                     dispatcherLocked = true;
                 }
                 maxIndicesRequired = this.collectSingleSection(
-                    modelViewMatrix, dispatcher, section, mesh, gpuMask, layers, layerCount,
-                    cachedVBs, cachedIBs, strides, maps, infos, now, atlasWidth, atlasHeight,
+                    dispatcher, section, mesh, gpuMask, layers, layerCount,
+                    cachedVBs, cachedIBs, strides, maps, infos, now, fadeMillis,
                     maxIndicesRequired
                 );
             }
@@ -196,21 +196,11 @@ public final class PrepareChunkRendersState {
     }
 
     private int collectSingleSection(
-            Matrix4fc modelViewMatrix,
-            SectionRenderDispatcher dispatcher,
-            SectionRenderDispatcher.RenderSection section,
-            SectionMesh mesh,
-            int gpuMask,
-            ChunkSectionLayer[] layers,
-            int layerCount,
-            UberGpuBuffer<SectionMesh>[] cachedVBs,
-            UberGpuBuffer<SectionMesh>[] cachedIBs,
-            int[] strides,
-            Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>[] maps,
-            ArrayList<DynamicUniforms.ChunkSectionInfo> infos,
-            long now,
-            int atlasWidth,
-            int atlasHeight,
+            SectionRenderDispatcher dispatcher, SectionRenderDispatcher.RenderSection section,
+            SectionMesh mesh, int gpuMask, ChunkSectionLayer[] layers, int layerCount,
+            UberGpuBuffer<SectionMesh>[] cachedVBs, UberGpuBuffer<SectionMesh>[] cachedIBs,
+            int[] strides, Int2ObjectOpenHashMap<List<RenderPass.Draw<GpuBufferSlice[]>>>[] maps,
+            ArrayList<DynamicGpuData.ChunkSectionInfo> infos, long now, long fadeMillis,
             int maxIndicesRequired) {
         final BlockPos origin = section.getRenderOrigin();
         int sectionInfoIdx = -1;
@@ -265,9 +255,9 @@ public final class PrepareChunkRendersState {
 
             if (sectionInfoIdx == -1) {
                 sectionInfoIdx = infos.size();
-                infos.add(new DynamicUniforms.ChunkSectionInfo(
-                    modelViewMatrix, origin.getX(), origin.getY(), origin.getZ(),
-                    section.getVisibility(now), atlasWidth, atlasHeight
+                infos.add(new DynamicGpuData.ChunkSectionInfo(
+                    origin.getX(), origin.getY(), origin.getZ(),
+                    section.getVisibility(now, fadeMillis)
                 ));
             }
 
