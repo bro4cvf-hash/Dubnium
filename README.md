@@ -1,36 +1,84 @@
 <div align="center">
 
-# Dubnium
+<h1>Dubnium</h1>
 
-### Native DirectX 12 GPU-Driven Rendering Backend for Minecraft 26.3
+<p><strong>Native DirectX 12 GPU-Driven Rendering Backend for Minecraft 26.3</strong></p>
 
-*A performance-focused derivative of [DirectXmod](https://github.com/366862732/DirectXmod) — engineered for ultra-low draw-call overhead, locked 1% / 0.1% lows, and busy multiplayer servers.*
+<p>
+  <em>A performance-focused derivative of <a href="https://github.com/366862732/DirectXmod">DirectXmod</a> — engineered for ultra-low draw-call overhead, rock-solid 1% / 0.1% lows, and crowded multiplayer servers.</em>
+</p>
 
 <p>
   <a href="https://github.com/bro4cvf-hash/Dubnium"><img src="https://img.shields.io/badge/Minecraft-26.3-62B47A?style=for-the-badge&logo=minecraft&logoColor=white" alt="Minecraft 26.3"></a>
   <a href="https://adoptium.net/"><img src="https://img.shields.io/badge/Java-25-ED8B00?style=for-the-badge&logo=openjdk&logoColor=white" alt="Java 25"></a>
-  <a href="https://fabricmc.net/"><img src="https://img.shields.io/badge/Fabric-0.20.1+-DBD0B4?style=for-the-badge&logo=fabric&logoColor=black" alt="Fabric Loader"></a>
-  <a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-graphics"><img src="https://img.shields.io/badge/Backend-Direct3D%2012-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Direct3D 12"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue?style=for-the-badge" alt="Apache 2.0 License"></a>
+  <a href="https://fabricmc.net/"><img src="https://img.shields.io/badge/Fabric-0.20.1+-DBD0B4?style=for-the-badge" alt="Fabric Loader 0.20.1+"></a>
+  <a href="https://learn.microsoft.com/en-us/windows/win32/direct3d12/direct3d-12-graphics"><img src="https://img.shields.io/badge/Direct3D-12%20%7C%20SM%206.5-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Direct3D 12 Shader Model 6.5"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-2F80ED?style=for-the-badge" alt="Apache 2.0 License"></a>
 </p>
 
 <p>
-  <a href="#credits--attribution">Credits</a> •
-  <a href="#architecture">Architecture</a> •
-  <a href="#benchmarks">Benchmarks</a> •
-  <a href="#whats-new-in-dubnium">Features</a> •
-  <a href="#getting-started">Build &amp; Install</a> •
-  <a href="#configuration--flags">Config &amp; Flags</a>
+  <img src="https://img.shields.io/badge/C%2B%2B17-159%20.cpp%20%7C%2081%20.h%20%7C%203%20.hlsl-00599C?style=flat-square&logo=cplusplus&logoColor=white" alt="Native C++17">
+  <img src="https://img.shields.io/badge/Java-515%20main%20%7C%20202%20mixins-5382A1?style=flat-square" alt="Java codebase">
+  <img src="https://img.shields.io/badge/JUnit%205-82%20test%20files-25A162?style=flat-square" alt="JUnit 5 tests">
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-0078D6?style=flat-square" alt="Windows x64">
+  <img src="https://img.shields.io/badge/RTX%205060-3%2C234%20FPS%20combined%20bench-76B900?style=flat-square&logo=nvidia&logoColor=white" alt="RTX 5060 benchmark">
+</p>
+
+<p>
+  <a href="#highlights">Highlights</a> ·
+  <a href="#credits--attribution">Credits</a> ·
+  <a href="#whats-new-in-dubnium">Features</a> ·
+  <a href="#architecture">Architecture</a> ·
+  <a href="#benchmarks">Benchmarks</a> ·
+  <a href="#video-settings-ui">UI</a> ·
+  <a href="#getting-started">Install &amp; Build</a> ·
+  <a href="#configuration--flags">Config</a> ·
+  <a href="#project-layout">Layout</a>
 </p>
 
 </div>
 
 ---
 
+## Highlights
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>Unified D3D12 Scene Core</strong><br>
+      Single v1.1 <code>DESCRIPTORS_VOLATILE</code> universal root signature, shared 16,384-slot bindless heap, and one fail-closed <code>whiteTex</code> shared across all 8 native GPU sub-engines.
+    </td>
+    <td width="33%" valign="top">
+      <strong>8 GPU-Driven Sub-Engines</strong><br>
+      Terrain (SM 6.5 AS+MS + Hi-Z), entities &amp; block entities, items, particles, animated atlas textures, UI/world text, and weather — all running natively in <code>dx12_mc.dll</code>.
+    </td>
+    <td width="33%" valign="top">
+      <strong>1% &amp; 0.1% Low Focus</strong><br>
+      Off-Core-0 thread placement, EcoQoS disabled, MMCSS <code>"Games"</code> priority, Reflex-style pacing, buffer pool retention, and work-conserving tick slicers.
+    </td>
+  </tr>
+  <tr>
+    <td width="33%" valign="top">
+      <strong>SM 6.5 Terrain &amp; LOD</strong><br>
+      Mesh-shader terrain with NPOT-safe Hi-Z occlusion culling, bitonic translucent sorting, 1-pass <code>DirectTerrainMesher</code>, and voxel LOD up to 1,024 chunks.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Upscaling &amp; Ray Tracing</strong><br>
+      Inherits NVIDIA DLSS SR / Frame-Gen, Intel XeSS SR, FXAA / CAS sharpening, DXR ray-traced shadows, custom HLSL shader packs, and F10 offline rendering.
+    </td>
+    <td width="33%" valign="top">
+      <strong>Clean &amp; Tested</strong><br>
+      Every hand-written logic file kept under 350 lines across 19 Java packages and 19 native dirs, backed by 82 JUnit 5 test suites and strict ABI / JNI parity checks.
+    </td>
+  </tr>
+</table>
+
+---
+
 > [!IMPORTANT]
 > ## Credits & Attribution
 >
-> **Dubnium** is built directly on top of [**DirectXmod**](https://github.com/366862732/DirectXmod) by its original authors. All core Direct3D 12 / Direct3D 11 backend architecture, NVIDIA NGX DLSS & Intel XeSS integration, voxel LOD engine, DXR ray-traced shadows, shader pack pipeline, and settings UI come from the upstream project:
+> **Dubnium** is built directly on top of [**DirectXmod**](https://github.com/366862732/DirectXmod) by its original authors. All core Direct3D 12 / Direct3D 11 backend architecture, NVIDIA NGX DLSS & Intel XeSS integration, voxel LOD engine, DXR ray-traced shadows, shader pack pipeline, and base UI originate from the upstream project:
 >
 > | Role | Author | Upstream Module |
 > | :--- | :--- | :--- |
@@ -44,17 +92,38 @@
 
 ## What's New in Dubnium
 
-Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.3 / Java 25), Dubnium adds **39 native C++ `.cpp` modules**, **82 client Mixins**, and **16 JUnit 5 test suites**:
+Built on **Minecraft 26.3** (Mojang official mappings), **Java 25**, and **Fabric**, Dubnium replaces major vanilla rendering bottlenecks with a unified native D3D12 pipeline:
 
-| Area | Key Improvements |
-| :--- | :--- |
-| **GPU-Driven Terrain** | Native D3D12 mesh rendering (`dx12_gpu_terrain_mesh.cpp`, `gpu_terrain_mesh.hlsl`), **NPOT-safe Hi-Z occlusion culling**, single-dispatch LDS bitonic sort (`<= 2048` translucent keys) with multi-pass global bitonic sort fallback up to `16,384` keys |
-| **GPU-Driven World Passes** | Dedicated GPU pipelines for **entities / chests** (with pixel-accurate 2×3 affine enchantment glint UV matrices), **particles** (`48B` instances, `snorm16` quat VS expansion), **dropped/rendered items**, **animated atlas textures**, **UI & world text quads** (bindless `Texture2D[256]` + PS scissor), and **weather** |
-| **Frame Graph, PSO & Memory** | Lightweight frame graph (`dx12_frame_graph`), persistent PSO/shader cache (`dx12_pso_cache`), heap pool (`dx12_heap_pool`), sticky-pass batching (`Dx12StickyPass`), coalesced `ResourceBarrier` batches, and expanded upload/overflow ring pools |
-| **1% / 0.1% Low Stabilization** | `timeBeginPeriod(1)` timer resolution, tuned fence/async/present spin budgets (`200 us` / `150 us`), inline worker-0 bundle execution, render-thread `tryLock()` occlusion checks, and camera-closest coalesced terrain upload budgets |
-| **Multiplayer Tuning** | Resident-section vanilla re-upload skipping, 512-slot local-space nametag glyph cache, `VarHandle`-backed GUI item atlas stamping, per-frame config caching, and expanded UI/entity pools for crowded spawns, mega-farms, and 54-slot chest GUIs |
-| **Culling & CPU Micro-Opts** | Block-face, leaves, mangrove roots, entity, block-entity, particle, and sign-text culling; selective NBT reading for LOD caches; ASCII fast-path text measurement & string-width caching |
-| **Core DirectXmod Features** | Native D3D12 bypass of OpenGL, **NVIDIA DLSS / Frame-Gen**, **Intel XeSS**, **DXR ray-traced shadows**, **voxel LOD far-distance (32–1024 chunks)**, **FXAA / CAS upscaling**, **custom shader packs**, and **F10 ITRP offline rendering** |
+### Unified GPU Sub-Engines (`native/src/gpu/`)
+
+All 8 native engines share common headers (`dx12_gpu_common.h`, `dx12_gpu_d3d.h`) and the `dx12_scene` universal root signature, bindless heap, and `DEFAULT` VRAM + 4-slot `UPLOAD` slab (non-ReBAR friendly):
+
+| Sub-Engine | Pipeline Design | Key Detail |
+| :--- | :--- | :--- |
+| **`terrain`** | SM 6.5 AS+MS mesh shaders + indirect fallback | NPOT-safe Hi-Z occlusion culling, bitonic translucent sort, `DirectTerrainMesher` 1-pass packed compiler |
+| **`entities` & `block_entities`** | Unified shared arena & `gMeshes`/`gSprites` core | Tier A static `DEFAULT` VRAM **32B** `GpuBeInstance` (`ExecuteIndirect`) + Tier B dynamic `UPLOAD` ring **64B** `GpuDynamicPartInstance`; `CULL_BACK` on `CUTOUT_CULL`; exact `maxAbsDiff = 0.000000` parity |
+| **`items`** | Reuses `entities` vertex/index arena & `StagingRing` | Saves **20 MB** VRAM, **16 MB** staging ring, and **32 MB** overflow pool cap with lock-free atomic sharing |
+| **`particles`** | Instanced GPU expansion | `48B` instances with `snorm16` quaternion vertex-shader billboard expansion |
+| **`ui_text`** | Collapsed single `rootSig` + bindless `Texture2D[256]` | PS scissor clipping, cached quad reads (eliminates write-combined `UPLOAD` heap stalls), 512-slot nametag cache |
+| **`anim_tex`** | Batched compute atlas animation | Runs directly via compute dispatch (`-Ddx12.gpuAnimTexMinDirty=1` default) with `AtlasAnimFrameCache` deferral |
+| **`weather`** | Instanced GPU rain & snow | Replaces vanilla per-column weather geometry submission |
+
+### Frame Pacing, 1% / 0.1% Lows & CPU Efficiency
+
+- **OS Thread Scheduling**: Moves ideal cores off Core 0 (DPC/ISR core) to physical cores `2`/`3`, disables Windows 11 EcoQoS power throttling, and applies symmetric MMCSS `"Games"` priority (`DX12_MAIN_THREAD_MMCSS=1`).
+- **Low-Latency Present & Pacing**: Single-owner swapchain (`DX12 Render`), auto-tuned `DX12_MAX_PRESENT_INFLIGHT` (`3` on MUXless hybrid dGPUs, `1` on direct-output dGPUs), plus **Reflex AntiLag-style** low-latency pacing (`native/src/upscale/dx12_reflex*`).
+- **Allocation & GC Spike Elimination**: `GpuBufferPoolRetention` keeps pooled staged vertex buffers alive across frames (`-88%` count / `-91%` to `-94%` `[AllocSlow]` stall ms); grow-on-demand `GpuEntityBuffers` cut startup direct memory from `~86 MiB` to `~1.83 MiB`.
+- **Work-Conserving Slicers & Budgets**: FIFO `PacketBudget` (`750 µs` budget with `40 ms` starvation flush), client-side `animateTick` & `tickBlockEntities` slicers (default ON), opt-in entity/particle tick slicers, and `SoundEngineDeviceThrottleMixin` (`20 Hz → 1 Hz` device polling).
+- **Zero-Overhead Telemetry**: `TimedLockGuard` with zero-QPC `try_lock()` fast path and `RenderProfSpikeLogger` moving OS context-switch / working-set queries strictly onto a `MIN_PRIORITY` background thread.
+- **Culling & Fast Paths**: Block-face, cross-species leaves, mangrove roots, enclosed fluid, entity, block-entity, particle, and sign-text culling; `AtlasAnimFrameCache` (~3× faster `anim` tick); ASCII fast-path text measurement; selective NBT reads for LOD caches.
+
+### Inherited Core DirectXmod Features
+
+- Native D3D12 replacement of OpenGL (via Minecraft 26.3 RenderPearl / SDL3 backend hooks)
+- **NVIDIA DLSS Super Resolution & Frame Generation** (`DLSS/`) and **Intel XeSS Super Resolution** (`native/third_party/xess/`)
+- **FXAA**, **CAS sharpening**, and internal render scaling (`50%–100%`)
+- **DXR ray-traced shadows**, **voxel LOD far-distance rendering** (`32–1,024` chunks), and **custom HLSL shader packs** ([FORMAT.md](shaderpacks/FORMAT.md))
+- **F10 ITRP offline rendering** (frozen time + sub-pixel jitter + temporal accumulation)
 
 ---
 
@@ -64,40 +133,42 @@ Built on top of upstream **DirectXmod** (`gl4dx12` / Minecraft 26.3 / Java 25), 
 flowchart LR
     subgraph MC["Minecraft 26.3 (Java 25 / Fabric)"]
         Game["Game / Level / GUI"]
-        Mixins["82 Client Mixins\n(culling, fast text, hooks)"]
-        Managers["GPU Managers\nTerrain • Entity • Particle\nItem • AnimTex • UI • Weather"]
-        LOD["Voxel LOD & Culling\nBlockFace • Occlusion • Selective NBT"]
+        Mixins["202 Registered Mixins\n(175 files · culling, budgets, hooks)"]
+        Managers["Sub-Engine Managers\nTerrain · Entity/BE · Item\nParticle · AnimTex · UI · Weather"]
+        UI["Glass Video Settings\n11 Categories + Search"]
+        Compat["Compat & Debug\nSupersededModsGuard\nDx12DebugServer (:26246)"]
         Game --> Mixins --> Managers
-        Mixins --> LOD
+        Mixins --> Compat
+        Game --> UI
     end
 
-    subgraph Async["Scheduling & State"]
-        FG["Dx12FrameGraph\n(pass prologue & barriers)"]
-        Pool["Dx12AsyncContext\n(up to 8 bundle workers)"]
-        Sticky["Dx12StickyPass\n(batched uploads)"]
-        Managers --> FG
-        Managers --> Sticky
-        Managers --> Pool
+    subgraph Scene["Shared D3D12 Scene Core"]
+        Root["dx12_scene Universal Core\nv1.1 Root Sig · 16,384 Bindless Heap\nShared whiteTex · 4-Slot UPLOAD Slab"]
+        Async["P33 Async Context\n(up to 8 bundle workers)"]
+        PSO["PSO & Shader Cache\n+ Heap Pool"]
+        Managers --> Root
+        Managers --> Async
+        Root --> PSO
     end
 
     subgraph Native["Native D3D12 Engine (dx12_mc.dll)"]
-        JNI["JNI Bridge\n(jni_bridge*.cpp)"]
-        PSO["PSO & Shader Cache\n+ Heap Pool"]
-        GPUTerrain["GPU Terrain Mesh\nHi-Z Cull + Bitonic Sort"]
-        GPUPasses["GPU Entity / Particle /\nItem / AnimTex / UI / Weather"]
-        RT["DXR Shadows\nDLSS / DLSS-FG / XeSS"]
-        FG --> JNI
-        Sticky --> JNI
-        Pool --> JNI
-        JNI --> PSO
+        JNI["Thin JNI Bridges\n(native/src/jni/)"]
+        GPUTerrain["Terrain Engine\nSM 6.5 AS+MS · Hi-Z · Bitonic"]
+        GPUWorld["Entity / BE / Item\nShared 32B/64B Arena"]
+        GPUFx["Particle · AnimTex\nUI/Text · Weather"]
+        Post["DXR Shadows · Reflex\nDLSS / DLSS-FG / XeSS"]
+        Root --> JNI
+        Async --> JNI
         JNI --> GPUTerrain
-        JNI --> GPUPasses
-        JNI --> RT
+        JNI --> GPUWorld
+        JNI --> GPUFx
+        JNI --> Post
     end
 
-    GPUTerrain --> GPU["Direct3D 12 GPU\nSwapchain Present"]
-    GPUPasses --> GPU
-    RT --> GPU
+    GPUTerrain --> Swap["Single-Owner D3D12 Swapchain\n(6 buffers · kCommandRingSize = 4)"]
+    GPUWorld --> Swap
+    GPUFx --> Swap
+    Post --> Swap
 ```
 
 ---
@@ -105,68 +176,132 @@ flowchart LR
 ## Benchmarks
 
 > [!NOTE]
-> All numbers below are **synthetic GPU microbenchmarks** measured with `bench/dx12_bench.exe` on an **NVIDIA GeForce RTX 5060** (`1280×720`, `warmup=60`, `timed=400`). They measure individual native D3D12 engine speedups against the corresponding non-GPU-driven baseline inside the benchmark harness. Real in-world FPS depends on your CPU, world complexity, render distance, and mods.
+> Microbenchmark numbers come from `bench/dx12_bench.exe` on an **NVIDIA GeForce RTX 5060** (`1280×720`, non-ReBAR). Live FPS figures were measured in **Minecraft 26.3** (`New World`, `RD=8`, Generational ZGC 4 GB) and vary with CPU load, active sections, render distance, and installed mods.
 
-### Speedup vs Baseline (RTX 5060 — Higher is Better)
+<table>
+  <tr>
+    <td align="center" width="20%">
+      <strong>309.2 µs</strong><br>
+      <sub>Combined Frame Avg<br>(<code>3,234 FPS</code> · <code>dx12_bench</code>)</sub>
+    </td>
+    <td align="center" width="20%">
+      <strong>1,028 FPS</strong><br>
+      <sub>Combined 0.1% Low<br>(<code>1% low: 1,263 FPS</code>)</sub>
+    </td>
+    <td align="center" width="20%">
+      <strong>2,201 FPS</strong><br>
+      <sub>Live MC 26.3 Avg<br>(<code>RD=8</code> · opt-in slicers)</sub>
+    </td>
+    <td align="center" width="20%">
+      <strong>−91% to −94%</strong><br>
+      <sub><code>[AllocSlow]</code> Stall ms<br>(<code>17 → 2</code> startup events)</sub>
+    </td>
+    <td align="center" width="20%">
+      <strong>0.000000</strong><br>
+      <sub>BE Parity Max Diff<br>(32B static vs 64B dynamic)</sub>
+    </td>
+  </tr>
+</table>
+
+### Combined Full-Frame Progression (`dx12_bench.exe`, Lower is Better)
+
+Across major architectural passes on RTX 5060 (`full_frame_all_waves+present` — all GPU engines active):
 
 ```mermaid
 xychart-beta
-    title "GPU-Driven Pipeline Speedup (x vs Baseline, RTX 5060)"
-    x-axis ["Entities 200", "Entities 100", "Entities 50", "Chests 500", "Particles 10k", "Particles 2k", "Water 1.2k", "HUD 2k", "HUD 500"]
-    y-axis "Speedup (x)" 0 --> 32
-    bar [28.26, 22.25, 13.73, 12.68, 10.77, 7.24, 6.37, 3.50, 2.24]
+    title "Combined Full-Frame Average Time (µs, RTX 5060, Lower is Better)"
+    x-axis ["Post-Cleanup", "0.1% Lows Pass", "GPU Engine Unification"]
+    y-axis "Frame Time (µs)" 0 --> 950
+    bar [875.3, 371.5, 309.2]
 ```
 
-### Combined Full-Frame Stage Breakdown (RTX 5060 — Lower is Better)
+### Individual Engine Speedup vs Baseline (`ab_after_cleanup_clean.json`, Higher is Better)
 
-Measured across the combined `full_frame_all_waves+present` run (**338.8 µs total / 2,951 FPS** with all 7 GPU engines active):
+Computed directly from the paired CPU+GPU `vanilla` vs `gpu` workloads in the `ab_after_cleanup_clean.json` suite:
 
 ```mermaid
 xychart-beta
-    title "Combined Frame Time Breakdown (µs, RTX 5060, 1280x720)"
-    x-axis ["Terrain", "AnimTex", "Weather", "Particles", "UI/Text", "Water", "Items", "Chests", "Acquire+Blit", "Submit", "Present"]
-    y-axis "Time (µs)" 0 --> 120
-    bar [28.0, 24.2, 22.9, 17.0, 12.4, 4.8, 4.2, 3.7, 63.5, 47.6, 104.6]
+    title "GPU-Driven Pipeline Speedup vs Baseline (x, RTX 5060, 1280x720)"
+    x-axis ["Entities 200", "Particles 50k", "Particles 10k", "Entities 100", "Particles 2k", "Entities 50", "Chests 500", "Terrain MS 1.2k", "Water 1.2k", "HUD 2k"]
+    y-axis "Speedup (x)" 0 --> 12
+    bar [10.62, 9.53, 8.50, 5.59, 3.77, 3.46, 3.39, 2.43, 2.32, 1.44]
 ```
 
 <details>
-<summary><b>View full benchmark table (including crossover notes)</b></summary>
+<summary><b>View detailed benchmark &amp; live QA tables</b></summary>
 
-#### Latest Verified GPU Engine Numbers (RTX 5060, `1280×720`)
+#### 1. Unified Entity &amp; Block-Entity Engine (RTX 5060, `dx12_bench`)
 
-| Benchmark Workload | GPU Time (µs) | Speedup vs Baseline | Notes |
-| :--- | ---: | ---: | :--- |
-| `E_gpu_200` (200 entities) | `96.1 µs` | **28.26×** | Waves 1–3 suite |
-| `E_gpu_100` (100 entities) | `65.3 µs` | **22.25×** | Waves 1–3 suite |
-| `E_gpu_50` (50 entities) | `55.3 µs` | **13.73×** | Waves 1–3 suite |
-| `W1_gpu_chests_500` (500 chests) | `66.0 µs` | **12.68×** | Waves 1–3 suite |
-| `W3_gpu_particles_10k` (10k particles) | `275.9 µs` | **10.77×** | Waves 1–3 suite |
-| `W3_gpu_particles_2k` (2k particles) | `87.0 µs` | **7.24×** | Waves 1–3 suite |
-| `W2_gpu_water_1200` (1,200 water sections) | `72.8 µs` | **6.37×** | Waves 1–3 suite |
-| `W6_gpu_hud_2000` (2,000 HUD quads) | `54.9 µs` | **4.04×** | Post-stabilization (`71.7 µs` / `3.50×` in W1–3) |
-| `W4_gpu_items_500` (500 items) | `61.9 µs` | **2.68×** | Post-stabilization |
-| `W6_gpu_hud_500` (500 HUD quads) | `53.5 µs` | **2.24×** | Waves 1–3 suite |
-| `W5_gpu_animtex_256` (256 sprites × 5 mips) | `48.5 µs` | **1.86×** | Post-stabilization |
-| `W6_gpu_glyphs_2000` (2,000 glyphs) | `49.7 µs` | **1.36×** | Post-stabilization |
+| Workload | Before (µs) | After (µs) | Delta |
+| :--- | ---: | ---: | ---: |
+| `E_gpu_50` | `70.9` | `56.8` | **−19.9%** |
+| `E_gpu_100` | `86.9` | `72.9` | **−16.1%** |
+| `E_gpu_200` | `141.6` | `122.0` | **−13.8%** (`113.7` in P2) |
+| `E_cutout_nocull_200` | `115.2` | `86.9` | **−24.6%** |
+| `E_cutout_cull_200` | `112.3` | `87.0` | **−22.5%** |
+| `Sort_translucent_unsorted_3800` | `58.2` | `54.2` | **−6.9%** |
+| `NEW_128s_400p_51k` (vs legacy static) | `332.7` | `35.5` | **9.4× faster** |
+| `ui_text_w6` (cached quad read fix) | `230.7` | `7.6` | **−96.7%** |
+
+#### 2. Paired Baseline vs GPU (`ab_after_cleanup_clean.json`, RTX 5060, `1280×720`)
+
+| Workload | Baseline Avg (µs) | GPU Avg (µs) | Speedup |
+| :--- | ---: | ---: | ---: |
+| `E_gpu_200` (200 entities) | `4,626.5` | `435.6` | **10.62×** |
+| `W3_gpu_particles_50k` (50k particles) | `20,429.0` | `2,143.2` | **9.53×** |
+| `W3_gpu_particles_10k` (10k particles) | `4,886.1` | `574.8` | **8.50×** |
+| `E_gpu_100` (100 entities) | `2,463.6` | `440.9` | **5.59×** |
+| `W3_gpu_particles_2k` (2k particles) | `1,252.7` | `332.6` | **3.77×** |
+| `E_gpu_50` (50 entities) | `1,340.0` | `387.7` | **3.46×** |
+| `W1_gpu_chests_500` (500 chests) | `1,389.7` | `409.7` | **3.39×** |
+| `8m. gpu_terrain_mesh_1200` (SM 6.5 AS+MS) | `506.8` | `208.2` | **2.43×** |
+| `W2_gpu_water_1200` (1,200 water sections) | `474.8` | `204.6` | **2.32×** |
+| `W6_gpu_hud_2000` (2,000 HUD quads) | `414.5` | `287.1` | **1.44×** |
+
+#### 3. Live Minecraft 26.3 Results (`New World`, `RD=8`, ZGC 4 GB)
+
+| Run Configuration | Avg FPS | 1% Low | 0.1% Low | Notes |
+| :--- | ---: | ---: | ---: | :--- |
+| **Defaults** (`373` sections) | `2,145` | `522` | `287` | `0` mutex contentions, `0` fallbacks, `directMesher 1127/1127` |
+| **Opt-in slicers** (`tickSlicer=true`, `1,004` sections) | **`2,201`** | **`580`** (+11.1%) | **`375`** (+30.7%) | `tEnt` −65%, tick −50% |
+| **Mixed entity/BE QA** (60 mobs, 25+ chests, shulkers) | `1,445` | `564` | `327` | Only `outline_no_cull` skipped (glowing outline intentionally vanilla) |
 
 > [!TIP]
-> **Known crossover points**: Animated atlas compute updates (`dx12_gpu_anim_tex`) have a barrier/heap overhead below ~96 dirty sprites (`64` sprites measured `38.6 µs` vs `27.9 µs` CPU baseline), so `TextureAtlasAnimGpuMixin` gates GPU dispatch behind `-Ddx12.gpuAnimTexMinDirty=96`.
+> **Mechanism-level improvements**: In Wave 2 testing, `GpuBufferPoolRetention` cut `[AllocSlow]` heap-creation stalls from **17 events (`51.77 ms`, max `7.43 ms`)** to **2 startup-only events (`3.26–4.50 ms`)**, while `AtlasAnimFrameCache` cut late tick-spike `anim` cost from `0.39 ms` mean (`0.62 ms` max) to `0.11–0.13 ms` mean (`0.16–0.26 ms` max). Small synthetic batches (e.g., `64` animated sprites or `100` chests) can be dominated by D3D12 submission overhead; GPU wins scale sharply with world density.
 
 </details>
 
 ---
 
-## Requirements
+## Video Settings UI
 
-| Component | Requirement |
+Dubnium features a searchable glass-style Video Settings screen (`Dx12VideoSettingsScreen`, accessible via Video Settings or ModMenu) organized into **11 categories**:
+
+| Display & Quality | Performance & Tuning | Visuals & Backend |
+| :--- | :--- | :--- |
+| **Display** — Resolution, AA, present options | **Optimizations** — Lossless GPU/CPU opts | **Animations** — Per-sprite atlas toggles |
+| **Quality** — Render distance, LOD, Hi-Z | **Trash PC** — Aggressive low-end presets | **Particles** — Particle culling & limits |
+| **Graphics Enhancements** — DLSS, XeSS, FG, CAS | **Preferences** — HUD overlay, Reflex, prof | **Details** — Terrain & entity detail toggles |
+| | | **Shaders** — HLSL shader packs |
+| | | **DX Support** — Adapter, tier & backend status |
+
+---
+
+## Requirements & Compatibility
+
+| Requirement | Specification |
 | :--- | :--- |
 | **OS** | Windows 10 / 11 (x64) |
-| **Java** | JDK 25 (64-bit) |
 | **Minecraft** | `26.3` (Mojang official mappings) |
-| **Fabric Loader** | `>= 0.20.1` |
+| **Java** | JDK 25 (64-bit) — Generational ZGC recommended |
+| **Fabric Loader** | `>= 0.16.0` (built & tested against `0.20.1`) |
 | **Fabric API** | `0.169.0+26.3` |
-| **GPU** | Direct3D 12–capable GPU (NVIDIA/Intel required for DLSS/XeSS) |
-| **Build Tools** *(optional)* | Visual Studio 2022 Build Tools + CMake 3.20+ + Ninja (for rebuilding `dx12_mc.dll`) |
+| **GPU** | Direct3D 12–capable GPU (SM 6.5 recommended; NVIDIA/Intel for DLSS/XeSS) |
+| **Build Tools** *(optional)* | Visual Studio 2022 Build Tools (MSVC `/MD`), CMake 3.20+, Ninja |
+
+- **Incompatible (`breaks` in `fabric.mod.json`)**: `vulkanmod`, `iris`
+- **Auto-Guarded (`SupersededModsGuard`)**: `moreculling` and `betterbiomeblend` are safely neutralized at startup without crashing (`-Ddx12.disableSupersededMods=false` to opt out).
+- **Mod Compat Helpers**: Dedicated caching/compat paths for Xaero's Minimap/Radar and Physics Mod; optional ModMenu integration (`modmenu-21.0.3`).
 
 ---
 
@@ -174,16 +309,16 @@ xychart-beta
 
 ### Installation
 
-Drop the built JAR into your Fabric `mods/` folder alongside Fabric API (and optionally ModMenu):
+Place the built JAR into your Fabric `mods/` directory:
 
 ```text
 mods/
-├── gl4dx12-0.1.0.jar          # Dubnium (mod id: gl4dx12)
+├── gl4dx12-0.1.0.jar              # Dubnium (mod id: gl4dx12)
 ├── fabric-api-0.169.0+26.3.jar
-└── modmenu-*.jar              # Optional settings UI
+└── modmenu-21.0.3.jar             # Optional settings menu shortcut
 ```
 
-The precompiled native library (`dx12_mc.dll`) is bundled inside the JAR and extracted automatically to `<game_dir>/dx12mod/dx12_mc.dll` on startup.
+The native backend (`dx12_mc.dll`) is bundled inside the JAR and automatically byte-compared & extracted to `<game_dir>/dx12mod/dx12_mc.dll` on launch.
 
 ### Building from Source
 
@@ -193,137 +328,144 @@ The precompiled native library (`dx12_mc.dll`) is bundled inside the JAR and ext
 cmd /c 'call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" && cmake --build "native\build" --parallel && copy /y "native\build\bin\dx12_mc.dll" "fabric\src\main\resources\dx12_mc.dll"'
 ```
 
-If configuring CMake from scratch, pass `-DJAVA_HOME="<path-to-jdk-25>"` and `-G Ninja -DCMAKE_BUILD_TYPE=Release`.
+If configuring CMake from scratch, pass `-G Ninja -DCMAKE_BUILD_TYPE=Release -DJAVA_HOME="<path-to-jdk-25>"`.
 
 > [!WARNING]
-> Always copy the rebuilt `native\build\bin\dx12_mc.dll` into `fabric\src\main\resources\dx12_mc.dll` before building the Fabric JAR — otherwise the runtime will continue loading the old bundled DLL.
+> Always copy `native\build\bin\dx12_mc.dll` to `fabric\src\main\resources\dx12_mc.dll` before running Gradle — otherwise the runtime silently extracts and executes the stale bundled DLL.
 
-#### 2. Build the Fabric JAR
+#### 2. Build the Fabric Mod & Run Tests
 
 ```powershell
 $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-25.0.4.101-hotspot"
 Set-Location fabric
-.\gradlew.bat build --no-daemon
-```
-
-Output: `fabric/build/libs/gl4dx12-0.1.0.jar`
-
-#### 3. Run Unit Tests
-
-```powershell
-Set-Location fabric
-.\gradlew.bat test --no-daemon
+.\gradlew.bat build --no-daemon   # Output: fabric/build/libs/gl4dx12-0.1.0.jar
+.\gradlew.bat test --no-daemon    # 82 JUnit 5 test suites
 ```
 
 ---
 
 ## Configuration & Flags
 
-Settings are stored in `{game_dir}/config/DirectXmod.properties` and editable through the in-game Video Settings / ModMenu UI.
+Settings persist in **`{game_dir}/config/gl4dx12.properties`** and are editable live inside the Video Settings UI.
 
 | Option | Description | Default |
 | :--- | :--- | :---: |
-| `aa_mode` | Anti-aliasing mode (`0` = Off, `1` = FXAA) | `1` |
-| `render_scale` | Internal render resolution (`50`–`100%`) | `100` |
-| `upscale_mode` | Upscale filter (`0` = Bilinear, `1` = CAS sharpen) | `0` |
-| `upscale_sharpness` | CAS sharpen strength (`0`–`100`) | `60` |
-| `dlss_sr` / `dlss_quality` | NVIDIA DLSS Super Resolution & preset | `0` |
-| `frame_gen` | NVIDIA DLSS Frame Generation (`0`/`1`) | `0` |
-| `xess_sr` | Intel XeSS Super Resolution (`0`/`1`) | `0` |
-| `lod_enabled` / `lod_distance` | Voxel LOD far-distance rendering (`32`–`1024` chunks) | `0` |
-| `lod_debug` | Mip heatmap probe (magenta = missing sprite rect) | `0` |
+| `aa_mode` | Anti-aliasing (`0` = Off, `1` = FXAA) | `1` |
+| `render_scale` | Internal render scale (`50`–`100%`) | `100` |
+| `upscale_mode` / `upscale_sharpness` | Upscale filter (`0` = Bilinear, `1` = CAS) & strength (`0`–`100`) | `0` / `60` |
+| `dlss_sr` / `dlss_quality` / `dlss_preset` | NVIDIA DLSS Super Resolution, quality mode & preset | `0` / `1` / `11` |
+| `dlss_fg` / `frame_gen` | NVIDIA DLSS Frame Generation / custom frame generation | `0` / `0` |
+| `xess_sr` / `xess_quality` | Intel XeSS Super Resolution & quality mode | `0` / `1` |
+| `lod_enabled` / `lod_distance` | Voxel LOD far-distance rendering (`32`–`1,024` chunks) | `0` / `256` |
+| `hzb` / `show_fps` | Hi-Z occlusion culling / in-game FPS overlay | `1` / `1` |
+| `reflex_mode` / `reflex_backend` | Low-latency Reflex-style frame pacing | `0` / `0` |
 
 <details>
-<summary><b>Environment variables & JVM tuning flags</b></summary>
+<summary><b>Environment variables, JVM properties, hotkeys &amp; debug server</b></summary>
 
-#### Environment Variables (Native & Diagnostics)
+#### Native &amp; Runtime Environment Variables
 
 | Variable | Effect |
 | :--- | :--- |
 | `DX12_PROF=1` | Enable lightweight frame-time profiling (`Dx12RenderProf`) |
-| `DX12_LOG_VERBOSE=1` | Enable verbose per-frame diagnostic logs (also implies `DX12_PROF=1`) |
-| `DX12_ASYNC=0` | Disable parallel P33 bundle recording worker pool |
-| `DX12_ASYNC_WORKERS=1..8` | Override async bundle recording worker thread count (default `8`) |
-| `DX12_BUNDLE_MODE=serial` | Force serial bundle recording |
-| `DX12_MAX_PRESENT_INFLIGHT=N` | Cap in-flight swapchain presents (default `0` for safe rotation) |
-| `DX12_DEBUG_LAYER=1` | Enable the Direct3D 12 debug layer |
-| `DX12_NATIVE_LOG_FILE=<path>` | Redirect native C++ logs to a file |
+| `DX12_LOG_VERBOSE=1` | Verbose diagnostic logging (implies `DX12_PROF=1` on Java side) |
+| `DX12_DEBUG=1` | Enable loopback HTTP/1.1 debug &amp; control server (`127.0.0.1:26246`, auto-ON in dev env) |
+| `DX12_ASYNC=0` / `DX12_ASYNC_WORKERS=1..8` | Toggle/size P33 parallel bundle recording worker pool (default `8`) |
+| `DX12_BUNDLE_MODE=serial` | Force serial command bundle recording |
+| `DX12_MAIN_THREAD_MMCSS=0` | Disable MMCSS `"Games"` + above-normal priority on MC's render thread (default `1`) |
+| `DX12_MAX_PRESENT_INFLIGHT=N` | Cap in-flight presents (auto-defaults to `3` MUXless hybrid, `1` direct-output) |
+| `DX12_COPY_QUEUE=1` | Opt-in dedicated D3D12 `COPY` queue for terrain staging (default `0`, inline copy) |
+| `DX12_DRED=1` / `DX12_DEBUG_LAYER=1` | Enable DRED breadcrumbs / D3D12 debug layer (requires Graphics Tools) |
+| `DX12_SPIKE_MS=1.0` / `DX12_STACK_SAMPLE=1` | Background spike logger threshold (ms) &amp; periodic stack sampler |
+| `DX12_NATIVE_LOG_FILE=<path>` | Redirect native C++ logs and D3D12 callbacks to a file |
 | `DX12_DIAG_GREEN=1` / `WHITE=1` / `GRAY=<0..1>` / `WHITE_LIGHT=1` | Diagnostic shader probes |
 
 #### JVM System Properties (`-D`)
 
-| Property | Effect |
-| :--- | :--- |
-| `-Ddx12.gpuWater` | Toggle GPU-driven translucent water rendering & bitonic sort |
-| `-Ddx12.gpuParticles` | Toggle GPU-driven particle expansion |
-| `-Ddx12.gpuItems` | Toggle GPU-driven item rendering |
-| `-Ddx12.gpuAnimTex` | Toggle GPU-driven atlas texture animation |
-| `-Ddx12.gpuAnimTexMinDirty=96` | Minimum dirty animated sprites before using GPU compute |
-| `-Ddx12.gpuWorldText` | Toggle GPU-driven world/nametag text |
-| `-Ddx12.gpuHud` | Toggle GPU-driven HUD quad batching |
-| `-Ddx12.gpuWeather` | Toggle GPU-driven rain/snow rendering |
-| `-Ddx12.gpuTerrainSkipVanillaReupload=true` | Skip vanilla re-uploads for GPU-resident terrain sections |
-| `-Ddx12.gpuTerrainMaxUploadsPerFrame=6` | Per-frame terrain upload cap for frame-pacing stability |
-| `-Ddx12.gpuTerrainUploadBudgetMs=0.65` | Per-frame terrain upload time budget (ms) |
+| Property | Default | Effect |
+| :--- | :---: | :--- |
+| `-Ddx12.directMesher` | `true` | 1-pass packed `DirectTerrainMesher` |
+| `-Ddx12.sceneTerrainUpload` | `true` | Batched `dx12_scene` slab terrain upload |
+| `-Ddx12.retainGpuBufferPool` / `-Ddx12.gpuPoolRetainMax` | `true` / `6` | Retain pooled staged vertex buffers across frames |
+| `-Ddx12.animDeferSlice0` | `true` | Defer atlas animation uploads via `AtlasAnimFrameCache` |
+| `-Ddx12.gpuAnimTexMinDirty` | `1` | Minimum dirty sprites before GPU compute dispatch |
+| `-Ddx12.packetBudget` / `-Ddx12.packetBudgetUs` / `-Ddx12.packetMaxDeferMs` | `true` / `750` / `40` | FIFO client packet-processing time budget |
+| `-Ddx12.animateTickSlicer` / `-Ddx12.beTickSlicer` | `true` / `true` | Client-only `animateTick` &amp; `tickBlockEntities` slicers (`8` slices) |
+| `-Ddx12.tickSlicer` / `-Ddx12.particleTickSlicer` | `false` / `false` | Opt-in entity &amp; particle tick slicers (`8` slices) |
+| `-Ddx12.slicerBudgetUs` | `150` | Per-frame wall-time budget (µs) for slicer drains |
+| `-Ddx12.disableSupersededMods` | `true` | Auto-neutralize `moreculling` / `betterbiomeblend` |
+| `-Ddx12.entityCutoutCullFix` | `true` | Route `ENTITY_CUTOUT_CULL` to `CULL_BACK` pass |
 
 #### Hotkeys
 
 | Key | Action |
 | :--- | :--- |
-| **`F10`** | Toggle ITRP offline rendering mode (frozen time + sub-pixel jitter + temporal accumulation) |
+| **`F10`** | Toggle ITRP offline rendering (frozen time + sub-pixel jitter + temporal accumulation) |
+
+#### Debug Control Server
+
+In Fabric dev environments (or with `DX12_DEBUG=1`), `Dx12DebugServer` exposes a token-authenticated loopback endpoint on `127.0.0.1:26246` (token saved in `<game_dir>/dx12mod/debug-endpoint.json`) with `/health`, `/dx12/diag`, `/dx12/runtime`, `/dx12/config`, `/dx12/log`, `/dx12/command`, and `/dx12/input`.
 
 </details>
 
+---
+
+## Project Layout
+
 <details>
-<summary><b>Project layout</b></summary>
+<summary><b>Browse repository structure (19 Java packages · 19 native subdirectories)</b></summary>
 
 ```text
 Dubnium/
 ├── fabric/
 │   ├── src/main/java/com/xgdt/dx12/
-│   │   ├── Dx12Mod.java          # Fabric client entrypoint
-│   │   ├── config/               # Dx12Config
+│   │   ├── Dx12Mod.java          # Client entrypoint & F10 hotkey
+│   │   ├── ModMenuIntegration.java
+│   │   ├── compat/               # SupersededModsGuard, Xaero caches, PhysicsMod helper
+│   │   ├── config/               # Dx12Config*, gl4dx12.properties store
 │   │   ├── cull/                 # BlockFaceCuller, OcclusionCuller, UberAllocCache
 │   │   ├── d3d12/                # Low-level JNA/adapter wrappers
-│   │   ├── dx12/                 # Core D3D12 backend, FrameGraph, StickyPass, AsyncContext
-│   │   ├── entity/               # GPU entity & static block-entity caches
-│   │   ├── gui/                  # Glass UI, video settings, GPU UI/text, FPS overlay
+│   │   ├── debug/                # Loopback HTTP/1.1 debug & QA control server
+│   │   ├── dx12/                 # Core D3D12 backend, Dx12Native, NativeLibLoader, LOD
+│   │   ├── entity/               # GPU entity & static block-entity stores
+│   │   ├── gui/                  # Glass UI, 11-tab Dx12VideoSettingsScreen, FPS overlay
 │   │   ├── item/                 # GPU item manager & geometry cache
-│   │   ├── lod/                  # Voxel LOD cache, selective NBT reader, mesher
-│   │   ├── mixin/                # 82 MC 26.3 client Mixins (gl4dx12.mixins.json)
+│   │   ├── lod/                  # Voxel LOD cache, codec, coverage, mesher
+│   │   ├── mixin/                # 175 Mixin files (202 entries in gl4dx12.mixins.json)
+│   │   ├── network/              # PacketBudget FIFO frame pacing
 │   │   ├── particle/             # GPU particle manager & extract guard
-│   │   ├── shaderpack/           # Custom shader pack support
-│   │   ├── terrain/              # GPU terrain manager, material classifier, vertex packer
-│   │   ├── texture/              # GPU animated texture config
-│   │   └── weather/              # GPU weather config
-│   ├── src/main/resources/
-│   │   ├── dx12_mc.dll           # Bundled native D3D12 DLL
-│   │   ├── fabric.mod.json
-│   │   └── gl4dx12.mixins.json
-│   └── src/test/                 # 16 JUnit 5 test suites
+│   │   ├── shaderpack/           # Custom HLSL shader pack pipeline
+│   │   ├── terrain/              # DirectTerrainMesher, GPU terrain manager
+│   │   ├── text/                 # ASCII fast paths & text caching helpers
+│   │   ├── texture/              # AtlasAnimFrameCache & animated texture toggles
+│   │   ├── weather/              # GPU weather config & helpers
+│   │   └── world/                # Client tick slicers & world helpers
+│   ├── src/main/resources/       # dx12_mc.dll, fabric.mod.json, gl4dx12.mixins.json, lang
+│   └── src/test/                 # 82 JUnit 5 test suites
 ├── native/
-│   ├── CMakeLists.txt
+│   ├── CMakeLists.txt            # Ninja Release build (MSVC /W3 /utf-8 /MD)
 │   └── src/
-│       ├── dx12_device.cpp/h     # Core D3D12 device, ring allocator, barriers
-│       ├── dx12_surface.cpp      # Swapchain & present pacing
-│       ├── dx12_frame_graph.*    # Frame graph orchestration
-│       ├── dx12_heap_pool.*      # Reusable GPU heap pool
-│       ├── dx12_pso_cache.*      # Shader & PSO caching
-│       ├── dx12_async_*          # P33 parallel bundle recording
-│       ├── dx12_gpu_terrain*     # GPU terrain mesh + Hi-Z + bitonic sort
-│       ├── dx12_gpu_entities.*   # GPU entities & chests + glint
-│       ├── dx12_gpu_particles.*  # GPU particles
-│       ├── dx12_gpu_items.*      # GPU items
-│       ├── dx12_gpu_anim_tex.*   # GPU animated atlas textures
-│       ├── dx12_gpu_ui_text.*    # GPU glyphs & HUD quads
-│       ├── dx12_gpu_weather.*    # GPU rain/snow
-│       ├── dx12_rt_scene.*       # DXR ray-traced shadows
-│       ├── ngx_dlss*             # NVIDIA DLSS / Frame-Gen
-│       ├── xess_render.*         # Intel XeSS
-│       ├── jni_bridge*.cpp       # JNI bindings
-│       └── shaders/              # HLSL shaders (gpu_terrain_mesh.hlsl)
+│       ├── async/                # P33 parallel bundles & ideal-core scheduling
+│       ├── device/               # Modular core D3D12 device (dx12_dev_*.cpp)
+│       ├── gpu/                  # Shared dx12_gpu_{common,d3d}.h + 8 sub-engines:
+│       │   ├── anim_tex/         #   Compute atlas texture animation
+│       │   ├── block_entities/   #   Tier A static 32B VRAM BE engine
+│       │   ├── entities/         #   Tier B dynamic 64B entity engine + shared arena
+│       │   ├── items/            #   GPU items (shares entities arena)
+│       │   ├── particles/        #   48B instanced particles
+│       │   ├── terrain/          #   SM 6.5 AS+MS, Hi-Z, bitonic sort
+│       │   ├── ui_text/          #   Bindless glyphs & HUD quads
+│       │   └── weather/          #   GPU rain/snow
+│       ├── jni/                  # Thin JNI bridges (jni_bridge*.cpp)
+│       ├── memory/               # Heap pool, partitioned descriptor alloc, pending ranges
+│       ├── pso_cache/            # Persistent PSO & shader cache (SEH-guarded)
+│       ├── rt/                   # DXR ray-traced shadows & BLAS/TLAS scene
+│       ├── scene/                # Unified dx12_scene root sig, bindless heap & upload slab
+│       ├── shaders/              # HLSL terrain mesh shaders (gpu_terrain_mesh*.hlsl{,i})
+│       ├── surface/              # Single-owner swapchain & present pacing
+│       └── upscale/              # NVIDIA DLSS / FG, Intel XeSS, Reflex pacing
 ├── DLSS/                         # NVIDIA NGX SDK headers & release DLLs
-├── shaderpacks/                  # Shader pack format docs & assets
+├── shaderpacks/                  # Shader pack format spec (FORMAT.md) & docs
 └── voxy/                         # Voxy LOD reference implementation
 ```
 
@@ -337,3 +479,8 @@ Dubnium/
 - **Assets**: [CC0 1.0 Universal](ASSET-LICENSE)
 - **Attribution**: See [NOTICE](NOTICE) for copyright and upstream attribution to **DirectXmod** (`366862732/DirectXmod`).
 - **Third-Party SDKs**: NVIDIA NGX / DLSS (`DLSS/`) and Intel XeSS headers (`native/third_party/xess/`) remain subject to their respective vendor license terms.
+
+<div align="center">
+  <br>
+  <sub><a href="#dubnium">↑ Back to top</a></sub>
+</div>
