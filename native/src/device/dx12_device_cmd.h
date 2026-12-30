@@ -60,6 +60,9 @@ struct CommandContext {
     // so beginCommandList / destroyCommandEncoder can wait on gCtx.queueFence
     // directly without issuing a second queue->Signal(ctx->fence, ...).
     UINT64 slotQueueFence[kMaxCommandRing] = {};
+    // Marks a slot whose command list failed Close() so the next begin skips
+    // doomed Reset() retries and immediately recreates list + allocator.
+    bool slotNeedsRecreate[kMaxCommandRing] = {};
     // P55：指向 commandLists[currentListSlot] 的裸指针，供全部录制调用点直接使用
     // （保持原有 `ctx->commandList->Foo()` 写法不变）。由 beginCommandListWithWait 指向当前槽位。
     ID3D12GraphicsCommandList* commandList = nullptr;

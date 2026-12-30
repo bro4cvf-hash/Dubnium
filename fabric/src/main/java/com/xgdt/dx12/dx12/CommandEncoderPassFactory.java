@@ -187,15 +187,18 @@ final class CommandEncoderPassFactory {
         if (!this.owner.listOpen || this.owner.needsNativeListCheck) {
             this.owner.verifyAndReopenListIfNeeded();
         }
-        if (IrisGbufferRuntime.isActive() && colorCount == 1 && depthTexture != 0L) {
+        if (IrisGbufferRuntime.hasActiveOverride() && colorCount == 1 && depthTexture != 0L) {
             long[] redirected = IrisGbufferRuntime.redirectColorTargets(colorTextures, colorTextures[0]);
             if (redirected != colorTextures) {
                 colorTextures = redirected;
                 colorMips = new int[redirected.length];
                 byte[] newFlags = new byte[redirected.length];
                 float[] newColors = new float[redirected.length * 4];
-                newFlags[0] = colorClearFlags[0];
-                System.arraycopy(clearColors, 0, newColors, 0, 4);
+                int zeroSlot = IrisGbufferRuntime.activeUnionZeroSlot();
+                if (zeroSlot >= 0 && zeroSlot < redirected.length) {
+                    newFlags[zeroSlot] = colorClearFlags[0];
+                    System.arraycopy(clearColors, 0, newColors, zeroSlot * 4, 4);
+                }
                 colorClearFlags = newFlags;
                 clearColors = newColors;
             }

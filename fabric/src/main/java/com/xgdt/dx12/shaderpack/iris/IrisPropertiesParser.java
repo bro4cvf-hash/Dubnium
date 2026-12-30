@@ -72,7 +72,8 @@ public final class IrisPropertiesParser {
     public static PropertiesData parse(String source, Map<String, String> macros) {
         Map<String, String> activeMacros = macros != null ? macros : Map.of();
         Map<String, String> programEnabled = new LinkedHashMap<>();
-        List<CustomTexture> textures = new ArrayList<>();
+        List<CustomTexture> textures = new ArrayList<>(), fallbackCustom = new ArrayList<>();
+        java.util.Set<String> activeCustom = new java.util.HashSet<>();
         Map<String, BufferSize> bufferSizes = new LinkedHashMap<>();
         Map<String, BlendState> blendStates = new LinkedHashMap<>();
         Map<String, AlphaTestState> alphaTests = new LinkedHashMap<>();
@@ -93,29 +94,27 @@ public final class IrisPropertiesParser {
 
         for (String rawLine : logicalLines) {
             String line = rawLine.trim();
-            if (line.isEmpty() || line.startsWith("//") || line.startsWith("/*")) {
-                continue;
-            }
-            if (line.startsWith("#")) {
-                handleDirective(line, activeMacros, ifStack);
-                continue;
-            }
-            if (!isActive(ifStack)) {
-                continue;
-            }
+            if (line.isEmpty() || line.startsWith("//") || line.startsWith("/*")) continue;
+            if (line.startsWith("#")) { handleDirective(line, activeMacros, ifStack); continue; }
             int eq = line.indexOf('=');
-            if (eq <= 0) {
-                continue;
-            }
+            if (eq <= 0) continue;
             String key = line.substring(0, eq).trim();
             String value = stripInlineComment(line.substring(eq + 1)).trim();
+            if (!isActive(ifStack)) {
+                if (key.startsWith("customTexture.") && !value.toLowerCase(Locale.ROOT).startsWith("minecraft:")) {
+                    parseTexture(key, value, fallbackCustom);
+                }
+                continue;
+            }
             rawEntries.put(key, value);
 
             if (key.startsWith("program.") && key.endsWith(".enabled")) {
                 String prog = key.substring("program.".length(), key.length() - ".enabled".length());
                 programEnabled.put(prog, value);
-            } else if (key.startsWith("texture.")) {
+            } else if (key.startsWith("texture.") || key.startsWith("customTexture.")) {
+                int prev = textures.size();
                 parseTexture(key, value, textures);
+                if (key.startsWith("customTexture.") && textures.size() > prev) activeCustom.add(textures.get(prev).sampler());
             } else if (key.startsWith("size.buffer.")) {
                 String buf = key.substring("size.buffer.".length());
                 String[] parts = value.split("\\s+");
@@ -148,6 +147,9 @@ public final class IrisPropertiesParser {
             }
         }
 
+        for (CustomTexture ft : fallbackCustom) {
+            if (activeCustom.add(ft.sampler())) textures.add(ft);
+        }
         return new PropertiesData(
             Map.copyOf(programEnabled),
             List.copyOf(textures),
@@ -270,19 +272,17 @@ public final class IrisPropertiesParser {
     }
 
     private static void parseTexture(String key, String value, List<CustomTexture> out) {
-        String rest = key.substring("texture.".length());
-        String stage;
-        String sampler;
-        int dot = rest.indexOf('.');
-        if (dot < 0) {
-            stage = "all";
-            sampler = rest;
-        } else {
-            stage = rest.substring(0, dot);
-            sampler = rest.substring(dot + 1);
+        boolean custom = key.startsWith("customTexture.");
+        String rest = key.substring(custom ? "customTexture.".length() : "texture.".length());
+        int dot = custom ? -1 : rest.lastIndexOf('.');
+        if (dot > 0 && isDigits(rest.substring(dot + 1))) {
+            int prev = rest.lastIndexOf('.', dot - 1);
+            if (prev > 0) dot = prev;
         }
+        String stage = dot < 0 ? "all" : rest.substring(0, dot);
+        String sampler = dot < 0 ? rest : rest.substring(dot + 1);
         String[] parts = value.split("\\s+");
-        if (parts.length == 0 || parts[0].isEmpty()) {
+        if (parts.length == 0 || parts[0].isEmpty() || sampler.isEmpty()) {
             return;
         }
         List<String> extra = parts.length > 1 ? List.of(java.util.Arrays.copyOfRange(parts, 1, parts.length)) : List.of();
@@ -328,6 +328,12 @@ public final class IrisPropertiesParser {
         String type = rest.substring(0, dot).trim().toLowerCase(Locale.ROOT);
         String name = rest.substring(dot + 1).trim();
         out.add(new CustomDecl(isUniform, type, name, value));
+    }
+
+    private static boolean isDigits(String s) {
+        if (s.isEmpty()) return false;
+        for (int i = 0; i < s.length(); i++) if (!Character.isDigit(s.charAt(i))) return false;
+        return true;
     }
 
     private static boolean parseBool(String value) {

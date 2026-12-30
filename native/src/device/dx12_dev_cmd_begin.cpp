@@ -136,6 +136,59 @@ bool beginCommandList(CommandContext* ctx, std::string& err) {
     return beginCommandListWithWait(ctx, ctx->slotQueueFence[slot], err);
 }
 
+static bool recreateCommandListSlot(CommandContext* ctx, UINT slot,
+    bool poisoned, HRESULT firstResetHr, HRESULT retryHr,
+    UINT64 waitForValue, std::string& err) {
+    std::string drainErr;
+    if (ctx->slotQueueFence[slot] > 0) {
+        waitForQueueFenceValue(ctx->slotQueueFence[slot], 5'000'000'000ULL, drainErr);
+    }
+    ctx->commandLists[slot].Reset();
+    ctx->commandLists6[slot].Reset();
+    ctx->commandList = nullptr;
+    ctx->commandList6 = nullptr;
+    ComPtr<ID3D12CommandAllocator> newAlloc;
+    const HRESULT allocHr = gCtx.device->CreateCommandAllocator(
+        D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&newAlloc));
+    if (SUCCEEDED(allocHr) && newAlloc) {
+        ctx->allocators[slot] = std::move(newAlloc);
+    }
+    ComPtr<ID3D12GraphicsCommandList> replacement;
+    const HRESULT createHr = gCtx.device->CreateCommandList(
+        0, D3D12_COMMAND_LIST_TYPE_DIRECT,
+        ctx->currentAllocator().Get(), nullptr,
+        IID_PPV_ARGS(&replacement));
+    if (SUCCEEDED(createHr) && replacement) {
+        if (poisoned) {
+            dbgLog("[dx12] Recreated poisoned cmdList slot=%d", (int)slot);
+        } else {
+            dbgLog("beginCommandListWithWait: recreated command list+alloc slot=%u fence=%llu (reset=%s, retry=%s, allocHr=%s)",
+                (unsigned)slot,
+                (unsigned long long)ctx->fenceValue,
+                hrText(firstResetHr).c_str(),
+                hrText(retryHr).c_str(),
+                hrText(allocHr).c_str());
+        }
+        ctx->commandLists[slot] = std::move(replacement);
+        ctx->commandList = ctx->commandLists[slot].Get();
+        ctx->commandLists6[slot].Reset();
+        if (FAILED(ctx->commandLists[slot].As(&ctx->commandLists6[slot]))) {
+            ctx->commandLists6[slot].Reset();
+        }
+        ctx->commandList6 = ctx->commandLists6[slot].Get();
+        return true;
+    }
+    err = "beginCommandListWithWait: list Reset " + hrText(firstResetHr)
+        + " retry " + hrText(retryHr)
+        + " recreate " + hrText(createHr)
+        + " fence=" + std::to_string((unsigned long long)ctx->fenceValue)
+        + " slot=" + std::to_string((unsigned)slot)
+        + " wait=" + std::to_string((unsigned long long)waitForValue)
+        + " openLists=" + std::to_string(gOpenListCount.load(std::memory_order_relaxed))
+        + " — " + deviceStatusText();
+    return false;
+}
+
 bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::string& err) {
     if (!ctx) { err = "beginCommandListWithWait: null ctx"; return false; }
     // P6 诊断：转储上一帧累积的验证错误（Close 成功后不打印不代表无错）。
@@ -167,71 +220,37 @@ bool beginCommandListWithWait(CommandContext* ctx, UINT64 waitForValue, std::str
         DBG_LOG_DEBUG("beginCommandListWithWait: queue fence wait done val=%llu",
             (unsigned long long)waitForValue);
     }
-    dbgLogDebug("beginCommandListWithWait: begin allocator reset");
-    HRESULT hr = ctx->currentAllocator()->Reset();
-    if (FAILED(hr)) { err = "beginCommandListWithWait: allocator Reset " + hrText(hr); return false; }
-    dbgLogDebug("beginCommandListWithWait: allocator reset ok");
-    dbgLogDebug("beginCommandListWithWait: begin list reset");
-    hr = ctx->commandList->Reset(ctx->currentAllocator().Get(), nullptr);
-    if (FAILED(hr)) {
-        const HRESULT firstResetHr = hr;
-        dbgLog("beginCommandListWithWait: list Reset failed (%s) fence=%llu slot=%u wait=%llu openLists=%d — attempting recovery (%s)",
-            hrText(firstResetHr).c_str(),
-            (unsigned long long)ctx->fenceValue,
-            (unsigned)ctx->currentListSlot,
-            (unsigned long long)waitForValue,
-            gOpenListCount.load(std::memory_order_relaxed),
-            deviceStatusText().c_str());
-        // Recovery 1: if the list was somehow left in the recording state, close it and retry Reset.
-        ctx->commandList->Close();
+    const UINT slot = ctx->currentListSlot;
+    if (slot < kMaxCommandRing && ctx->slotNeedsRecreate[slot]) {
+        ctx->slotNeedsRecreate[slot] = false;
+        if (!recreateCommandListSlot(ctx, slot, true, S_OK, S_OK, waitForValue, err)) {
+            return false;
+        }
+    } else {
+        dbgLogDebug("beginCommandListWithWait: begin allocator reset");
+        HRESULT hr = ctx->currentAllocator()->Reset();
+        if (FAILED(hr)) { err = "beginCommandListWithWait: allocator Reset " + hrText(hr); return false; }
+        dbgLogDebug("beginCommandListWithWait: allocator reset ok");
+        dbgLogDebug("beginCommandListWithWait: begin list reset");
         hr = ctx->commandList->Reset(ctx->currentAllocator().Get(), nullptr);
         if (FAILED(hr)) {
-            // Recovery 2: recreate the slot's command list AND allocator after draining its fence
-            // so a poisoned NVIDIA driver allocator cannot cause SetDescriptorHeaps / DispatchMesh AV.
-            std::string drainErr;
-            if (ctx->slotQueueFence[ctx->currentListSlot] > 0) {
-                waitForQueueFenceValue(ctx->slotQueueFence[ctx->currentListSlot], 5'000'000'000ULL, drainErr);
-            }
-            ctx->commandLists[ctx->currentListSlot].Reset();
-            ctx->commandLists6[ctx->currentListSlot].Reset();
-            ctx->commandList = nullptr;
-            ctx->commandList6 = nullptr;
-            ComPtr<ID3D12CommandAllocator> newAlloc;
-            const HRESULT allocHr = gCtx.device->CreateCommandAllocator(
-                D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&newAlloc));
-            if (SUCCEEDED(allocHr) && newAlloc) {
-                ctx->allocators[ctx->currentListSlot] = std::move(newAlloc);
-            }
-            ComPtr<ID3D12GraphicsCommandList> replacement;
-            const HRESULT createHr = gCtx.device->CreateCommandList(
-                0, D3D12_COMMAND_LIST_TYPE_DIRECT,
-                ctx->currentAllocator().Get(), nullptr,
-                IID_PPV_ARGS(&replacement));
-            if (SUCCEEDED(createHr) && replacement) {
-                dbgLog("beginCommandListWithWait: recreated command list+alloc slot=%u fence=%llu (reset=%s, retry=%s, allocHr=%s)",
-                    (unsigned)ctx->currentListSlot,
-                    (unsigned long long)ctx->fenceValue,
-                    hrText(firstResetHr).c_str(),
-                    hrText(hr).c_str(),
-                    hrText(allocHr).c_str());
-                ctx->commandLists[ctx->currentListSlot] = std::move(replacement);
-                ctx->commandList = ctx->commandLists[ctx->currentListSlot].Get();
-                ctx->commandLists6[ctx->currentListSlot].Reset();
-                if (FAILED(ctx->commandLists[ctx->currentListSlot].As(&ctx->commandLists6[ctx->currentListSlot]))) {
-                    ctx->commandLists6[ctx->currentListSlot].Reset();
+            const HRESULT firstResetHr = hr;
+            dbgLog("beginCommandListWithWait: list Reset failed (%s) fence=%llu slot=%u wait=%llu openLists=%d — attempting recovery (%s)",
+                hrText(firstResetHr).c_str(),
+                (unsigned long long)ctx->fenceValue,
+                (unsigned)slot,
+                (unsigned long long)waitForValue,
+                gOpenListCount.load(std::memory_order_relaxed),
+                deviceStatusText().c_str());
+            // Recovery 1: if the list was somehow left in the recording state, close it and retry Reset.
+            ctx->commandList->Close();
+            hr = ctx->commandList->Reset(ctx->currentAllocator().Get(), nullptr);
+            if (FAILED(hr)) {
+                // Recovery 2: recreate the slot's command list AND allocator after draining its fence
+                // so a poisoned NVIDIA driver allocator cannot cause SetDescriptorHeaps / DispatchMesh AV.
+                if (!recreateCommandListSlot(ctx, slot, false, firstResetHr, hr, waitForValue, err)) {
+                    return false;
                 }
-                ctx->commandList6 = ctx->commandLists6[ctx->currentListSlot].Get();
-                hr = S_OK;
-            } else {
-                err = "beginCommandListWithWait: list Reset " + hrText(firstResetHr)
-                    + " retry " + hrText(hr)
-                    + " recreate " + hrText(createHr)
-                    + " fence=" + std::to_string((unsigned long long)ctx->fenceValue)
-                    + " slot=" + std::to_string((unsigned)ctx->currentListSlot)
-                    + " wait=" + std::to_string((unsigned long long)waitForValue)
-                    + " openLists=" + std::to_string(gOpenListCount.load(std::memory_order_relaxed))
-                    + " — " + deviceStatusText();
-                return false;
             }
         }
     }

@@ -29,6 +29,45 @@ static void dumpCopyB2TTrace(const CommandContext* ctx) {
     }
 }
 
+static std::string dumpLastInfoQueueErrors(UINT maxErrors) {
+    ComPtr<ID3D12InfoQueue> iq = gCtx.infoQueue;
+    if (!iq && gCtx.device) {
+        if (FAILED(gCtx.device->QueryInterface(IID_PPV_ARGS(&iq)))) {
+            return {};
+        }
+    }
+    if (!iq) return {};
+    const UINT64 count = iq->GetNumStoredMessages();
+    if (count == 0) return {};
+    std::vector<std::string> hits;
+    hits.reserve(maxErrors);
+    UINT checked = 0;
+    constexpr UINT kMaxScan = 128;
+    for (UINT64 idx = count; idx > 0 && hits.size() < maxErrors && checked < kMaxScan; --idx, ++checked) {
+        const UINT64 i = idx - 1;
+        SIZE_T len = 0;
+        if (FAILED(iq->GetMessage((UINT)i, nullptr, &len)) || len == 0) continue;
+        std::vector<char> buf(len);
+        auto* msg = reinterpret_cast<D3D12_MESSAGE*>(buf.data());
+        if (FAILED(iq->GetMessage((UINT)i, msg, &len))) continue;
+        if (msg->Severity != D3D12_MESSAGE_SEVERITY_ERROR &&
+            msg->Severity != D3D12_MESSAGE_SEVERITY_CORRUPTION) {
+            continue;
+        }
+        const char* sev = (msg->Severity == D3D12_MESSAGE_SEVERITY_CORRUPTION) ? "CORRUPTION" : "ERROR";
+        const char* desc = msg->pDescription ? msg->pDescription : "";
+        hits.emplace_back(std::string("[") + sev + "] " + desc);
+    }
+    std::string summary;
+    for (auto it = hits.rbegin(); it != hits.rend(); ++it) {
+        dbgLog("endCommandList: InfoQueue %s", it->c_str());
+        if (!summary.empty()) summary += " | ";
+        summary += *it;
+    }
+    iq->ClearStoredMessages();
+    return summary;
+}
+
 bool endCommandList(CommandContext* ctx, std::string& err) {
     if (!ctx) { err = "endCommandList: null ctx"; return false; }
     if (!ctx->listOpen) return true;  // 幂等
@@ -133,13 +172,18 @@ bool endCommandList(CommandContext* ctx, std::string& err) {
         // P6 诊断：Close 返回 E_INVALIDARG 通常是 debug layer / runtime 的验证错误
         // （UPLOAD heap 非法 transition、未绑定/越界描述符、root 参数未设置、
         // PSO 与 root signature 不匹配等）。附加 InfoQueue 最近消息定位具体非法调用。
+        const std::string iqErrors = dumpLastInfoQueueErrors(8);
+        if (ctx->currentListSlot < kMaxCommandRing) {
+            ctx->slotNeedsRecreate[ctx->currentListSlot] = true;
+        }
         err = "endCommandList: Close " + hrText(hr)
             + " fence=" + std::to_string((unsigned long long)ctx->fenceValue)
             + " slot=" + std::to_string((unsigned)ctx->currentListSlot)
             + " nextDraw=" + std::to_string((unsigned)ctx->nextDrawSlot)
             + " inPass=" + std::to_string((int)ctx->inRenderPass)
             + " openLists=" + std::to_string(gOpenListCount.load(std::memory_order_relaxed))
-            + " — " + deviceStatusText();
+            + " — " + deviceStatusText()
+            + (iqErrors.empty() ? std::string() : (" infoQueue=" + iqErrors));
         // Recover cleanly: mark list closed and drop open count so the next frame's
         // beginCommandList resets this errored command list/allocator instead of
         // looping forever on Close() -> E_FAIL (0x80004005).

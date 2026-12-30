@@ -125,7 +125,8 @@ public final class IrisManifestBridge {
             if (hlsl == null) continue;
             if (vsHlslPath != null) hlsl = IrisSpvBridge.alignPsInputToVsOutput(translatedHlsl.get(vsHlslPath), hlsl);
             translatedHlsl.put(hlslPath, hlsl);
-            List<String> inputs = resolvePassInputs(pre.samplers(), prevOutput, p);
+            List<String> inputs = IrisTextureAssetHelper.resolvePassInputs(entry, pre.samplers(), prevOutput, p);
+            for (String in : inputs) addFxIndexIfRef(in, usedFxIndices);
             List<String> outputs = resolvePassOutputs(pre.drawBuffers(), isLast, fxCursor, usedFxIndices);
             String primaryOutput = outputs.get(0);
             if (!isLast && primaryOutput.startsWith("fx:")) fxCursor = (fxCursor % 4) + 1;
@@ -136,18 +137,18 @@ public final class IrisManifestBridge {
             passObj.addProperty("fragment", hlslPath); passObj.addProperty("output", primaryOutput);
             passObj.add("outputs", toJsonArray(outputs)); passObj.add("inputs", toJsonArray(inputs));
             attachBlend(passObj, p.blendStates().get(entry.name()));
-            Boolean flip = p.flips().get(entry.name());
+            Boolean flip = IrisTextureAssetHelper.resolvePassFlip(entry.name(), outputs, p.flips());
             if (flip != null) passObj.addProperty("flipOutputs", flip);
             passesJson.add(passObj);
         }
 
         Map<String, String> gbufferHlsl = translateGbuffers(stages, p, optionLookup, opts, fileReader,
-            compiled.uniformSlots(), customTypes, compileWithSpv, warnings);
+            compiled.uniformSlots(), customTypes, compileWithSpv, warnings, usedFxIndices);
         JsonObject root = new JsonObject();
         root.addProperty("version", ShaderPackManifest.SUPPORTED_VERSION);
         root.add("passes", passesJson);
         root.add("fxBuffers", buildFxBuffersJson(scanned, p, usedFxIndices));
-        JsonArray texArr = buildTexturesJson(p);
+        JsonArray texArr = IrisTextureAssetHelper.buildTexturesJson(p, fileReader);
         if (texArr.size() > 0) root.add("textures", texArr);
         String manifestJson = root.toString();
         ShaderPackManifest manifest = ShaderPackManifest.parse(manifestJson);
@@ -209,13 +210,13 @@ public final class IrisManifestBridge {
         IrisShaderPackDetector.DimensionStages stages, IrisPropertiesParser.PropertiesData props,
         IrisExpressionEvaluator.VarLookup optionLookup, Map<String, String> opts,
         Function<String, String> fileReader, Map<String, Integer> customSlots,
-        Map<String, String> customTypes, boolean compileWithSpv, List<String> warnings) {
+        Map<String, String> customTypes, boolean compileWithSpv, List<String> warnings, Set<Integer> usedFxIndices) {
         Map<String, String> out = new LinkedHashMap<>();
         if (fileReader == null || stages.gbufferPasses().isEmpty()) return out;
         for (String name : stages.gbufferPasses()) {
             if (!props.isProgramEnabled(name, stages.dimensionId(), optionLookup)) continue;
-            translateGbufferFile(name, ".vsh", "_vs", ".vs.hlsl", IrisGlslPreprocessor.Stage.VERTEX, stages, opts, fileReader, customSlots, customTypes, compileWithSpv, warnings, out);
-            translateGbufferFile(name, ".fsh", "_fs", ".fs.hlsl", IrisGlslPreprocessor.Stage.FRAGMENT, stages, opts, fileReader, customSlots, customTypes, compileWithSpv, warnings, out);
+            translateGbufferFile(name, ".vsh", "_vs", ".vs.hlsl", IrisGlslPreprocessor.Stage.VERTEX, stages, opts, fileReader, customSlots, customTypes, compileWithSpv, warnings, usedFxIndices, out);
+            translateGbufferFile(name, ".fsh", "_fs", ".fs.hlsl", IrisGlslPreprocessor.Stage.FRAGMENT, stages, opts, fileReader, customSlots, customTypes, compileWithSpv, warnings, usedFxIndices, out);
         }
         return out;
     }
@@ -224,25 +225,36 @@ public final class IrisManifestBridge {
                                              IrisGlslPreprocessor.Stage stage, IrisShaderPackDetector.DimensionStages stages,
                                              Map<String, String> opts, Function<String, String> fileReader,
                                              Map<String, Integer> customSlots, Map<String, String> customTypes,
-                                             boolean compileWithSpv, List<String> warnings, Map<String, String> out) {
+                                             boolean compileWithSpv, List<String> warnings,
+                                             Set<Integer> usedFxIndices, Map<String, String> out) {
         String path = stages.resolvedStagePaths().get(name + ext);
         String src = path == null ? null : fileReader.apply(path);
         if (src == null) return;
         IrisGlslPreprocessor.PreprocessResult pre = IrisGlslPreprocessor.preprocess(
             path, src, stage, opts, fileReader, customSlots, customTypes);
         String hlsl = translateStage(name + suffix, pre, stage, compileWithSpv, warnings);
-        if (hlsl != null) out.put("shaders/iris_generated/" + name + outExt, hlsl);
+        if (hlsl != null) {
+            if (stage == IrisGlslPreprocessor.Stage.VERTEX) {
+                hlsl = IrisTextureAssetHelper.prependVsAttrsMarker(hlsl, pre.inAttrRoles());
+            } else if (stage == IrisGlslPreprocessor.Stage.FRAGMENT) {
+                for (int idx : pre.drawBuffers()) {
+                    if (idx >= 0 && idx <= MAX_FX_INDEX) usedFxIndices.add(idx);
+                }
+                hlsl = IrisTextureAssetHelper.prependFsSamplersMarker(hlsl, pre.samplers());
+                hlsl = IrisTextureAssetHelper.prependDrawBuffersMarker(hlsl, pre.drawBuffers());
+            }
+            out.put("shaders/iris_generated/" + name + outExt, hlsl);
+        }
     }
 
     private static JsonObject buildFxBuffersJson(IrisDirectiveScanner.ScanResult scanned,
                                                  IrisPropertiesParser.PropertiesData props, Set<Integer> usedIndices) {
         JsonObject fx = new JsonObject();
-        Set<Integer> all = new LinkedHashSet<>(usedIndices);
-        all.addAll(scanned.colortexFormats().keySet());
-        all.addAll(scanned.colortexClear().keySet());
-        all.addAll(scanned.colortexClearColors().keySet());
-        for (int idx : all) {
-            if (idx < 0 || idx > MAX_FX_INDEX) continue;
+        int maxIdx = maxValidIndex(-1, usedIndices);
+        maxIdx = maxValidIndex(maxIdx, scanned.colortexFormats().keySet());
+        maxIdx = maxValidIndex(maxIdx, scanned.colortexClear().keySet());
+        maxIdx = maxValidIndex(maxIdx, scanned.colortexClearColors().keySet());
+        for (int idx = 0; idx <= maxIdx; idx++) {
             JsonObject b = new JsonObject();
             b.addProperty("format", scanned.colortexFormats().getOrDefault(idx, "RGBA16F"));
             IrisPropertiesParser.BufferSize bs = props.bufferSizes().get("colortex" + idx);
@@ -250,8 +262,7 @@ public final class IrisManifestBridge {
                 b.addProperty("scaleX", parseScale(bs.xToken()));
                 b.addProperty("scaleY", parseScale(bs.yToken()));
             }
-            Boolean clear = scanned.colortexClear().get(idx);
-            if (clear != null) b.addProperty("clear", clear);
+            b.addProperty("clear", scanned.colortexClear().getOrDefault(idx, Boolean.TRUE));
             float[] cc = scanned.colortexClearColors().get(idx);
             if (cc != null) {
                 JsonArray arr = new JsonArray();
@@ -263,18 +274,17 @@ public final class IrisManifestBridge {
         return fx;
     }
 
-    private static JsonArray buildTexturesJson(IrisPropertiesParser.PropertiesData props) {
-        JsonArray arr = new JsonArray();
-        for (IrisPropertiesParser.CustomTexture t : props.textures()) {
-            JsonObject o = new JsonObject();
-            o.addProperty("name", t.sampler());
-            String tp = t.path().replace('\\', '/').replaceFirst("^(?:\\./|/)+", "");
-            o.addProperty("path", tp.startsWith("shaders/") ? tp : "shaders/" + tp);
-            o.addProperty("format", 6); o.addProperty("width", 1); o.addProperty("height", 1);
-            o.addProperty("depth", 1); o.addProperty("filter", "linear"); o.addProperty("wrap", true);
-            arr.add(o);
-        }
-        return arr;
+    private static int maxValidIndex(int cur, Iterable<Integer> indices) {
+        for (int idx : indices) if (idx >= 0 && idx <= MAX_FX_INDEX && idx > cur) cur = idx;
+        return cur;
+    }
+
+    private static void addFxIndexIfRef(String endpoint, Set<Integer> usedFxIndices) {
+        if (endpoint == null || !endpoint.startsWith("fx:")) return;
+        try {
+            int idx = Integer.parseInt(endpoint.substring(3).trim());
+            if (idx >= 0 && idx <= MAX_FX_INDEX) usedFxIndices.add(idx);
+        } catch (NumberFormatException ignored) { }
     }
 
     private static void attachBlend(JsonObject passObj, IrisPropertiesParser.BlendState bs) {
@@ -302,19 +312,6 @@ public final class IrisManifestBridge {
             case "DST_ALPHA", "DEST_ALPHA" -> "DST_ALPHA"; case "ONE_MINUS_DST_ALPHA", "ONE_MINUS_DEST_ALPHA" -> "ONE_MINUS_DST_ALPHA";
             case "SRC_ALPHA_SATURATE" -> "SRC_ALPHA_SAT"; default -> "ONE";
         };
-    }
-
-    private static List<String> resolvePassInputs(List<String> samplers, String prevOutput,
-                                                  IrisPropertiesParser.PropertiesData props) {
-        if (samplers == null || samplers.isEmpty()) return List.of(prevOutput);
-        boolean hasNoise = props != null && props.textures().stream().anyMatch(t -> "noise".equalsIgnoreCase(t.sampler()));
-        Map<String, String> overrides = hasNoise ? Map.of("noisetex", "texture:noise") : Map.of();
-        List<String> inputs = new ArrayList<>(samplers.size());
-        for (String sampler : samplers) {
-            String endpoint = IrisUniformAdapter.resolveSamplerEndpoint(sampler, overrides);
-            inputs.add("scene_color".equals(endpoint) && !"scene_color".equals(prevOutput) ? prevOutput : endpoint);
-        }
-        return inputs;
     }
 
     private static List<String> resolvePassOutputs(List<Integer> drawBuffers, boolean isLast,

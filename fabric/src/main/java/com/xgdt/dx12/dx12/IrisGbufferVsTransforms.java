@@ -1,5 +1,9 @@
 package com.xgdt.dx12.dx12;
 
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import java.nio.ByteBuffer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.fabricmc.api.EnvType;
@@ -48,7 +52,7 @@ final class IrisGbufferVsTransforms {
         if (isChunkSection) {
             String camField = findB0Field(vsHlsl, CAM_POS_FIELD_PAT);
             return camField != null
-                ? "(float3(_dx12_chunkPos) - " + camField + ".xyz)"
+                ? "(float3(_dx12_chunkPos - int3(floor(" + camField + ".xyz))) - frac(" + camField + ".xyz))"
                 : "float3(_dx12_chunkPos)";
         }
         return "_dx12_dtModelOffset.xyz";
@@ -69,10 +73,8 @@ final class IrisGbufferVsTransforms {
         if (hasDrawUbo && !isChunkSection && hasB0) {
             String mvField = findFieldInBody(b0m.group(1), MV_FIELD_PAT);
             if (mvField != null) {
-                String head = result.substring(0, b0End);
-                String body = result.substring(b0End)
-                    .replaceAll("\\b" + Pattern.quote(mvField) + "\\b", "_dx12_dtModelViewMat");
-                result = head + body;
+                result = result.substring(0, b0End)
+                    + result.substring(b0End).replaceAll("\\b" + Pattern.quote(mvField) + "\\b", "_dx12_dtModelViewMat");
             }
         }
         if (prefix.length() > 0) result = prefix + result;
@@ -102,5 +104,38 @@ final class IrisGbufferVsTransforms {
     private static @Nullable String findFieldInBody(String body, Pattern fieldPat) {
         Matcher m = fieldPat.matcher(body);
         return m.find() ? m.group(1) : null;
+    }
+
+    /** Creates fallback G-buffer texture/view pair: 0=white, 1=64x64 noise, 2=normal, 3=black, 4=zero. */
+    static long @Nullable [] createFallbackTexAndView(long ctx, int kind) {
+        if (kind == 1) {
+            int w = 64, h = 64, bytes = w * h * 4;
+            long staging = Dx12Native.dx12CreateBuffer(GpuBuffer.USAGE_MAP_WRITE | GpuBuffer.USAGE_COPY_SRC, bytes);
+            if (staging == 0L) return null;
+            ByteBuffer buf = Dx12Native.dx12MapBuffer(staging, 0L, bytes, false, true);
+            if (buf == null) { Dx12Native.dx12DestroyResource(staging); return null; }
+            int state = 0x9E3779B9;
+            for (int i = 0; i < bytes; i++) {
+                state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+                buf.put(i, (byte) (state >>> 24));
+            }
+            Dx12Native.dx12UnmapBuffer(staging);
+            long tex = Dx12Native.dx12CreateTexture(
+                GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_COPY_DST, GpuFormat.RGBA8_UNORM.ordinal(), w, h, 1, 1);
+            if (tex == 0L) { Dx12Native.dx12DestroyResource(staging); return null; }
+            Dx12Native.dx12WriteToTexture(ctx, staging, 0L, w, h, tex, 0, 0, 0, 0);
+            long view = Dx12Native.dx12CreateTextureView(tex, 0, 1);
+            if (view == 0L) { Dx12Native.dx12DestroyResource(tex); Dx12Native.dx12DestroyResource(staging); return null; }
+            return new long[] {tex, view, staging};
+        }
+        float r = kind == 2 ? (128f / 255f) : (kind == 0 ? 1f : 0f);
+        float g = r, b = (kind == 0 || kind == 2) ? 1f : 0f, a = kind == 4 ? 0f : 1f;
+        long tex = Dx12Native.dx12CreateTexture(
+            GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT, GpuFormat.RGBA8_UNORM.ordinal(), 1, 1, 1, 1);
+        if (tex == 0L) return null;
+        Dx12Native.dx12ClearColorTexture(ctx, tex, r, g, b, a);
+        long view = Dx12Native.dx12CreateTextureView(tex, 0, 1);
+        if (view == 0L) { Dx12Native.dx12DestroyResource(tex); return null; }
+        return new long[] {tex, view, 0L};
     }
 }

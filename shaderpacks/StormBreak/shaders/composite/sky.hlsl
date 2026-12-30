@@ -93,12 +93,18 @@ float3 hcAirFog(float3 color, float2 ndc, float depth,
     float weather = saturate(1.0 - Sky.z);
     float skyLight = lerp(0.22, 1.0, day);
 
-    // Fog color: cold grey-blue, slightly sun-warmed at the sun direction.
-    float sunTint = lerp(0.0, sunUp2(sunDir, sunsetAmt), 0.4);
-    float3 fogColor = float3(0.32, 0.36, 0.44) * skyLight + sunTint;
+    // Fog color: soft horizon haze blue, mildly warmed near the sun.
+    float3 sunTint = float3(1.0, 0.92, 0.78) * sunUp2(sunDir, sunsetAmt) * 0.25;
+    float3 fogColor = float3(0.42, 0.52, 0.68) * skyLight + sunTint;
 
     float opt = saturate(dist * strength * (1.0 + 2.0 * weather));
     float f = opt * 0.35; // keep the effect gentle in sRGB space
+    if (depth <= 1e-6)
+    {
+        // Keep the zenith clear blue; confine sky fog near the horizon.
+        float horizonMask = pow(saturate(1.0 - max(ndc.y, 0.0)), 3.0);
+        f *= horizonMask * 0.65;
+    }
 
     return lerp(color, fogColor, f);
 }
@@ -119,16 +125,16 @@ struct SkyGradient
 
 SkyGradient stormSkyGradient(float3 rd, float3 sunDir, float day, float sunsetAmt)
 {
-    float3 skyTint = max(SkyColor.rgb, float3(0.02, 0.03, 0.06));
-    float3 dayZenith = lerp(float3(0.025, 0.035, 0.070), skyTint * 0.35, 0.40);
-    float3 dayHorizon = lerp(float3(0.18, 0.22, 0.30), skyTint * 0.70, 0.30);
+    float3 skyTint = max(SkyColor.rgb, float3(0.08, 0.16, 0.32));
+    float3 dayZenith = lerp(float3(0.12, 0.30, 0.68), skyTint * 0.75, 0.35);
+    float3 dayHorizon = lerp(float3(0.46, 0.64, 0.86), skyTint * 0.95, 0.30);
 
-    float3 zenith = lerp(float3(0.008, 0.010, 0.022), dayZenith, day);
-    float3 horizonCol = lerp(float3(0.020, 0.025, 0.045), dayHorizon, day);
+    float3 zenith = lerp(float3(0.012, 0.018, 0.040), dayZenith, day);
+    float3 horizonCol = lerp(float3(0.030, 0.040, 0.070), dayHorizon, day);
 
     float cosSun = saturate(dot(rd, sunDir));
-    float glow = pow(cosSun, 12.0) * 0.06 + pow(cosSun, 64.0) * 0.12;
-    float3 sunGlow = lerp(float3(0.80, 0.65, 0.40), SunsetColor.rgb * 0.9, sunsetAmt);
+    float glow = pow(cosSun, 12.0) * 0.08 + pow(cosSun, 64.0) * 0.18;
+    float3 sunGlow = lerp(float3(1.00, 0.90, 0.72), SunsetColor.rgb * 0.95, sunsetAmt);
 
     // Fold the sun glow back into the horizon band so callers keep the HDR tint.
     SkyGradient result;
@@ -171,8 +177,8 @@ float4 main(VSOutput input) : SV_TARGET
         float3 horizonCol = skyGrad.horizon;
         float3 baseSky = lerp(zenith, horizonCol, pow(saturate(1.0 - worldDir.y), 3.0));
 
-        // 2. Ambient atmosphere (cold grey-blue)
-        float3 atmosphere = lerp(zenith, horizonCol, 0.6) * 0.4;
+        // 2. Ambient atmosphere (soft sky blue-grey)
+        float3 atmosphere = lerp(zenith, horizonCol, 0.65) * 0.75;
 
         // 3. Volumetric clouds
         float4 cloud = hcRealisticCloud(baseSky, atmosphere, zenith,
@@ -186,18 +192,20 @@ float4 main(VSOutput input) : SV_TARGET
         float slabMid = HC_HEIGHT + 0.5 * HC_THICKNESS;
         float tGap = (slabMid - camPos.y) / max(abs(worldDir.y), 0.08);
         tGap = clamp(tGap, 0.0, HC_MAX_DIST);
-        float gapPoint = camPos + worldDir * max(tGap, 400.0);
+        float3 gapPoint = camPos + worldDir * max(tGap, 400.0);
         float gap = godRayGap(gapPoint, sunDir, camPos);
         float sunUp = smoothstep(-0.05, 0.15, sunDir.y);
-        // Keep the full 0..5 slider as HDR intensity (no saturate clamp),
-        // so the gap can punch far above the terrain's own brightness.
+        // Keep the sun glow tightly focused around the sun direction so the
+        // rest of the sky stays crisp blue instead of washing out beige-white.
         float sunIntensity = O_SUN_INTENSITY * sunUp;
+        float cosSun = saturate(dot(worldDir, sunDir));
+        float sunFocus = pow(cosSun, 8.0);
 
-        float3 sunCore = float3(2.4, 1.85, 1.05) * sunIntensity;
+        float3 sunCore = float3(1.10, 0.95, 0.70) * sunIntensity * sunFocus;
         // Bright core at the gap, soft halo around it.
         float core = gap * gap;
         float halo = pow(gap, 4.0);
-        color += sunCore * (core * 1.6 + halo * 2.8) * (0.35 + 0.65 * cloudAlpha);
+        color += sunCore * (core * 0.22 + halo * 0.35) * (0.35 + 0.65 * cloudAlpha);
 
         // 5. Tyndall beam
         color += godRayBeam(worldDir, sunDir, camPos);
@@ -205,12 +213,12 @@ float4 main(VSOutput input) : SV_TARGET
         // 6. Aerial fog
         color = hcAirFog(color, ndc, 0.0, sunDir, day, sunsetAmt);
 
-        // Sky branch output is in linear space (physics above). Encode to sRGB
-        // so fx:0 is a uniform sRGB image everywhere: the ground branch (which
-        // starts from sRGB scene.rgb and only multiplies) stays sRGB too. The
-        // final pass then treats fx:0 as sRGB display space with no double
-        // gamma.  HDR gap peaks are softened into sRGB headroom here.
-        color = linToSrgb(max(color, 0.0));
+        // Sky branch output is in linear HDR space (physics above). Apply
+        // soft Reinhard roll-off before encoding to sRGB so bright sun and
+        // cloud peaks stay detailed instead of hard-clipping to white.
+        color = max(color, 0.0);
+        color = color / (1.0 + color);
+        color = linToSrgb(color);
         return float4(color, 1.0);
     }
 
@@ -223,21 +231,21 @@ float4 main(VSOutput input) : SV_TARGET
     // Aerial fog
     color = hcAirFog(color, ndc, depth, sunDir, day, sunsetAmt);
 
-    // Cloud dapple
+    // Cloud dapple (gentle so stone blocks stay readable)
     float dapple = cloudDapple(uv, worldPos, sunDir);
     float shadowStrength = saturate(O_SHADOW_STORM);
-    float3 shadowTint = lerp(float3(0.42, 0.50, 0.68), float3(0.25, 0.30, 0.42),
+    float3 shadowTint = lerp(float3(0.72, 0.78, 0.90), float3(0.55, 0.62, 0.76),
                              saturate(O_CLOUD_RAIN));
-    color *= lerp(1.0, shadowTint, dapple * shadowStrength);
+    color *= lerp(1.0, shadowTint, dapple * shadowStrength * 0.45);
 
-    // Sunlight through gap projected onto ground (warm gold, sRGB-intent).
+    // Sunlight through gap projected onto ground (subtle warm tint, sRGB-intent).
     // Adding a linear-HDR value into sRGB data causes the purple checker,
     // so keep the light in display space and use multiplicative modulation
     // instead of additive HDR.
     float groundGap = godRayGap(worldPos, sunDir, CameraPosition.xyz);
     float sunUp = smoothstep(-0.05, 0.15, sunDir.y);
-    float gapLight = saturate(groundGap * saturate(O_SUN_INTENSITY) * sunUp * 0.6);
-    float3 warmGold = float3(1.05, 0.95, 0.72);
+    float gapLight = saturate(groundGap * saturate(O_SUN_INTENSITY) * sunUp * 0.45);
+    float3 warmGold = float3(1.03, 1.00, 0.94);
     color = lerp(color, color * warmGold, gapLight * (1.0 - dapple));
 
     return float4(color, 1.0);

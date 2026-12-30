@@ -206,7 +206,8 @@ final class ShaderPackRendererResources {
                 if (!pack.isIris()) {
                     throw new IllegalArgumentException("pass 引用了未声明的纹理: texture:" + name);
                 }
-                if (this.warnedMissingTextures.add(name)) {
+                if (!"tex".equalsIgnoreCase(name) && !"textureAtlas".equalsIgnoreCase(name)
+                    && this.warnedMissingTextures.add(name)) {
                     LOGGER.warn("[shaderpack] Undeclared Iris texture 'texture:{}' — using fallback", name);
                 }
                 ensureFallbackForMissing(encoder, name);
@@ -219,11 +220,12 @@ final class ShaderPackRendererResources {
 
     private static String missingFallbackKey(String name) {
         if (name.equalsIgnoreCase("noisetex") || name.equalsIgnoreCase("noise")) return "noisetex";
+        if (name.equalsIgnoreCase("tex") || name.equalsIgnoreCase("textureAtlas")) return "__iris_white__";
         String lower = name.toLowerCase(Locale.ROOT);
         if (lower.contains("shadow")) return "shadowtex0";
         if (lower.contains("depth")) return "__iris_depth__";
         if (name.equalsIgnoreCase("normals")) return "normals";
-        return "__iris_white__";
+        return "__iris_black__";
     }
 
     private void ensureFallbackForMissing(Dx12CommandEncoderBackend encoder, String name) {
@@ -234,7 +236,8 @@ final class ShaderPackRendererResources {
             case "shadowtex0" -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack shadowtex0", 255, 255, 255, 255, 8);
             case "__iris_depth__" -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack iris depth", 255, 255, 255, 255, 10);
             case "normals" -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack normals", 128, 128, 255, 255, 3);
-            default -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack iris fallback", 0, 0, 0, 255, 3);
+            case "__iris_white__" -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack iris white", 255, 255, 255, 255, 3);
+            default -> ShaderPackRendererTypes.createSolidFallback(encoder, "shaderpack iris black", 0, 0, 0, 255, 3);
         });
     }
 

@@ -20,8 +20,6 @@ public final class IrisGlslPreprocessor {
     public static final int MAX_EXPANDED_CHARS = IrisGlslIncludes.MAX_EXPANDED_CHARS;
 
     private static final Pattern VERSION_LINE = Pattern.compile("^\\s*#\\s*version\\b.*$");
-    private static final Pattern DRAWBUFFERS_DIRECTIVE = Pattern.compile("/\\*\\s*DRAWBUFFERS\\s*:\\s*([0-9]+)\\s*\\*/");
-    private static final Pattern RENDERTARGETS_DIRECTIVE = Pattern.compile("/\\*\\s*RENDERTARGETS\\s*:\\s*([0-9,\\s]+)\\s*\\*/");
     private static final Pattern FRAG_DATA_REF = Pattern.compile("\\bgl_FragData\\s*\\[\\s*(\\d+)\\s*]");
     private static final Pattern SAFE_DEFINE_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
     private static final Pattern FRAG_COLOR_REF = Pattern.compile("\\bgl_FragColor\\b");
@@ -38,11 +36,17 @@ public final class IrisGlslPreprocessor {
     public record PreprocessResult(
         String source, List<Integer> drawBuffers, List<String> samplers,
         List<String> uniforms, List<String> warnings,
-        Map<String, Integer> varyingLocations, int nextVaryingLocation
+        Map<String, Integer> varyingLocations, int nextVaryingLocation,
+        Map<Integer, String> inAttrRoles
     ) {
         public PreprocessResult(String source, List<Integer> drawBuffers, List<String> samplers,
                                 List<String> uniforms, List<String> warnings) {
-            this(source, drawBuffers, samplers, uniforms, warnings, Map.of(), 0);
+            this(source, drawBuffers, samplers, uniforms, warnings, Map.of(), 0, Map.of());
+        }
+        public PreprocessResult(String source, List<Integer> drawBuffers, List<String> samplers,
+                                List<String> uniforms, List<String> warnings,
+                                Map<String, Integer> varyingLocations, int nextVaryingLocation) {
+            this(source, drawBuffers, samplers, uniforms, warnings, varyingLocations, nextVaryingLocation, Map.of());
         }
     }
 
@@ -66,21 +70,18 @@ public final class IrisGlslPreprocessor {
                                               Map<String, Integer> customSlots, Map<String, String> customTypes,
                                               boolean fullscreenVertex, Map<String, Integer> presetInLocs, int presetNextIn) {
         if (source == null) throw new IllegalArgumentException("Shader source must not be null");
-        // Avoid IrisGlslIncludes premature oncePaths caching when a guarded header first appears in a dead #if branch.
-        Function<String, String> safeReader = includeReader == null ? null : p -> {
-            String c = includeReader.apply(p);
-            return c == null ? null : "#if 1\n" + c + "\n#endif\n";
-        };
-        IrisGlslIncludes.ExpandedSource expanded = IrisGlslIncludes.expand(entryPath, source, safeReader);
-        List<Integer> drawBuffers = parseDrawBuffers(expanded.source());
+        IrisGlslIncludes.ExpandedSource expanded = IrisGlslIncludes.expand(entryPath, source, includeReader);
+        List<Integer> drawBuffers = parseDrawBuffers(expanded.source(), options);
         List<String> warnings = new ArrayList<>(), boundSamplers = new ArrayList<>();
         Map<String, Integer> recordedOutLocs = new LinkedHashMap<>();
         int[] recordedNextOut = {0};
         String normalized = normalizeForVulkan(expanded.source(), stage, options, warnings, customSlots, customTypes,
             boundSamplers, fullscreenVertex, presetInLocs, presetNextIn, recordedOutLocs, recordedNextOut);
+        Map<Integer, String> inAttrRoles = stage == Stage.VERTEX
+            ? IrisTextureAssetHelper.extractVsInAttrRoles(normalized) : Map.of();
         return new PreprocessResult(normalized, drawBuffers, List.copyOf(boundSamplers),
             List.copyOf(expanded.uniforms()), List.copyOf(warnings),
-            Map.copyOf(recordedOutLocs), recordedNextOut[0]);
+            Map.copyOf(recordedOutLocs), recordedNextOut[0], inAttrRoles);
     }
 
     private static String normalizeForVulkan(String expanded, Stage stage, Map<String, String> options,
@@ -303,26 +304,11 @@ public final class IrisGlslPreprocessor {
     }
 
     public static List<Integer> parseDrawBuffers(String source) {
-        List<Integer> buffers = new ArrayList<>();
-        Matcher rt = RENDERTARGETS_DIRECTIVE.matcher(source);
-        if (rt.find()) {
-            for (String part : rt.group(1).split(",")) {
-                String t = part.trim();
-                if (!t.isEmpty()) {
-                    buffers.add(Integer.parseInt(t));
-                }
-            }
-            return buffers.isEmpty() ? List.of(0) : List.copyOf(buffers);
-        }
-        Matcher db = DRAWBUFFERS_DIRECTIVE.matcher(source);
-        if (db.find()) {
-            String digits = db.group(1);
-            for (int i = 0; i < digits.length(); i++) {
-                buffers.add(digits.charAt(i) - '0');
-            }
-            return buffers.isEmpty() ? List.of(0) : List.copyOf(buffers);
-        }
-        return List.of(0);
+        return IrisGlslCompatRewriter.parseDrawBuffers(source, Map.of());
+    }
+
+    public static List<Integer> parseDrawBuffers(String source, Map<String, String> options) {
+        return IrisGlslCompatRewriter.parseDrawBuffers(source, options);
     }
 
     private static int countDelta(String line, char open, char close) {

@@ -31,7 +31,6 @@ final class IrisGbufferVsAdapter {
     private static final Pattern INPUT_STRUCT_PAT = Pattern.compile("struct\\s+SPIRV_Cross_Input\\s*\\{([^}]*)\\}\\s*;");
     private static final Pattern OUTPUT_STRUCT_PAT = Pattern.compile("struct\\s+SPIRV_Cross_Output\\s*\\{([^}]*)\\}\\s*;");
     private static final Pattern FIELD_PAT = Pattern.compile("^\\s*([A-Za-z0-9_]+)\\s+([A-Za-z0-9_]+)\\s*:\\s*([A-Za-z0-9_]+)\\s*;\\s*$");
-    private static final Pattern SV_TARGET_PAT = Pattern.compile("SV_Target([0-7])");
     private static final Pattern MAIN_STAGE_PAT = Pattern.compile("(SPIRV_Cross_Output\\s+main\\s*\\(\\s*SPIRV_Cross_Input\\s+stage_input\\s*\\)\\s*\\{)");
     private static final Pattern TEXTURE_REG_PAT = Pattern.compile("(Texture2D(?:<[^>]+>)?\\s+([A-Za-z0-9_]+)\\s*:\\s*register\\s*\\()t(\\d+)");
     private static final Pattern SAMPLER_REG_PAT = Pattern.compile("(SamplerState\\s+([A-Za-z0-9_]+)\\s*:\\s*register\\s*\\()s(\\d+)");
@@ -42,8 +41,11 @@ final class IrisGbufferVsAdapter {
     private static final Pattern CBUFFER_B0_PAT = Pattern.compile("cbuffer\\s+IrisUniforms\\s*:\\s*register\\s*\\(\\s*b0\\s*\\)");
     private static final Pattern CBUFFER_B1_PAT = Pattern.compile("cbuffer\\s+[A-Za-z0-9_]+\\s*:\\s*register\\s*\\(\\s*b1\\s*\\)");
 
-    record OverrideBindings(boolean hasDrawUbo, @Nullable String drawUniformName,
-                            int targetWriteMask, int colorCount, int[] descriptorTypes) {}
+    record OverrideBindings(boolean hasDrawUbo, @Nullable String drawUniformName, int targetWriteMask,
+                            int colorCount, int[] descriptorTypes, int[] descriptorRegs,
+                            Set<Integer> sampler0Regs, Set<Integer> sampler2Regs,
+                            Set<Integer> noiseRegs, Set<Integer> normalRegs,
+                            Set<Integer> blackRegs, Set<Integer> zeroRegs) {}
     record AdaptedPipeline(@Nullable ByteBuffer desc, OverrideBindings bindings) {}
     private record FieldDecl(String type, String name, String semantic) {}
 
@@ -52,15 +54,25 @@ final class IrisGbufferVsAdapter {
     static AdaptedPipeline buildOverridePipeline(
             Dx12CompiledRenderPipeline.VariantInputs inputs,
             String irisVertHlsl, String irisFragHlsl, @Nullable int[] rtvFormats) {
+        return buildOverridePipeline(inputs, irisVertHlsl, irisFragHlsl, rtvFormats, null, null);
+    }
+
+    static AdaptedPipeline buildOverridePipeline(Dx12CompiledRenderPipeline.VariantInputs inputs, String irisVertHlsl, String irisFragHlsl,
+                                                 @Nullable int[] rtvFormats, @Nullable int[] programDrawBuffers, @Nullable int[] unionTargets) {
         String drawUniformName = findDrawUniformName(inputs.uniforms);
         boolean hasDrawUbo = drawUniformName != null;
-        String adaptedVs = adaptVertexShader(irisVertHlsl, inputs, hasDrawUbo, "ChunkSection".equals(drawUniformName));
+        Map<Integer, String> vsAttrs = IrisGbufferTargets.parseVsAttrs(irisVertHlsl);
+        Map<Integer, String> fsSamplers = IrisGbufferTargets.parseFsSamplers(irisFragHlsl);
+        String adaptedVs = adaptVertexShader(irisVertHlsl, inputs, hasDrawUbo, "ChunkSection".equals(drawUniformName), vsAttrs);
         String alignedPs = IrisSpvBridge.alignPsInputToVsOutput(adaptedVs, irisFragHlsl);
         alignedPs = Dx12ShaderCompiler.alignPsInputsWithVsOutputs(adaptedVs, alignedPs);
         alignedPs = normalizeFragmentBindings(Dx12ShaderCompiler.fixFxcSwitchDiscard(alignedPs));
         adaptedVs = ensureVsCoversPsSemantics(adaptedVs, alignedPs);
 
-        int writeMask = detectTargetWriteMask(alignedPs);
+        IrisGbufferTargets.RemappedFragment remapped =
+            IrisGbufferTargets.remapFragmentTargets(alignedPs, programDrawBuffers, unionTargets);
+        alignedPs = remapped.hlsl();
+        int writeMask = remapped.writeMask();
         int[] effectiveFormats = resolveEffectiveFormats(inputs.colorTargets, rtvFormats);
         Set<Integer> regs = new TreeSet<>(), cmpRegs = new TreeSet<>();
         regs.add(0); regs.add(1);
@@ -72,24 +84,43 @@ final class IrisGbufferVsAdapter {
         descTypes[0] = 0; descRegs[0] = 0;
         if (hasDrawUbo) { descTypes[1] = 0; descRegs[1] = 1; }
         for (int r : regs) { descTypes[idx] = cmpRegs.contains(r) ? 8 : 1; descRegs[idx++] = r; }
+        Set<Integer> s0Regs = new TreeSet<>(), s2Regs = new TreeSet<>(), nRegs = new TreeSet<>(), nmRegs = new TreeSet<>(), bRegs = new TreeSet<>(), zRegs = new TreeSet<>();
+        if (fsSamplers.isEmpty()) { s0Regs.add(0); s2Regs.add(1); }
+        else for (Map.Entry<Integer, String> e : fsSamplers.entrySet()) {
+            String n = e.getValue(); int k = e.getKey();
+            if (IrisGbufferTargets.isSampler0Name(n)) s0Regs.add(k);
+            else if (IrisGbufferTargets.isSampler2Name(n)) s2Regs.add(k);
+            else if (IrisGbufferTargets.isNoiseName(n)) nRegs.add(k);
+            else if (IrisGbufferTargets.isNormalName(n)) nmRegs.add(k);
+            else if (IrisGbufferTargets.isSpecularName(n)) zRegs.add(k);
+            else if (IrisGbufferTargets.isBlackFallbackName(n)) bRegs.add(k);
+        }
         OverrideBindings bindings = new OverrideBindings(
-            hasDrawUbo, drawUniformName, writeMask, effectiveFormats.length, descTypes);
+            hasDrawUbo, drawUniformName, writeMask, effectiveFormats.length, descTypes, descRegs, s0Regs, s2Regs, nRegs, nmRegs, bRegs, zRegs);
         return new AdaptedPipeline(packNativeDesc(inputs, adaptedVs, alignedPs, effectiveFormats, writeMask, descTypes, descRegs), bindings);
     }
 
     private static String adaptVertexShader(String vsHlsl, Dx12CompiledRenderPipeline.VariantInputs inputs,
-                                            boolean hasDrawUbo, boolean isChunkSection) {
+                                            boolean hasDrawUbo, boolean isChunkSection, Map<Integer, String> vsAttrs) {
         List<FieldDecl> irisFields = parseInputFields(vsHlsl);
         List<String> vanSemantics = buildSemanticList(inputs);
-        Map<String, String> semToVanField = new LinkedHashMap<>();
+        Map<String, String> semMap = new LinkedHashMap<>(), roleMap = new LinkedHashMap<>(), typeMap = new LinkedHashMap<>();
         StringBuilder newStruct = new StringBuilder("struct SPIRV_Cross_Input\n{\n");
+        String firstSint = null;
         for (int i = 0; i < vanSemantics.size(); i++) {
-            String sem = vanSemantics.get(i);
-            String type = sem.toUpperCase(Locale.ROOT).startsWith("POSITION")
-                || sem.toUpperCase(Locale.ROOT).startsWith("NORMAL") ? "float3" : "float4";
-            String name = "dx12_in_" + i;
-            semToVanField.put(sem.toUpperCase(Locale.ROOT), name);
-            newStruct.append("    ").append(type).append(' ').append(name).append(" : ").append(sem).append(";\n");
+            String sem = vanSemantics.get(i), name = "dx12_in_" + i;
+            String fmtType = IrisGbufferTargets.inputTypeForSlot(inputs.attribBindings, i, sem);
+            newStruct.append("    ").append(fmtType).append(' ').append(name).append(" : ").append(sem).append(";\n");
+            semMap.put(sem.toUpperCase(Locale.ROOT), name); typeMap.put(name, fmtType);
+            GpuFormat fmt = IrisGbufferTargets.formatForSlot(inputs.attribBindings, i);
+            if (fmt == GpuFormat.RGB32_FLOAT) roleMap.putIfAbsent("position", name);
+            else if (fmt == GpuFormat.RGBA8_UNORM) roleMap.putIfAbsent("color", name);
+            else if (fmt == GpuFormat.RG32_FLOAT) roleMap.putIfAbsent("uv0", name);
+            else if (fmt == GpuFormat.RGBA8_SNORM) roleMap.putIfAbsent("normal", name);
+            else if (fmt == GpuFormat.RG16_SINT) {
+                if (firstSint == null) { firstSint = name; roleMap.put("uv2", name); }
+                else { roleMap.put("uv1", firstSint); roleMap.put("uv2", name); }
+            }
         }
         newStruct.append("};");
         String posOffsetExpr = IrisGbufferVsTransforms.resolvePositionOffsetExpr(vsHlsl, hasDrawUbo, isChunkSection);
@@ -97,116 +128,107 @@ final class IrisGbufferVsAdapter {
         Matcher sm = INPUT_STRUCT_PAT.matcher(result);
         if (sm.find() && !irisFields.isEmpty()) {
             result = result.substring(0, sm.start()) + newStruct + result.substring(sm.end());
-            result = injectLocalAliases(result, irisFields, semToVanField, posOffsetExpr);
+            result = injectLocalAliases(result, irisFields, semMap, roleMap, typeMap, posOffsetExpr, vsAttrs);
         }
         return IrisGbufferVsTransforms.applyDrawUboAndClipFix(result, hasDrawUbo, isChunkSection);
     }
 
-    private static String injectLocalAliases(String vsHlsl, List<FieldDecl> irisFields,
-                                             Map<String, String> semToVanField, @Nullable String posOffsetExpr) {
+    private static String injectLocalAliases(String vsHlsl, List<FieldDecl> irisFields, Map<String, String> semMap,
+                                             Map<String, String> roleMap, Map<String, String> typeMap,
+                                             @Nullable String posOffsetExpr, Map<Integer, String> vsAttrs) {
         String result = vsHlsl;
         for (FieldDecl f : irisFields) {
-            String expr = resolveAttributeExpr(f, semToVanField);
-            if (posOffsetExpr != null && isPositionField(f)) {
-                if ("float4".equals(f.type)) expr = "(" + expr + " + float4(" + posOffsetExpr + ", 0.0))";
-                else if ("float3".equals(f.type)) expr = "(" + expr + " + " + posOffsetExpr + ")";
+            String expr = resolveAttributeExpr(f, semMap, roleMap, typeMap, vsAttrs);
+            if (posOffsetExpr != null && isPositionField(f, vsAttrs)) {
+                expr = "float4".equals(f.type) ? "(" + expr + " + float4(" + posOffsetExpr + ", 0.0))"
+                    : ("float3".equals(f.type) ? "(" + expr + " + " + posOffsetExpr + ")" : expr);
             }
             result = result.replaceAll("\\bstage_input\\." + Pattern.quote(f.name) + "\\b", Matcher.quoteReplacement(expr));
         }
         return result;
     }
 
-    private static String resolveAttributeExpr(FieldDecl f, Map<String, String> semMap) {
+    private static String resolveAttributeExpr(FieldDecl f, Map<String, String> semMap, Map<String, String> roleMap,
+                                               Map<String, String> typeMap, Map<Integer, String> vsAttrs) {
+        if (!vsAttrs.isEmpty()) {
+            int loc = IrisGbufferTargets.parseTexcoordIndex(f.semantic);
+            String role = loc >= 0 ? vsAttrs.get(loc) : null;
+            if (role != null) return resolveByRole(semMap, roleMap, typeMap, f.type, role);
+            if (loc < 0) {
+                String direct = semMap.get(f.semantic.toUpperCase(Locale.ROOT));
+                if (direct != null) return IrisGbufferTargets.castExpr("stage_input." + direct, typeMap.getOrDefault(direct, "float4"), f.type, "0.0");
+            }
+            return defaultConstant(f.type, f.name.toLowerCase(Locale.ROOT));
+        }
         String lower = f.name.toLowerCase(Locale.ROOT);
         if (lower.contains("mc_entity") || lower.contains("at_tangent") || lower.contains("mc_midtexcoord") || lower.contains("at_midblock")) return defaultConstant(f.type, lower);
         String direct = semMap.get(f.semantic.toUpperCase(Locale.ROOT));
-        if (direct != null) return castExpr("stage_input." + direct, f.type);
-        if (isPositionField(f)) return mappedOrDefault(semMap, f.type, lower, "POSITION", "POSITION0");
-        if (lower.contains("color") || lower.contains("colour")) return mappedOrDefault(semMap, f.type, "color", "COLOR0", "COLOR");
-        if (lower.contains("uv2") || lower.contains("lm") || lower.contains("lightmap")) return mappedOrDefault(semMap, f.type, "uv2", "TEXCOORD2", "TEXCOORD1");
-        if (lower.contains("uv0") || lower.contains("texcoord") || lower.contains("uv")) return mappedOrDefault(semMap, f.type, "uv0", "TEXCOORD0", "UV0");
-        if (lower.contains("normal")) return mappedOrDefault(semMap, f.type, "normal", "NORMAL0", "NORMAL");
+        if (direct != null) return IrisGbufferTargets.castExpr("stage_input." + direct, typeMap.getOrDefault(direct, "float4"), f.type, "0.0");
+        if (isPositionField(f, vsAttrs)) return resolveByRole(semMap, roleMap, typeMap, f.type, "position");
+        if (lower.contains("color") || lower.contains("colour")) return resolveByRole(semMap, roleMap, typeMap, f.type, "color");
+        if (lower.contains("uv2") || lower.contains("lm") || lower.contains("lightmap")) return resolveByRole(semMap, roleMap, typeMap, f.type, "uv2");
+        if (lower.contains("uv0") || lower.contains("texcoord") || lower.contains("uv")) return resolveByRole(semMap, roleMap, typeMap, f.type, "uv0");
+        if (lower.contains("normal")) return resolveByRole(semMap, roleMap, typeMap, f.type, "normal");
         return defaultConstant(f.type, lower);
     }
 
-    private static String mappedOrDefault(Map<String, String> semMap, String type, String key, String s1, String s2) {
-        String v = semMap.get(s1);
-        if (v == null) v = semMap.get(s2);
-        return v != null ? castExpr("stage_input." + v, type) : defaultConstant(type, key);
-    }
-
-    private static String castExpr(String expr, String type) {
-        return switch (type) {
-            case "float4", "int4" -> type + "(" + expr + ".xyzw)";
-            case "float3" -> "float3(" + expr + ".xyz)";
-            case "float2", "int2", "uint2" -> type + "(" + expr + ".xy)";
-            default -> "((" + type + ")(" + expr + "))";
+    private static String resolveByRole(Map<String, String> semMap, Map<String, String> roleMap, Map<String, String> typeMap, String type, String role) {
+        String v = roleMap.get(role);
+        if (v != null) return IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, "position".equals(role) ? "1.0" : "0.0");
+        return switch (role) {
+            case "position" -> mappedOrDefault(semMap, typeMap, type, "position", "POSITION", "POSITION0");
+            case "color" -> mappedOrDefault(semMap, typeMap, type, "color", "COLOR0", "COLOR");
+            case "uv0" -> mappedOrDefault(semMap, typeMap, type, "uv0", "TEXCOORD0", "UV0");
+            case "uv2" -> mappedOrDefault(semMap, typeMap, type, "uv2", "TEXCOORD2", "TEXCOORD1");
+            case "normal" -> mappedOrDefault(semMap, typeMap, type, "normal", "NORMAL0", "NORMAL");
+            default -> defaultConstant(type, role);
         };
     }
 
-    private static String defaultConstant(String type, String lowerName) {
-        if (lowerName.contains("at_tangent")) return castVec(type, "1.0", "0.0", "0.0", "1.0");
-        if (lowerName.contains("normal")) return castVec(type, "0.0", "1.0", "0.0", "0.0");
-        if (lowerName.contains("color") || lowerName.contains("colour")) return castVec(type, "1.0", "1.0", "1.0", "1.0");
-        if (lowerName.contains("uv2") || lowerName.contains("lightmap")) return (type.startsWith("int") || type.startsWith("uint")) ? type + "(240, 240)" : castVec(type, "240.0", "240.0", "0.0", "0.0");
+    private static String mappedOrDefault(Map<String, String> semMap, Map<String, String> typeMap, String type, String key, String s1, String s2) {
+        String v = semMap.getOrDefault(s1, semMap.get(s2));
+        return v == null ? defaultConstant(type, key) : IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, s1.startsWith("POSITION") ? "1.0" : "0.0");
+    }
+
+    private static String defaultConstant(String type, String key) {
+        if (key.contains("at_tangent")) return castVec(type, "1.0,0.0,0.0,1.0", "1.0,0.0,0.0", "1.0,0.0");
+        if (key.contains("normal")) return castVec(type, "0.0,1.0,0.0,0.0", "0.0,1.0,0.0", "0.0,1.0");
+        if (key.contains("color") || key.contains("colour")) return castVec(type, "1.0,1.0,1.0,1.0", "1.0,1.0,1.0", "1.0,1.0");
+        if (key.contains("uv2") || key.contains("lightmap"))
+            return (type.startsWith("int") || type.startsWith("uint")) ? type + "(240, 240)" : castVec(type, "240.0,240.0,0.0,0.0", "240.0,240.0,0.0", "240.0,240.0");
         return "((" + type + ")0)";
     }
 
-    private static String castVec(String type, String x, String y, String z, String w) {
-        return switch (type) {
-            case "float4" -> "float4(" + x + "," + y + "," + z + "," + w + ")";
-            case "float3" -> "float3(" + x + "," + y + "," + z + ")";
-            case "float2" -> "float2(" + x + "," + y + ")";
-            default -> "((" + type + ")0)";
-        };
+    private static String castVec(String type, String v4, String v3, String v2) {
+        return switch (type) { case "float4" -> "float4(" + v4 + ")"; case "float3" -> "float3(" + v3 + ")"; case "float2" -> "float2(" + v2 + ")"; default -> "((" + type + ")0)"; };
     }
 
     private static String normalizeFragmentBindings(String psHlsl) {
-        String r = CBUFFER_B0_PAT.matcher(psHlsl).find()
-            ? psHlsl : "cbuffer IrisUniforms : register(b0) { float4 _dx12_irisPad0; };\n" + psHlsl;
-        r = rebindNamedRegister(r, TEXTURE_REG_PAT, "t");
-        return rebindNamedRegister(r, SAMPLER_REG_PAT, "s");
+        String r = CBUFFER_B0_PAT.matcher(psHlsl).find() ? psHlsl : "cbuffer IrisUniforms : register(b0) { float4 _dx12_irisPad0; };\n" + psHlsl;
+        return rebindNamedRegister(rebindNamedRegister(r, TEXTURE_REG_PAT, "t"), SAMPLER_REG_PAT, "s");
     }
 
     private static String rebindNamedRegister(String src, Pattern pat, String prefix) {
-        Matcher m = pat.matcher(src);
-        StringBuffer sb = new StringBuffer();
+        Matcher m = pat.matcher(src); StringBuffer sb = new StringBuffer();
         while (m.find()) {
             String lower = m.group(2).toLowerCase(Locale.ROOT);
-            String reg = (lower.contains("sampler0") || lower.contains("gtexture") || lower.equals("tex"))
-                ? "0" : ((lower.contains("sampler2") || lower.contains("lightmap")) ? "1" : m.group(3));
+            String reg = (lower.contains("sampler0") || lower.contains("gtexture") || lower.equals("tex")) ? "0"
+                : ((lower.contains("sampler2") || lower.contains("lightmap")) ? "1" : m.group(3));
             m.appendReplacement(sb, Matcher.quoteReplacement(m.group(1) + prefix + reg));
         }
-        m.appendTail(sb);
-        return sb.toString();
-    }
-
-    private static int detectTargetWriteMask(String psHlsl) {
-        Matcher outStruct = OUTPUT_STRUCT_PAT.matcher(psHlsl);
-        Matcher m = SV_TARGET_PAT.matcher(outStruct.find() ? outStruct.group(1) : psHlsl);
-        int mask = 0;
-        while (m.find()) mask |= (1 << (m.group(1).charAt(0) - '0'));
-        return mask == 0 ? 1 : mask;
+        return m.appendTail(sb).toString();
     }
 
     private static int[] resolveEffectiveFormats(List<ColorTargetState> vanillaTargets, @Nullable int[] rtvFormats) {
         if (rtvFormats != null && rtvFormats.length > 0) return rtvFormats;
         int[] out = new int[vanillaTargets.size()];
-        for (int i = 0; i < out.length; i++) {
-            ColorTargetState st = vanillaTargets.get(i);
-            out[i] = st == null ? -1 : st.format().ordinal();
-        }
+        for (int i = 0; i < out.length; i++) out[i] = vanillaTargets.get(i) == null ? -1 : vanillaTargets.get(i).format().ordinal();
         return out;
     }
 
     private static void collectRegisters(String hlsl, Pattern pat, Set<Integer> out) {
         Matcher m = pat.matcher(hlsl);
-        while (m.find()) {
-            try {
-                int r = Integer.parseInt(m.group(1));
-                if (r >= 0 && r < 64) out.add(r);
-            } catch (NumberFormatException ignored) {}
-        }
+        while (m.find()) { try { int r = Integer.parseInt(m.group(1)); if (r >= 0 && r < 64) out.add(r); } catch (NumberFormatException ignored) {} }
     }
 
     private static String ensureVsCoversPsSemantics(String vsHlsl, String psHlsl) {
@@ -258,45 +280,33 @@ final class IrisGbufferVsAdapter {
         boolean hasDepth = inputs.depthStencilState != null;
         List<int[]> elements = buildInputElements(inputs.vertexBuffers, inputs.attribBindings);
         List<String> semantics = buildSemanticList(inputs);
-        int semBytes = 0;
-        for (String s : semantics) semBytes += s.getBytes(StandardCharsets.UTF_8).length;
-
-        int size = 4 + vsBytes.length + 4 + psBytes.length + 4 + rtvFormats.length * 12
-            + 1 + (hasDepth ? 14 : 0) + 9 + 4 + elements.size() * 24
-            + 4 + semantics.size() * 4 + semBytes + 4 + descTypes.length * 2;
+        int semBytes = 0; for (String s : semantics) semBytes += s.getBytes(StandardCharsets.UTF_8).length;
+        int size = 4 + vsBytes.length + 4 + psBytes.length + 4 + rtvFormats.length * 12 + 1 + (hasDepth ? 14 : 0) + 9
+            + 4 + elements.size() * 24 + 4 + semantics.size() * 4 + semBytes + 4 + descTypes.length * 2;
         ByteBuffer desc = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN);
         desc.putInt(vsBytes.length).put(vsBytes).putInt(psBytes.length).put(psBytes).putInt(rtvFormats.length);
-        for (int i = 0; i < rtvFormats.length; i++) {
-            desc.putInt(rtvFormats[i]).put((byte) ((targetWriteMask & (1 << i)) != 0 ? 0x0F : 0x00));
-            for (int b = 0; b < 7; b++) desc.put((byte) 0);
-        }
+        ColorTargetState vanillaColor0 = inputs.colorTargets.isEmpty() ? null : inputs.colorTargets.get(0);
+        for (int i = 0; i < rtvFormats.length; i++) IrisGbufferTargets.writeColorTargetDesc(desc, rtvFormats[i], (targetWriteMask & (1 << i)) != 0, vanillaColor0);
         desc.put((byte) (hasDepth ? 1 : 0));
         if (hasDepth) {
             DepthStencilState dss = inputs.depthStencilState;
             desc.putInt(GpuFormat.D32_FLOAT.ordinal()).put((byte) (dss.writeDepth() ? 1 : 0))
                 .put((byte) dss.depthTest().ordinal()).putFloat(dss.depthBiasScaleFactor()).putFloat(dss.depthBiasConstant());
         }
-        desc.putInt(inputs.topology.ordinal()).put((byte) (inputs.cull ? 1 : 0)).putInt(inputs.polygonMode.ordinal());
-        desc.putInt(elements.size());
+        desc.putInt(inputs.topology.ordinal()).put((byte) (inputs.cull ? 1 : 0)).putInt(inputs.polygonMode.ordinal()).putInt(elements.size());
         for (int[] e : elements) for (int v : e) desc.putInt(v);
         desc.putInt(semantics.size());
         for (String s : semantics) { byte[] b = s.getBytes(StandardCharsets.UTF_8); desc.putInt(b.length).put(b); }
         desc.putInt(descTypes.length);
-        for (int i = 0; i < descTypes.length; i++) {
-            desc.put((byte) descTypes[i]).put((byte) descRegs[i]);
-        }
-        desc.flip();
-        return desc;
+        for (int i = 0; i < descTypes.length; i++) desc.put((byte) descTypes[i]).put((byte) descRegs[i]);
+        return desc.flip();
     }
 
     private static List<FieldDecl> parseInputFields(String vsHlsl) {
         List<FieldDecl> fields = new ArrayList<>();
         Matcher sm = INPUT_STRUCT_PAT.matcher(vsHlsl);
         if (!sm.find()) return fields;
-        for (String line : sm.group(1).split("\\r?\\n")) {
-            Matcher fm = FIELD_PAT.matcher(line);
-            if (fm.matches()) fields.add(new FieldDecl(fm.group(1), fm.group(2), fm.group(3)));
-        }
+        for (String line : sm.group(1).split("\\r?\\n")) { Matcher fm = FIELD_PAT.matcher(line); if (fm.matches()) fields.add(new FieldDecl(fm.group(1), fm.group(2), fm.group(3))); }
         return fields;
     }
 
@@ -311,10 +321,7 @@ final class IrisGbufferVsAdapter {
         int maxSlot = -1;
         for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : vbs) maxSlot = Math.max(maxSlot, vb.bufferSlot());
         int[] strides = new int[maxSlot + 1], rates = new int[maxSlot + 1];
-        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : vbs) {
-            strides[vb.bufferSlot()] = vb.stride();
-            rates[vb.bufferSlot()] = vb.stepRate();
-        }
+        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : vbs) { strides[vb.bufferSlot()] = vb.stride(); rates[vb.bufferSlot()] = vb.stepRate(); }
         List<int[]> elements = new ArrayList<>(attribs.size());
         for (BackendRenderPipeline.CreateInfo.AttribBinding ab : attribs) {
             int s = ab.bufferSlot();
@@ -333,7 +340,8 @@ final class IrisGbufferVsAdapter {
         return dynamic;
     }
 
-    private static boolean isPositionField(FieldDecl f) {
+    private static boolean isPositionField(FieldDecl f, Map<Integer, String> vsAttrs) {
+        if (!vsAttrs.isEmpty()) return "position".equals(vsAttrs.get(IrisGbufferTargets.parseTexcoordIndex(f.semantic)));
         String lower = f.name.toLowerCase(Locale.ROOT);
         return lower.equals("pos") || lower.equals("position") || lower.contains("vaposition")
             || f.semantic.toUpperCase(Locale.ROOT).startsWith("POSITION");

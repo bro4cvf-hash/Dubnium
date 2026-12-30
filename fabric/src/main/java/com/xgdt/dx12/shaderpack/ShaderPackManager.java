@@ -89,7 +89,7 @@ public final class ShaderPackManager {
         this.enabled = enabled;
         saveConfig();
         if (enabled && this.active == null) reload();
-        reloadChunksIfRestored(prev);
+        else reloadChunksIfChanged(prev);
     }
 
     public ShaderPack activePack() { return this.active; }
@@ -111,7 +111,7 @@ public final class ShaderPackManager {
         this.enabled = false;
         closeActive();
         saveConfig();
-        reloadChunksIfRestored(prev);
+        reloadChunksIfChanged(prev);
     }
 
     /** 重新打开当前包（热重载：文件修改后调用）。 */
@@ -136,12 +136,12 @@ public final class ShaderPackManager {
             this.lastError = e.getMessage();
             LOGGER.error("[shaderpack] 加载失败: {}", this.activeId, e);
         } finally {
-            reloadChunksIfRestored(prev);
+            reloadChunksIfChanged(prev);
         }
     }
 
-    private void reloadChunksIfRestored(boolean prevAllowed) {
-        if (prevAllowed || !allowsRasterGpuEngines()) return;
+    private void reloadChunksIfChanged(boolean prevAllowed) {
+        if (prevAllowed == allowsRasterGpuEngines()) return;
         Minecraft mc = Minecraft.getInstance();
         if (mc != null && mc.levelExtractor != null) mc.levelExtractor.allChanged();
     }
@@ -246,9 +246,7 @@ public final class ShaderPackManager {
 
     public float getSetting(String packId, String option, float fallback) {
         Map<String, Float> map = this.overrides.get(packId);
-        if (map == null) {
-            return fallback;
-        }
+        if (map == null) return fallback;
         Float value = map.get(option.toUpperCase(Locale.ROOT));
         return value == null ? fallback : value;
     }
@@ -263,9 +261,7 @@ public final class ShaderPackManager {
     /** 当前包的所有设置项（默认值 + 用户覆盖值），按声明顺序。 */
     public List<ShaderPack.Setting> currentSettings() {
         ShaderPack pack = this.active;
-        if (pack == null) {
-            return List.of();
-        }
+        if (pack == null) return List.of();
         List<ShaderPack.Setting> result = new ArrayList<>();
         for (ShaderPack.Setting setting : pack.settings()) {
             float value = getSetting(pack.id(), setting.name(), setting.numericValue());
@@ -290,9 +286,7 @@ public final class ShaderPackManager {
     // ------------------------------------------------------------------
 
     private void loadConfig() {
-        if (!Files.isRegularFile(this.configPath)) {
-            return;
-        }
+        if (!Files.isRegularFile(this.configPath)) return;
         try (InputStream in = Files.newInputStream(this.configPath)) {
             this.config.load(in);
         } catch (IOException e) {
@@ -302,15 +296,11 @@ public final class ShaderPackManager {
         this.activeId = this.config.getProperty("active", "");
         String prefix = "option.";
         for (String key : this.config.stringPropertyNames()) {
-            if (!key.startsWith(prefix)) {
-                continue;
-            }
+            if (!key.startsWith(prefix)) continue;
             // option.<packId>.<OPTION>=<value>；packId 可能含 '.'，用最后一个 '.' 分隔。
             String rest = key.substring(prefix.length());
             int dot = rest.lastIndexOf('.');
-            if (dot <= 0) {
-                continue;
-            }
+            if (dot <= 0) continue;
             String packId = rest.substring(0, dot);
             String option = rest.substring(dot + 1).toUpperCase(Locale.ROOT);
             try {

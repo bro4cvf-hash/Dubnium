@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class IrisTranslationCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
-    private static final String BRIDGE_VERSION = "iris-bridge-v9-gbuf";
+    private static final String BRIDGE_VERSION = "iris-bridge-v13-ftrans";
     private static final String MANIFEST_FILE = "manifest.json";
     private static final String INDEX_FILE = "index.json";
     private static final Path DEFAULT_ROOT = Path.of("dx12mod", "iris_cache");

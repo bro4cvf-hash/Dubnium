@@ -56,11 +56,9 @@ final class ShaderPackRendererCompute {
             return;
         }
         minecraft.execute(() -> {
-            if (Dx12RtScene.enabled && minecraft.level != null) {
-                LOGGER.info("[shaderpack] 光追开启：重建全部区块几何（invalidateCompiledGeometry）");
-                minecraft.levelRenderer.invalidateCompiledGeometry(minecraft.level,
-                    minecraft.options, minecraft.gameRenderer.mainCamera(),
-                    minecraft.getBlockColors());
+            if (Dx12RtScene.enabled && minecraft.level != null && minecraft.levelExtractor != null) {
+                LOGGER.info("[shaderpack] 光追开启：重建全部区块几何（levelExtractor.allChanged）");
+                minecraft.levelExtractor.allChanged();
             }
         });
     }

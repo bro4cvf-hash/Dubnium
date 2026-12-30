@@ -61,6 +61,7 @@ final class IrisUniformWriter {
     private float sunAngle, shadowAngle, rainStrength, farPlane = 256.0f;
     private float frameTime = 0.016f, frameTimeCounter;
     private int frameCounter, worldTime, worldDay, moonPhase, isEyeInWater, biomePrecipitation;
+    private int eyeBrightBlock, eyeBrightSky = 240;
     private float nightVision, blindness, darknessFactor, screenBrightness;
     private int viewW = 1, viewH = 1;
 
@@ -145,6 +146,7 @@ final class IrisUniformWriter {
 
         // View-space sun/moon/shadow/up vectors scaled by 100.0 per Iris spec.
         this.tmpVec.set(-(float) Math.sin(sunRad), (float) Math.cos(sunRad), 0.0f);
+        if (sunPathRot != 0.0f) this.tmpVec.rotateX(-sunPathRot);
         this.modelView.transformDirection(this.tmpVec, this.sunPos).mul(100.0f);
         this.moonPos.set(this.sunPos).negate();
         this.shadowLightPos.set(this.sunAngle < 0.5f ? this.sunPos : this.moonPos);
@@ -197,17 +199,17 @@ final class IrisUniformWriter {
         float wetAlpha = 1.0f - (float) Math.exp(-this.frameTime / (this.rainStrength > this.wetness ? 10.0f : 30.0f));
         this.wetness += (this.rainStrength - this.wetness) * wetAlpha;
         if (mc.level != null) {
-            long dayTime = mc.level.getGameTime();
+            long dayTime = mc.level.getOverworldClockTime();
             this.worldTime = (int) (dayTime % 24000L);
             this.worldDay = (int) (dayTime / 24000L);
             this.moonPhase = (sky != null && sky.moonPhase != null) ? sky.moonPhase.ordinal() : (int) ((dayTime / 24000L) % 8L);
             if (cam != null && cam.blockPos != null) {
                 BlockPos bp = cam.blockPos;
-                int blockL = mc.level.getBrightness(LightLayer.BLOCK, bp) * 16;
-                int skyL = mc.level.getBrightness(LightLayer.SKY, bp) * 16;
+                this.eyeBrightBlock = mc.level.getBrightness(LightLayer.BLOCK, bp) * 16;
+                this.eyeBrightSky = mc.level.getBrightness(LightLayer.SKY, bp) * 16;
                 float ebAlpha = 1.0f - (float) Math.exp(-this.frameTime * 2.0f);
-                this.eyeBrightBlockSmooth += (blockL - this.eyeBrightBlockSmooth) * ebAlpha;
-                this.eyeBrightSkySmooth += (skyL - this.eyeBrightSkySmooth) * ebAlpha;
+                this.eyeBrightBlockSmooth += (this.eyeBrightBlock - this.eyeBrightBlockSmooth) * ebAlpha;
+                this.eyeBrightSkySmooth += (this.eyeBrightSky - this.eyeBrightSkySmooth) * ebAlpha;
             }
             this.biomePrecipitation = this.rainStrength > 0.01f ? 1 : 0;
         }
@@ -250,8 +252,8 @@ final class IrisUniformWriter {
         b.putInt(base + 948, this.frameCounter); b.putInt(base + 952, this.worldTime);
         b.putInt(base + 956, this.worldDay); b.putInt(base + 960, this.moonPhase);
         b.putInt(base + 964, this.isEyeInWater); b.putFloat(base + 968, this.darknessFactor); b.putFloat(base + 972, 0f);
-        int eb = Math.round(this.eyeBrightBlockSmooth), es = Math.round(this.eyeBrightSkySmooth);
-        b.putInt(base + 976, eb); b.putInt(base + 980, es); b.putInt(base + 984, eb); b.putInt(base + 988, es);
+        b.putInt(base + 976, this.eyeBrightBlock); b.putInt(base + 980, this.eyeBrightSky);
+        b.putInt(base + 984, Math.round(this.eyeBrightBlockSmooth)); b.putInt(base + 988, Math.round(this.eyeBrightSkySmooth));
         b.putInt(base + 992, 1024); b.putInt(base + 996, 1024);
         b.putFloat(base + 1000, this.screenBrightness); b.putInt(base + 1004, 0);
         b.putInt(base + 1008, -1); b.putInt(base + 1012, -1); b.putInt(base + 1016, -1); b.putInt(base + 1020, 0);
@@ -332,7 +334,8 @@ final class IrisUniformWriter {
     void resetState() {
         this.evalVars.clear();
         this.smoothState = new IrisExpressionEvaluator.SmoothState();
-        this.wetness = 0.0f; this.eyeBrightBlockSmooth = 0.0f; this.eyeBrightSkySmooth = 240.0f;
+        this.wetness = 0.0f; this.eyeBrightBlock = 0; this.eyeBrightSky = 240;
+        this.eyeBrightBlockSmooth = 0.0f; this.eyeBrightSkySmooth = 240.0f;
         this.hasPrev = false; this.frameCounter = 0;
         this.prevModelView.identity(); this.prevProjection.identity(); this.prevCamPos.zero();
     }

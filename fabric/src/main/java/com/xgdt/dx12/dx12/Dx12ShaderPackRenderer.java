@@ -74,7 +74,8 @@ public final class Dx12ShaderPackRenderer {
         }
         ShaderPackManifest manifest = pack.manifest();
         this.resources.setBufferSpecs(manifest.fxBuffers());
-        int mrtCount = Math.min(8, Math.min(20, manifest.intermediateCount()));
+        int mrtCount = Math.min(IrisGbufferTargets.MAX_COLORTEX,
+            Math.max(manifest.intermediateCount(), IrisGbufferRuntime.maxRequiredTargets()));
         if (mrtCount <= 0) return;
         long[] mrtHandles = new long[mrtCount];
         int[] mrtFormats = new int[mrtCount];
@@ -156,7 +157,8 @@ public final class Dx12ShaderPackRenderer {
         Dx12GpuTextureView depthView = this.resources.view(depth);
         int sceneFormat = color.getFormat().ordinal();
         this.resources.setBufferSpecs(manifest.fxBuffers());
-        int fxCount = Math.min(20, manifest.intermediateCount());
+        int fxCount = Math.min(IrisGbufferTargets.MAX_COLORTEX,
+            Math.max(manifest.intermediateCount(), IrisGbufferRuntime.maxRequiredTargets()));
         for (int i = 0; i < fxCount; i++) this.resources.intermediate(i, width, height);
         boolean preCleared = this.gbufferPreCleared;
         this.gbufferPreCleared = false;
@@ -184,16 +186,16 @@ public final class Dx12ShaderPackRenderer {
                 this.pipelines, this.uniforms);
         }
         if (pack.isIris() && fxCount > 0) {
-            int mrtCount = Math.min(8, fxCount);
-            long[] mrtHandles = new long[mrtCount];
-            int[] mrtFormats = new int[mrtCount];
-            for (int i = 0; i < mrtCount; i++) {
-                ShaderPackRendererTypes.Intermediate rt = this.resources.intermediate(i, width, height);
-                mrtHandles[i] = rt.texture().handle();
-                mrtFormats[i] = rt.format().ordinal();
-            }
-            IrisGbufferRuntime.setGbufferTargets(mrtHandles, mrtFormats);
-            if (!IrisGbufferRuntime.hasActiveOverride()) {
+            if (IrisGbufferRuntime.isOverrideEnabled()) {
+                long[] mrtHandles = new long[fxCount];
+                int[] mrtFormats = new int[fxCount];
+                for (int i = 0; i < fxCount; i++) {
+                    ShaderPackRendererTypes.Intermediate rt = this.resources.intermediate(i, width, height);
+                    mrtHandles[i] = rt.texture().handle();
+                    mrtFormats[i] = rt.format().ordinal();
+                }
+                IrisGbufferRuntime.setGbufferTargets(mrtHandles, mrtFormats);
+            } else {
                 this.resources.seedIrisColor0(ctx, pack, color, colorView, sceneFormat, width, height,
                     minecraft, uniformHandle, uniformBytes, 0, this.frameIndex, this.deltaSeconds,
                     ShaderPackRendererResources.detectPrimaryColorFx(passes), this.pipelines, this.uniforms);

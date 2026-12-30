@@ -63,7 +63,7 @@ float3 linearToSrgb(float3 c)
 float sampleShadowPCF(float2 uv, float depth)
 {
     float2 texel = float2(Viewport.z, Viewport.w);
-    float blur = lerp(0.7, 4.5, saturate(depth * 5.0));
+    float blur = lerp(0.7, 1.5, saturate(depth * 5.0));
     float2 off = texel * blur;
 
     float sum = 0.0;
@@ -104,14 +104,14 @@ float4 main(VSOutput input) : SV_TARGET
     float shadow = sampleShadowPCF(uv, depth);
     float3 srgb = skyOut.rgb;
 
-    // 2. Raytrace shadow (depth > 0 only).  Modest darkening with a cold
-    //    tint, so a fully-shadowed frame can't nuke the scene.
+    // 2. Raytrace shadow (depth > 0 only).  Modest darkening with a balanced
+    //    cool-neutral tint so shadowed stone stays crisp and never turns black.
     float shadowMask = 0.0;
     if (depth > 1e-6)
     {
         shadowMask = 1.0 - shadow;
-        float3 shadowColor = float3(0.60, 0.64, 0.74);
-        srgb = lerp(srgb, srgb * shadowColor, shadowMask * 0.30);
+        float3 shadowColor = float3(0.70, 0.74, 0.82);
+        srgb = lerp(srgb, srgb * shadowColor, shadowMask * 0.25);
     }
 
     // 3. Cold/warm split (sRGB space).
@@ -123,27 +123,29 @@ float4 main(VSOutput input) : SV_TARGET
     // 5. Exposure.
     color *= saturate(O_EXPOSURE);
 
-    // 6. Contrast S-curve (linear space, before re-encoding).
-    float contrast = saturate(O_CONTRAST);
-    color = lerp(color, (color - 0.5) * (1.0 + contrast * 0.7) + 0.5, contrast);
-
-    // 7. Saturation.
+    // 6. Saturation.
     float sat = saturate(O_SATURATION);
     float lum = dot(color, float3(0.299, 0.587, 0.114));
     color = lerp(float3(lum, lum, lum), color, sat);
 
-    // 8. Vignette.
+    // 7. Vignette.
     float vig = saturate(O_VIGNETTE);
     float2 vigUV = (uv - 0.5) * 2.0;
     float vigMask = 1.0 - dot(vigUV, vigUV) * vig * 0.4;
     color *= clamp(vigMask, 0.0, 1.0);
 
-    // 9. Shadow lift.
+    // 8. Shadow lift.
     float lift = saturate(O_SHADOW_LIFT);
     color = max(color, lift * color + lift * 0.015);
 
-    // 10. linear -> sRGB.
+    // 9. linear -> sRGB.
     color = linearToSrgb(color);
+
+    // 10. Gentle contrast S-curve in sRGB display space.
+    //     Applying pivot-0.5 contrast in linear space crushed mid-grey stone
+    //     to black and clipped brown cows' G/B channels to 0 (red tint).
+    float contrast = saturate(O_CONTRAST);
+    color = saturate(lerp(color, (color - 0.5) * (1.0 + contrast * 0.25) + 0.5, contrast * 0.5));
 
     return float4(color, 1.0);
 }

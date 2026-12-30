@@ -169,10 +169,21 @@ final class ShaderPackRendererTypes {
         if (pack.isIris() && decl.width() == 1 && decl.height() == 1 && decl.depth() == 1 && bytes.length != 4) {
             return fallbackPackTexture(encoder, decl, logger, "非 PNG 纹理暂不支持解码");
         }
+        long voxels = (long) decl.width() * decl.height() * decl.depth();
+        if (format == GpuFormat.RGB16_FLOAT && bytes.length == voxels * 6L) {
+            bytes = expandRgb16fToRgba16f(bytes, (int) voxels);
+            format = GpuFormat.RGBA16_FLOAT;
+        } else if (format == GpuFormat.RGB8_UNORM && bytes.length == voxels * 3L) {
+            bytes = expandRgb8ToRgba8(bytes, (int) voxels);
+            format = GpuFormat.RGBA8_UNORM;
+        }
         int texelBytes = format.blockSize();
         long sliceBytes = (long) decl.width() * decl.height() * texelBytes;
         long expected = sliceBytes * decl.depth();
         if (bytes.length < expected) {
+            if (pack.isIris()) {
+                return fallbackPackTexture(encoder, decl, logger, "数据不足 " + bytes.length + "/" + expected);
+            }
             throw new IllegalArgumentException("纹理 '" + decl.name() + "' 数据不足: 需要 "
                 + expected + " 字节，实际 " + bytes.length);
         }
@@ -191,6 +202,29 @@ final class ShaderPackRendererTypes {
             decl.name(), decl.width(), decl.height(), decl.depth(), decl.format(),
             decl.wrap(), bindingType);
         return new PackTexture(texture, view, bindingType);
+    }
+
+    private static byte[] expandRgb16fToRgba16f(byte[] src, int voxels) {
+        byte[] dst = new byte[voxels * 8];
+        for (int i = 0; i < voxels; i++) {
+            int s = i * 6, d = i * 8;
+            System.arraycopy(src, s, dst, d, 6);
+            dst[d + 6] = 0x00;
+            dst[d + 7] = 0x3C; // binary16 1.0 (little-endian)
+        }
+        return dst;
+    }
+
+    private static byte[] expandRgb8ToRgba8(byte[] src, int voxels) {
+        byte[] dst = new byte[voxels * 4];
+        for (int i = 0; i < voxels; i++) {
+            int s = i * 3, d = i * 4;
+            dst[d] = src[s];
+            dst[d + 1] = src[s + 1];
+            dst[d + 2] = src[s + 2];
+            dst[d + 3] = (byte) 0xFF;
+        }
+        return dst;
     }
 
     private static boolean isPng(String path, byte[] bytes) {

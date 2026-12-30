@@ -36,7 +36,7 @@ final class IrisGlslIncludes {
         Context ctx = new Context(reader == null ? p -> null : reader);
         ctx.activeStack.push(normalizedEntry);
         ctx.activeSet.add(normalizedEntry);
-        expandFile(ctx, normalizedEntry, source, 0);
+        expandFile(ctx, normalizedEntry, source, 0, 0);
         return new ExpandedSource(ctx.out.toString(), ctx.samplers, ctx.uniforms);
     }
 
@@ -47,9 +47,9 @@ final class IrisGlslIncludes {
             || lower.startsWith("iimage") || lower.startsWith("uimage");
     }
 
-    private static void expandFile(Context ctx, String currentFile, String source, int depth) {
+    private static void expandFile(Context ctx, String currentFile, String source, int depth, int parentCondDepth) {
         String[] lines = source.split("\n", -1);
-        if (depth > 0 && hasWholeFileIncludeGuard(lines)) {
+        if (depth > 0 && parentCondDepth == 0 && hasWholeFileIncludeGuard(lines)) {
             ctx.oncePaths.add(currentFile);
         }
         boolean inBlockComment = false;
@@ -83,7 +83,9 @@ final class IrisGlslIncludes {
                     "System shader includes (<...>) are not allowed in " + currentFile + ":" + (i + 1));
             }
             if (PRAGMA_ONCE.matcher(line).find()) {
-                ctx.oncePaths.add(currentFile);
+                if (parentCondDepth == 0 && condDepth == 0) {
+                    ctx.oncePaths.add(currentFile);
+                }
                 continue;
             }
             Matcher inc = QUOTED_INCLUDE.matcher(line);
@@ -119,7 +121,7 @@ final class IrisGlslIncludes {
                 ctx.activeStack.push(target);
                 ctx.activeSet.add(target);
                 try {
-                    expandFile(ctx, target, content, depth + 1);
+                    expandFile(ctx, target, content, depth + 1, condDepth);
                 } finally {
                     ctx.activeStack.pop();
                     ctx.activeSet.remove(target);

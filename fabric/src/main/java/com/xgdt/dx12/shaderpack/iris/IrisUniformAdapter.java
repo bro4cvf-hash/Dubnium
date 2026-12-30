@@ -130,6 +130,7 @@ public final class IrisUniformAdapter {
             case "shadowcolor1" -> "shadowcolor1";
             case "dhdepthtex", "dhdepthtex0", "dhdepthtex1",
                  "vxdepthtexopaque", "vxdepthtextrans" -> "shadowtex0";
+            case "tex", "textureatlas" -> "texture:" + samplerName;
             default -> lower.startsWith("shadow") ? "scene_depth" : ("texture:" + samplerName);
         };
     }
