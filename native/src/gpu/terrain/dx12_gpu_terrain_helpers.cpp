@@ -281,6 +281,7 @@ void shutdown() {
     gState.lastCmdCtx = nullptr;
     gState.meshShaderInitOk = false;
     resetDescriptorCachesLocked();
+    shutdownShadowResourcesLocked();
     gpu_terrain_mesh::shutdown();
 }
 

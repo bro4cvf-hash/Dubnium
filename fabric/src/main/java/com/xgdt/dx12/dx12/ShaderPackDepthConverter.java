@@ -63,7 +63,7 @@ final class ShaderPackDepthConverter {
                  int passIndex, long frameIndex, float deltaSeconds,
                  ShaderPackRendererPipelines pipelines,
                  ShaderPackRendererUniforms uniforms) {
-        ensureTargets(width, height, needDepth1);
+        ensureTargets(width, height, false);
         long pipeline = pipelines.customPipeline("__depthtex_convert__",
             ShaderPackRendererShaders.FULLSCREEN_VS, DEPTH_CONVERT_PS,
             new int[]{GpuFormat.R32_FLOAT.ordinal()}, new int[]{3});
@@ -73,13 +73,9 @@ final class ShaderPackDepthConverter {
         float[] params = buildDepthParams(minecraft);
         int offset = uniforms.writeUniforms(pack, width, height, minecraft, params,
             passIndex, frameIndex, deltaSeconds);
+        // Only convert depthtex0; depthtex1Ref() falls back to depthTex0 unless captureOpaqueDepth populates it.
         runConvertPass(ctx, this.depthTex0.texture().handle(), pipeline,
             sceneDepth, sceneDepthView, uniformHandle, offset, width, height);
-        if (needDepth1 && this.depthTex1 != null) {
-            runConvertPass(ctx, this.depthTex1.texture().handle(), pipeline,
-                sceneDepth, sceneDepthView, uniformHandle, offset, width, height);
-            this.depthTex1Valid = true;
-        }
     }
 
     /** Hook for capturing an opaque-only depth snapshot into {@code depthtex1}. */

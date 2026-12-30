@@ -85,7 +85,7 @@ public abstract class SectionRenderDispatcherGpuTerrainMixin {
                 }
                 // Gate on config (not mgr.isActive()) so chunks compiled during initial world
                 // load are queued before the first renderGroup() frame initializes the native engine.
-                if (!GpuTerrainConfig.shouldUseGpuTerrain()) {
+                if (!GpuTerrainConfig.shouldUploadGpuTerrain()) {
                     return results;
                 }
 

@@ -70,6 +70,14 @@ public final class GpuTerrainManager {
         return active;
     }
 
+    /** Returns {@code true} when resident VRAM uploads should still drain (e.g. native Iris shadows). */
+    boolean canUploadForShadows() {
+        return state.initialized
+                && Dx12Device.sharedEncoder() != null
+                && GpuTerrainConfig.shouldUploadGpuTerrain()
+                && Dx12GpuTerrainNative.isReady();
+    }
+
     /** Shuts down the singleton if initialization was ever attempted. Safe to call during device teardown. */
     public static void shutdownIfInitialized() {
         if (INSTANCE.state.initialized || INSTANCE.state.initAttempted) {

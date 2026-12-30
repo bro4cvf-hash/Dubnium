@@ -239,51 +239,50 @@ final class ShaderPackRendererPipelines {
         pushDescriptors(ctx, inputs, ssbos, uniformHandle, uniformOffset, ShaderPackRendererShaders.UNIFORM_DATA_BYTES);
     }
 
+    private static final int MAX_CACHED_DESCRIPTORS = 32;
+    private static final class DescriptorScratch {
+        final int[] types, texelFormats;
+        final long[] buffers, offsets, lengths, views;
+        DescriptorScratch(int n) {
+            this.types = new int[n]; this.texelFormats = new int[n];
+            this.buffers = new long[n]; this.offsets = new long[n];
+            this.lengths = new long[n]; this.views = new long[n];
+        }
+    }
+    private static final DescriptorScratch[] DESCRIPTOR_SCRATCH = new DescriptorScratch[MAX_CACHED_DESCRIPTORS + 1];
+
     static void pushDescriptors(long ctx, List<ShaderPackRendererTypes.Dx12TextureRef> inputs,
                                 List<ShaderPackRendererTypes.SsboBinding> ssbos,
                                 long uniformHandle, int uniformOffset, int uniformBytes) {
         int count = inputs.size() + ssbos.size() + 1;
-        int[] types = new int[count];
-        long[] buffers = new long[count];
-        long[] offsets = new long[count];
-        long[] lengths = new long[count];
-        int[] texelFormats = new int[count];
-        long[] views = new long[count];
+        DescriptorScratch s = (count <= MAX_CACHED_DESCRIPTORS) ? DESCRIPTOR_SCRATCH[count] : null;
+        if (s == null) {
+            s = new DescriptorScratch(count);
+            if (count <= MAX_CACHED_DESCRIPTORS) DESCRIPTOR_SCRATCH[count] = s;
+        }
+        int[] types = s.types, texelFormats = s.texelFormats;
+        long[] buffers = s.buffers, offsets = s.offsets, lengths = s.lengths, views = s.views;
         int i = 0;
         for (ShaderPackRendererTypes.Dx12TextureRef input : inputs) {
-            types[i] = 1;
-            views[i] = input.view().handle();
-            i++;
+            types[i] = 1; buffers[i] = 0L; offsets[i] = 0L; lengths[i] = 0L; texelFormats[i] = 0;
+            views[i] = input.view().handle(); i++;
         }
         // SSBO 顺序必须与 createPipeline 的 entry 顺序一致：先只读、后可写。
         for (ShaderPackRendererTypes.SsboBinding binding : ssbos) {
-            if (binding.writable()) {
-                continue;
-            }
+            if (binding.writable()) continue;
             ShaderPackRendererTypes.Ssbo ssbo = binding.ssbo();
-            types[i] = 6;
-            buffers[i] = ssbo.buffer().handle();
-            lengths[i] = ssbo.byteSize();
-            texelFormats[i] = ssbo.stride();
-            i++;
+            types[i] = 6; buffers[i] = ssbo.buffer().handle(); offsets[i] = 0L;
+            lengths[i] = ssbo.byteSize(); texelFormats[i] = ssbo.stride(); views[i] = 0L; i++;
         }
         for (ShaderPackRendererTypes.SsboBinding binding : ssbos) {
-            if (!binding.writable()) {
-                continue;
-            }
+            if (!binding.writable()) continue;
             ShaderPackRendererTypes.Ssbo ssbo = binding.ssbo();
-            types[i] = 5;
-            buffers[i] = ssbo.buffer().handle();
-            lengths[i] = ssbo.byteSize();
-            texelFormats[i] = ssbo.stride();
-            i++;
+            types[i] = 5; buffers[i] = ssbo.buffer().handle(); offsets[i] = 0L;
+            lengths[i] = ssbo.byteSize(); texelFormats[i] = ssbo.stride(); views[i] = 0L; i++;
         }
-        types[i] = 0;
-        buffers[i] = uniformHandle;
-        offsets[i] = uniformOffset;
-        lengths[i] = uniformBytes;
-        if (!Dx12Native.dx12PushDescriptors(ctx, types, buffers, offsets, lengths,
-            texelFormats, views)) {
+        types[i] = 0; buffers[i] = uniformHandle; offsets[i] = uniformOffset;
+        lengths[i] = uniformBytes; texelFormats[i] = 0; views[i] = 0L;
+        if (!Dx12Native.dx12PushDescriptors(ctx, types, buffers, offsets, lengths, texelFormats, views)) {
             throw new IllegalStateException("dx12PushDescriptors 失败");
         }
     }

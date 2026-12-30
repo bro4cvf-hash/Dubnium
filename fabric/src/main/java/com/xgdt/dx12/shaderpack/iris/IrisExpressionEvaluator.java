@@ -2,6 +2,7 @@ package com.xgdt.dx12.shaderpack.iris;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.logging.Logger;
 
 /**
@@ -67,7 +68,7 @@ public final class IrisExpressionEvaluator {
     private static final class Parser {
         private final String s;
         private int pos;
-        private int nextSmoothId = -1;
+        private static final AtomicInteger NEXT_SMOOTH_ID = new AtomicInteger(-1);
 
         Parser(String s) { this.s = s; }
 
@@ -168,7 +169,7 @@ public final class IrisExpressionEvaluator {
                         do { args.add(parseOr()); } while (match(","));
                         match(")");
                     }
-                    return parsePostfix(buildCall(name, args, nextSmoothId--));
+                    return parsePostfix(buildCall(name, args, "smooth".equalsIgnoreCase(name) ? NEXT_SMOOTH_ID.getAndDecrement() : 0));
                 }
                 if ("true".equals(name)) return (lk, sm, dt, o) -> fill(o, 1f);
                 if ("false".equals(name)) return ZERO;

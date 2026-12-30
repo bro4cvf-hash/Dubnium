@@ -26,34 +26,38 @@ final class IrisGlslPostFix {
         "\\b(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?|[iu]?sampler\\w*)\\s+texture\\b(?!\\s*\\()");
     private static final Pattern TEXTURE_VAR_REF = Pattern.compile("\\btexture\\b(?!\\s*\\()");
     private static final Pattern MAIN_SIG = Pattern.compile("^\\s*void\\s+main\\s*\\(\\s*\\)");
+    private static final Pattern LOCAL_DECL_NAME = Pattern.compile(
+        "\\b(?:float|int|uint|bool|vec[234]|ivec[234]|uvec[234]|bvec[234]|mat[234](?:x[234])?)\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
 
-    /** Emits scoped global vars for custom uniforms (avoids #define shadowing local vars/params). */
+    /** Emits #define for unshadowed custom uniforms (live in global inits) and scoped vars for shadowed ones. */
     static void emitScopedCustomUniforms(StringBuilder out, List<String> bodyLines, List<String[]> customDecls,
                                          Map<String, Integer> slots, Map<String, String> types) {
         if (customDecls.isEmpty()) return;
-        for (String[] d : customDecls) out.append(types != null ? types.getOrDefault(d[1], d[0]) : d[0]).append(' ').append(d[1]).append(";\n");
-        out.append("void _dx12_initCustomUniforms() {\n");
+        java.util.Set<String> declared = new java.util.HashSet<>();
+        for (String line : bodyLines) {
+            String tr = line.trim();
+            if (tr.startsWith("//") || tr.startsWith("#")) continue;
+            Matcher m = LOCAL_DECL_NAME.matcher(line);
+            while (m.find()) declared.add(m.group(1));
+        }
+        List<String[]> scoped = new ArrayList<>();
         for (String[] d : customDecls) {
             String t = types != null ? types.getOrDefault(d[1], d[0]) : d[0];
-            String r = "customUniforms[" + slots.get(d[1]) + "]";
-            String expr = switch (t) {
-                case "int" -> "int(" + r + ".x)"; case "uint" -> "uint(" + r + ".x)"; case "bool" -> "(" + r + ".x != 0.0)";
-                case "vec2" -> "(" + r + ".xy)"; case "ivec2" -> "ivec2(" + r + ".xy)"; case "vec3" -> "(" + r + ".xyz)";
-                case "ivec3" -> "ivec3(" + r + ".xyz)"; case "vec4" -> "(" + r + ")"; case "ivec4" -> "ivec4(" + r + ")";
-                default -> "(" + r + ".x)";
-            };
-            out.append("    ").append(d[1]).append(" = ").append(expr).append(";\n");
+            String expr = IrisUniformLayout.customUniformExpr(t, slots.get(d[1]));
+            if (!declared.contains(d[1])) out.append("#define ").append(d[1]).append(' ').append(expr).append('\n');
+            else { scoped.add(new String[]{t, d[1], expr}); out.append(t).append(' ').append(d[1]).append(";\n"); }
         }
+        if (scoped.isEmpty()) return;
+        out.append("void _dx12_initCustomUniforms() {\n");
+        for (String[] d : scoped) out.append("    ").append(d[1]).append(" = ").append(d[2]).append(";\n");
         out.append("}\n");
         for (int i = 0; i < bodyLines.size(); i++) {
-            String l = bodyLines.get(i);
-            if (!MAIN_SIG.matcher(l).find()) continue;
+            if (!MAIN_SIG.matcher(bodyLines.get(i)).find()) continue;
             for (int j = i; j < bodyLines.size() && j <= i + 4; j++) {
                 String n = bodyLines.get(j);
                 int ob = n.indexOf('{');
-                if (ob >= 0) { bodyLines.set(j, n.substring(0, ob + 1) + " _dx12_initCustomUniforms(); " + n.substring(ob + 1)); return; }
+                if (ob >= 0) { bodyLines.set(j, n.substring(0, ob + 1) + " _dx12_initCustomUniforms(); " + n.substring(ob + 1)); break; }
             }
-            return;
         }
     }
 

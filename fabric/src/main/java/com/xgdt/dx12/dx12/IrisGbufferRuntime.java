@@ -43,23 +43,24 @@ public final class IrisGbufferRuntime {
         VARIANT_INPUTS_VH = vh;
     }
 
-    private static volatile boolean active, inLevelRender, gbuffersEnabled, opaqueDepthCaptured, firstOverrideLogged, firstDescLogged, firstTerrainDescLogged;
+    private static volatile boolean active, inLevelRender, gbuffersEnabled, opaqueDepthCaptured, firstOverrideLogged, firstDescLogged, firstTerrainDescLogged, firstSkyDescLogged;
     private static volatile int packGeneration;
     private static volatile String loadedPackId = "";
     private static volatile ShaderPack activePack;
     private static volatile long[] gbufferRtvHandles, unionRtvHandles;
     private static volatile int[] gbufferRtvFormats, unionRtvFormats, unionTargets;
-    private static volatile long lastOpaqueDepthHandle;
+    private static volatile long lastOpaqueDepthHandle, activeDepth1ViewHandle, activeShadowViewHandle;
     private static volatile long activeIrisUboHandle, lastOverridePsoHandle;
     private static volatile int activeIrisUboOffset, activeIrisUboSize;
-    private static final long[] FB_TEX = new long[5], FB_VIEW = new long[5];
+    private static final long[] FB_TEX = new long[5], FB_VIEW = new long[5], activeFxSrvHandles = new long[IrisGbufferTargets.MAX_COLORTEX];
+    private static volatile int activeFxSrvCount;
     private static volatile long noiseStagingHandle;
     private static ShaderPackDepthConverter depthConverter;
-    private static final Map<String, String> PROGRAM_HLSL = new ConcurrentHashMap<>();
-    private static final Map<String, String> PROGRAM_VS_HLSL = new ConcurrentHashMap<>();
+    private static final Map<String, String> PROGRAM_HLSL = new ConcurrentHashMap<>(), PROGRAM_VS_HLSL = new ConcurrentHashMap<>();
     private static final Map<String, int[]> PROGRAM_DRAW_BUFFERS = new ConcurrentHashMap<>();
     private static final Map<String, Long> PSO_CACHE = new ConcurrentHashMap<>();
     private static final Map<Long, IrisGbufferVsAdapter.OverrideBindings> OVERRIDE_BINDINGS = new ConcurrentHashMap<>();
+    private static final Map<Long, Map<Integer, Integer>> OVERRIDE_FX_REGS = new ConcurrentHashMap<>();
     private static final Set<String> WARNED_PROGRAMS = ConcurrentHashMap.newKeySet();
 
     private IrisGbufferRuntime() {}
@@ -106,11 +107,17 @@ public final class IrisGbufferRuntime {
         return IrisGbufferTargets.maxRequiredTargets(PROGRAM_DRAW_BUFFERS);
     }
 
-    /** Registers the current frame's {@code IrisUniforms} CBV handle, byte offset, and byte size. */
     public static void setActiveIrisUbo(long handle, int offsetBytes, int sizeBytes) {
-        activeIrisUboHandle = handle;
-        activeIrisUboOffset = offsetBytes;
-        activeIrisUboSize = sizeBytes;
+        activeIrisUboHandle = handle; activeIrisUboOffset = offsetBytes; activeIrisUboSize = sizeBytes;
+    }
+
+    public static void setActiveDepthView(long depth1ViewHandle) { activeDepth1ViewHandle = depth1ViewHandle; }
+    public static void setActiveShadowView(long shadowViewHandle) { activeShadowViewHandle = shadowViewHandle; }
+    public static void setActiveFxSrvHandles(@Nullable long[] srvHandles, int count) {
+        int n = srvHandles == null ? 0 : Math.min(Math.max(0, count), activeFxSrvHandles.length);
+        if (n > 0) System.arraycopy(srvHandles, 0, activeFxSrvHandles, 0, n);
+        for (int i = n; i < activeFxSrvHandles.length; i++) activeFxSrvHandles[i] = 0L;
+        activeFxSrvCount = n;
     }
 
     public static void beginLevelFrame() {
@@ -139,7 +146,7 @@ public final class IrisGbufferRuntime {
         }
     }
 
-    public static void endLevelFrame() { inLevelRender = false; active = false; }
+    public static void endLevelFrame() { inLevelRender = false; active = false; activeShadowViewHandle = 0L; activeFxSrvCount = 0; }
 
     public static void onBeforeTranslucent() {
         if (!active || opaqueDepthCaptured) return;
@@ -220,10 +227,9 @@ public final class IrisGbufferRuntime {
         long s0 = safeViewHandle(v0, ctx);
         long s2 = safeViewHandle(v2, ctx);
         int size = activeIrisUboSize > 0 ? activeIrisUboSize : IrisUniformWriter.IRIS_UBO_SLOT;
-        int[] types = meta.descriptorTypes(), tf = new int[types.length];
+        int[] types = meta.descriptorTypes(), tf = new int[types.length], regs = meta.descriptorRegs();
         int cbufSlots = meta.hasDrawUbo() ? 2 : 1;
-        long[] bufs = new long[types.length], offs = new long[types.length];
-        long[] lens = new long[types.length], views = new long[types.length], vTex = new long[types.length];
+        long[] bufs = new long[types.length], offs = new long[types.length], lens = new long[types.length], views = new long[types.length], vTex = new long[types.length];
         bufs[0] = activeIrisUboHandle; offs[0] = activeIrisUboOffset; lens[0] = size;
         if (meta.hasDrawUbo()) {
             GpuBufferSlice draw = IrisGbufferTargets.resolveUniformSlice(meta.drawUniformName(), pipeline, bindings, usingIndexBindings, indexBindings);
@@ -232,27 +238,35 @@ public final class IrisGbufferRuntime {
             offs[1] = okDraw ? draw.offset() : activeIrisUboOffset;
             lens[1] = okDraw ? draw.length() : size;
         }
-        int[] regs = meta.descriptorRegs();
-        Set<Integer> s0Regs = meta.sampler0Regs(), s2Regs = meta.sampler2Regs();
-        Set<Integer> nRegs = meta.noiseRegs(), nmRegs = meta.normalRegs(), bRegs = meta.blackRegs(), zRegs = meta.zeroRegs();
+        Set<Integer> s0Regs = meta.sampler0Regs(), s2Regs = meta.sampler2Regs(), nRegs = meta.noiseRegs(), nmRegs = meta.normalRegs(), bRegs = meta.blackRegs(), zRegs = meta.zeroRegs(), d1Regs = meta.depth1Regs(), shRegs = meta.shadowRegs();
+        long white = ensureFallbackView(ctx, 0), depth1View = activeDepth1ViewHandle != 0L ? activeDepth1ViewHandle : white, shadowView = activeShadowViewHandle != 0L ? activeShadowViewHandle : white;
+        Map<Integer, Integer> fxRegs = OVERRIDE_FX_REGS.get(activePsoHandle);
+        int[] uTargets = unionTargets;
         for (int i = cbufSlots; i < types.length; i++) {
             int reg = regs[i];
+            Integer fxIdx = fxRegs != null ? fxRegs.get(reg) : null;
+            long fxHandle = (fxIdx != null && fxIdx >= 0 && fxIdx < activeFxSrvCount && (uTargets == null || IrisGbufferTargets.findSlot(uTargets, fxIdx) < 0)) ? activeFxSrvHandles[fxIdx] : 0L;
             if (s0Regs.contains(reg)) views[i] = s0;
             else if (s2Regs.contains(reg)) views[i] = s2;
+            else if (d1Regs.contains(reg)) views[i] = depth1View;
+            else if (shRegs.contains(reg)) views[i] = shadowView;
+            else if (fxHandle != 0L) views[i] = fxHandle;
             else if (nRegs.contains(reg)) views[i] = ensureFallbackView(ctx, 1);
             else if (nmRegs.contains(reg)) views[i] = ensureFallbackView(ctx, 2);
             else if (bRegs.contains(reg)) views[i] = ensureFallbackView(ctx, 3);
             else if (zRegs.contains(reg)) views[i] = ensureFallbackView(ctx, 4);
-            else views[i] = ensureFallbackView(ctx, 0);
+            else views[i] = white;
         }
         boolean isTerrain = pipeline != null && pipeline.name().contains("terrain");
-        if (!firstDescLogged || (isTerrain && !firstTerrainDescLogged)) {
+        boolean isSky = pipeline != null && pipeline.name().equals("minecraft:pipeline/sky");
+        if (!firstDescLogged || (isTerrain && !firstTerrainDescLogged) || (isSky && !firstSkyDescLogged)) {
             if (!firstDescLogged) firstDescLogged = true;
             if (isTerrain) firstTerrainDescLogged = true;
-            LOGGER.info("[shaderpack] Iris override descriptors ({}, idx={}): b0=({}@{}+{}), b1=({}@{}+{}), t0={}, t1={}, s0Regs={}, s2Regs={}, drawUbo={}",
-                pipeline != null ? pipeline.name() : "?", usingIndexBindings, bufs[0], offs[0], lens[0],
-                cbufSlots > 1 ? bufs[1] : 0L, cbufSlots > 1 ? offs[1] : 0L, cbufSlots > 1 ? lens[1] : 0L,
-                s0, s2, s0Regs, s2Regs, meta.drawUniformName());
+            if (isSky) firstSkyDescLogged = true;
+            long gaux4 = (7 < activeFxSrvCount && (uTargets == null || IrisGbufferTargets.findSlot(uTargets, 7) < 0)) ? activeFxSrvHandles[7] : 0L;
+            LOGGER.info("[shaderpack] Iris override descriptors ({}, idx={}): b0=({}@{}+{}), b1=({}@{}+{}), t0={}, t1={}, s0Regs={}, s2Regs={}, fxRegs={}, gaux4={} (nonWhite={}), drawUbo={}",
+                pipeline != null ? pipeline.name() : "?", usingIndexBindings, bufs[0], offs[0], lens[0], cbufSlots > 1 ? bufs[1] : 0L, cbufSlots > 1 ? offs[1] : 0L, cbufSlots > 1 ? lens[1] : 0L,
+                s0, s2, s0Regs, s2Regs, fxRegs, gaux4, gaux4 != 0L && gaux4 != white, meta.drawUniformName());
         }
         if (encoder != null && encoder.matchesLastDescriptors(activePsoHandle, types.length, types, bufs, offs, lens, tf, views)) return true;
         boolean ok = Dx12Native.dx12PushDescriptors(ctx, types, bufs, offs, lens, tf, views);
@@ -262,12 +276,13 @@ public final class IrisGbufferRuntime {
 
     public static void invalidate() {
         active = false; gbuffersEnabled = false; opaqueDepthCaptured = false;
-        firstOverrideLogged = false; firstDescLogged = false; firstTerrainDescLogged = false;
+        firstOverrideLogged = false; firstDescLogged = false; firstTerrainDescLogged = false; firstSkyDescLogged = false;
         loadedPackId = ""; activePack = null; gbufferRtvHandles = null; gbufferRtvFormats = null;
         unionTargets = null; unionRtvHandles = null; unionRtvFormats = null;
-        lastOpaqueDepthHandle = 0L; activeIrisUboHandle = 0L; activeIrisUboOffset = 0; activeIrisUboSize = 0;
-        lastOverridePsoHandle = 0L;
-        PROGRAM_HLSL.clear(); PROGRAM_VS_HLSL.clear(); PROGRAM_DRAW_BUFFERS.clear(); OVERRIDE_BINDINGS.clear();
+        lastOpaqueDepthHandle = 0L; activeDepth1ViewHandle = 0L; activeShadowViewHandle = 0L;
+        activeIrisUboHandle = 0L; activeIrisUboOffset = 0; activeIrisUboSize = 0; lastOverridePsoHandle = 0L; activeFxSrvCount = 0;
+        for (int i = 0; i < activeFxSrvHandles.length; i++) activeFxSrvHandles[i] = 0L;
+        PROGRAM_HLSL.clear(); PROGRAM_VS_HLSL.clear(); PROGRAM_DRAW_BUFFERS.clear(); OVERRIDE_BINDINGS.clear(); OVERRIDE_FX_REGS.clear();
         WARNED_PROGRAMS.clear(); IrisGbufferProgramMap.clear();
         for (Long handle : PSO_CACHE.values()) {
             if (handle != null && handle != 0L) Dx12Native.dx12DestroyPipeline(handle);
@@ -295,11 +310,11 @@ public final class IrisGbufferRuntime {
         try {
             IrisGbufferVsAdapter.AdaptedPipeline adapted = IrisGbufferVsAdapter.buildOverridePipeline(
                 inputs, vertHlsl, fragHlsl, rtvFormats,
-                PROGRAM_DRAW_BUFFERS.get(program), unionTargets);
+                PROGRAM_DRAW_BUFFERS.get(program), unionTargets, vanillaPipe.name());
             if (adapted.desc() == null) return 0L;
             long handle = Dx12Native.dx12CreateGraphicsPipeline(adapted.desc());
             if (handle == 0L) warnOnce(program, "native PSO compile returned 0 for " + vanillaPipe.name());
-            else OVERRIDE_BINDINGS.put(handle, adapted.bindings());
+            else { OVERRIDE_BINDINGS.put(handle, adapted.bindings()); Map<Integer, Integer> fxRegs = IrisGbufferTargets.parseFxTexRegs(fragHlsl); if (!fxRegs.isEmpty()) OVERRIDE_FX_REGS.put(handle, fxRegs); }
             return handle;
         } catch (Throwable t) {
             warnOnce(program, t.getMessage());

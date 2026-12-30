@@ -33,6 +33,7 @@ final class ShaderPackRendererUniforms {
     private final Matrix4f prevViewProj = new Matrix4f();
     private final Vector3f prevCameraPos = new Vector3f();
     private final IrisUniformWriter irisWriter = new IrisUniformWriter();
+    IrisUniformWriter irisWriter() { return this.irisWriter; }
     private boolean hasPrevFrame;
     private long lastPassOverflowWarnNanos;
 

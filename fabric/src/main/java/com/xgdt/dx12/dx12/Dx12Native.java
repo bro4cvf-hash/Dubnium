@@ -874,6 +874,16 @@ public final class Dx12Native {
     /** Query current thread OS stats: [0]=cycles, [1]=pageFaults, [2]=kernel100ns, [3]=user100ns. */
     public static native void dx12QueryThreadOsStats(long[] out);
 
+    /**
+     * Render a depth-only D3D12 sun shadow map (shadowtex0) from gpu_terrain's DEFAULT VRAM
+     * buffers via ExecuteIndirect. Returns a Dx12Object TextureView handle (R32_FLOAT), or 0.
+     */
+    public static native long dx12GpuTerrainRenderShadow(long cmdCtx, ByteBuffer frameCb256,
+        int frameCbOffset, long atlasViewHandle, int res, int distortMode, float distortBias, float zScale);
+
+    /** Returns the cached R32_FLOAT shadowtex0 TextureView handle, or 0 if not yet created. */
+    public static native long dx12GpuTerrainGetShadowView();
+
     /** Query context switches (spike-only); returns -1 on error. */
     public static native long dx12QueryContextSwitches();
 

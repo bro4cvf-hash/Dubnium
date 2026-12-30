@@ -26,22 +26,24 @@ import org.slf4j.LoggerFactory;
 final class ShaderPackRendererResources {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
 
-    /** 主目标 / 深度纹理句柄 -> SRV 视图（RenderTarget 重建后句柄变化，自动失效）。 */
+    /** 主目标 / 深度纹理句柄 -> SRV 视图。 */
     private final Map<Long, Dx12GpuTextureView> sceneViews = new HashMap<>();
     private final List<ShaderPackRendererTypes.Intermediate> intermediates = new ArrayList<>();
     private final List<ShaderPackRendererTypes.Intermediate> intermediateAlts = new ArrayList<>();
     private final Map<String, ShaderPackRendererTypes.PackTexture> fallbacks = new HashMap<>();
     private final ShaderPackDepthConverter depthConverter = new ShaderPackDepthConverter();
     private Map<Integer, ShaderPackManifest.BufferSpec> bufferSpecs = Map.of();
-    /**
-     * 包内自定义纹理（{@code texture:NAME}）。独立于 {@link #sceneViews}：后者每帧
-     * 会被 {@link #retainViews} 按主目标句柄裁掉，自定义纹理会因此每帧重建。
-     */
     private final Map<String, ShaderPackRendererTypes.PackTexture> packTextures = new HashMap<>();
     private final Set<String> warnedMissingTextures = new HashSet<>();
-    /** 上一帧最终画面的副本（{@code history_color} 端点），仅在有 pass 使用时分配。 */
     private ShaderPackRendererTypes.Intermediate history;
-    private long seededNormalHandle;
+    private long seededNormalHandle, liveShadowView;
+    private ShaderPackRendererTypes.Dx12TextureRef liveShadowRef;
+
+    void setLiveShadowView(long viewHandle) {
+        if (viewHandle == this.liveShadowView) return;
+        this.liveShadowView = viewHandle;
+        this.liveShadowRef = viewHandle != 0L ? IrisShadowRunner.wrapShadowRef(viewHandle) : null;
+    }
 
     void setBufferSpecs(Map<Integer, ShaderPackManifest.BufferSpec> specs) {
         this.bufferSpecs = specs == null ? Map.of() : specs;
@@ -131,15 +133,13 @@ final class ShaderPackRendererResources {
                                     ShaderPackRendererUniforms uniforms) {
         long pipeline = pipelines.copyPipeline(dst.format().ordinal());
         if (pipeline == 0L) return;
-        int offset = uniforms.writeUniforms(pack, width, height, minecraft, null,
-            passIndex, frameIndex, deltaSeconds);
         Dx12Native.dx12BeginRenderPass(ctx, new long[]{dst.texture().handle()},
             new int[]{0}, new byte[]{0}, null, 0L, 0, (byte) 0, 0.0, 0, 0, dst.width(), dst.height());
         try {
             Dx12Native.dx12SetPipeline(ctx, pipeline, false);
             ShaderPackRendererPipelines.pushDescriptors(ctx,
                 List.of(new ShaderPackRendererTypes.Dx12TextureRef(src, srcView, srcFormat)),
-                uniformHandle, offset, uniformBytes);
+                uniformHandle, 0, uniformBytes);
             Dx12Native.dx12Draw(ctx, 3, 1, 0, 0);
         } finally { Dx12Native.dx12EndRenderPass(ctx); }
     }
@@ -162,6 +162,7 @@ final class ShaderPackRendererResources {
             if (ref == null) ref = this.depthConverter.depthtex1Ref();
             return ref != null ? ref : new ShaderPackRendererTypes.Dx12TextureRef(depth, depthView, depth.getFormat().ordinal(), 10);
         }
+        if (("shadowtex0".equals(name) || "shadowtex1".equals(name)) && this.liveShadowRef != null) return this.liveShadowRef;
         ShaderPackRendererTypes.PackTexture fb = this.fallbacks.get(name);
         if (fb != null)
             return new ShaderPackRendererTypes.Dx12TextureRef(fb.texture(), fb.view(), fb.texture().getFormat().ordinal(), fb.bindingType());
@@ -180,32 +181,20 @@ final class ShaderPackRendererResources {
             + "（可用：scene_color / scene_depth / history_color / fx:N / texture:NAME）");
     }
 
-    /**
-     * 上传本帧被 pass 引用的自定义纹理（{@code texture:NAME}），已上传过的直接复用。
-     *
-     * <p>体积纹理逐切片上传：native 侧的 {@code copyBufferToTexture} 对
-     * {@code TEXTURE3D} 会把 {@code layer} 当作 dstZ（subresource 只有 mip 一维）。
-     */
+    /** 上传本帧被 pass 引用的自定义纹理（{@code texture:NAME}），已上传过的直接复用。 */
     void uploadPackTextures(Dx12CommandEncoderBackend encoder, ShaderPack pack,
-                            ShaderPackManifest manifest,
-                            List<ShaderPackManifest.Pass> passes) {
+                            ShaderPackManifest manifest, List<ShaderPackManifest.Pass> passes) {
         Set<String> referenced = new LinkedHashSet<>();
         for (ShaderPackManifest.Pass pass : passes) {
             for (String input : pass.inputs()) {
-                if (input.startsWith("texture:")) {
-                    referenced.add(input.substring("texture:".length()).trim());
-                }
+                if (input.startsWith("texture:")) referenced.add(input.substring("texture:".length()).trim());
             }
         }
         for (String name : referenced) {
-            if (this.packTextures.containsKey(name)) {
-                continue;
-            }
+            if (this.packTextures.containsKey(name)) continue;
             ShaderPackManifest.TextureDecl decl = manifest.texture(name);
             if (decl == null) {
-                if (!pack.isIris()) {
-                    throw new IllegalArgumentException("pass 引用了未声明的纹理: texture:" + name);
-                }
+                if (!pack.isIris()) throw new IllegalArgumentException("pass 引用了未声明的纹理: texture:" + name);
                 if (!"tex".equalsIgnoreCase(name) && !"textureAtlas".equalsIgnoreCase(name)
                     && this.warnedMissingTextures.add(name)) {
                     LOGGER.warn("[shaderpack] Undeclared Iris texture 'texture:{}' — using fallback", name);
@@ -213,8 +202,7 @@ final class ShaderPackRendererResources {
                 ensureFallbackForMissing(encoder, name);
                 continue;
             }
-            this.packTextures.put(name,
-                ShaderPackRendererTypes.createPackTexture(encoder, pack, decl, LOGGER));
+            this.packTextures.put(name, ShaderPackRendererTypes.createPackTexture(encoder, pack, decl, LOGGER));
         }
     }
 
@@ -263,14 +251,23 @@ final class ShaderPackRendererResources {
         }
     }
 
+    ShaderPackManifest.BufferSpec clearSpec(int index) {
+        ShaderPackManifest.BufferSpec spec = this.bufferSpecs.get(index);
+        return (spec != null && spec.clear()) ? spec : null;
+    }
+
     void clearConfiguredIntermediates(long ctx, int count, int width, int height) {
+        clearConfiguredIntermediates(ctx, count, width, height, 0);
+    }
+
+    void clearConfiguredIntermediates(long ctx, int count, int width, int height, int skipMask) {
         for (int i = 0; i < count; i++) {
-            ShaderPackManifest.BufferSpec spec = this.bufferSpecs.get(i);
-            if (spec != null && spec.clear()) {
-                ShaderPackRendererTypes.Intermediate target = intermediate(i, width, height);
-                float[] c = spec.clearColor();
-                Dx12Native.dx12ClearColorTexture(ctx, target.texture().handle(), c[0], c[1], c[2], c[3]);
-            }
+            if ((skipMask & (1 << i)) != 0) continue;
+            ShaderPackManifest.BufferSpec spec = clearSpec(i);
+            if (spec == null) continue;
+            ShaderPackRendererTypes.Intermediate target = intermediate(i, width, height);
+            float[] c = spec.clearColor();
+            Dx12Native.dx12ClearColorTexture(ctx, target.texture().handle(), c[0], c[1], c[2], c[3]);
         }
     }
 
@@ -283,26 +280,20 @@ final class ShaderPackRendererResources {
     }
 
     private ShaderPackRendererTypes.Intermediate ensureSlot(
-        List<ShaderPackRendererTypes.Intermediate> pool, int index, int baseWidth, int baseHeight,
-        String label) {
-        while (pool.size() <= index) {
-            pool.add(null);
-        }
-        ShaderPackManifest.BufferSpec spec = this.bufferSpecs.getOrDefault(
-            index, ShaderPackManifest.BufferSpec.DEFAULT);
-        int w = Math.max(1, Math.round(baseWidth * spec.scaleX()));
-        int h = Math.max(1, Math.round(baseHeight * spec.scaleY()));
+        List<ShaderPackRendererTypes.Intermediate> pool, int index, int baseWidth, int baseHeight, String label) {
+        while (pool.size() <= index) pool.add(null);
+        ShaderPackManifest.BufferSpec spec = this.bufferSpecs.getOrDefault(index, ShaderPackManifest.BufferSpec.DEFAULT);
+        boolean fixed = spec.fixedWidth() > 0 && spec.fixedHeight() > 0;
+        int w = fixed ? spec.fixedWidth() : Math.max(1, Math.round(baseWidth * spec.scaleX()));
+        int h = fixed ? spec.fixedHeight() : Math.max(1, Math.round(baseHeight * spec.scaleY()));
         GpuFormat fmt = ShaderPackRendererTypes.resolveBufferFormat(spec.format());
         ShaderPackRendererTypes.Intermediate current = pool.get(index);
         if (current != null && current.width() == w && current.height() == h && current.format() == fmt) return current;
         if (current != null) current.close();
         Dx12GpuTexture texture = new Dx12GpuTexture(
-            GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT
-                | ShaderPackRendererShaders.USAGE_UNORDERED_ACCESS,
+            GpuTexture.USAGE_TEXTURE_BINDING | GpuTexture.USAGE_RENDER_ATTACHMENT | ShaderPackRendererShaders.USAGE_UNORDERED_ACCESS,
             label, fmt, w, h, 1, 1);
-        Dx12GpuTextureView view = new Dx12GpuTextureView(texture, 0, 1);
-        ShaderPackRendererTypes.Intermediate created =
-            new ShaderPackRendererTypes.Intermediate(texture, view, w, h);
+        ShaderPackRendererTypes.Intermediate created = new ShaderPackRendererTypes.Intermediate(texture, new Dx12GpuTextureView(texture, 0, 1), w, h);
         pool.set(index, created);
         return created;
     }
@@ -338,12 +329,11 @@ final class ShaderPackRendererResources {
         this.intermediateAlts.clear();
         for (ShaderPackRendererTypes.PackTexture fb : this.fallbacks.values()) fb.close();
         this.fallbacks.clear();
-        this.depthConverter.clear();
-        this.seededNormalHandle = 0L;
+        this.depthConverter.clear(); this.seededNormalHandle = 0L;
+        this.liveShadowView = 0L; this.liveShadowRef = null;
         this.bufferSpecs = Map.of();
         if (this.history != null) { this.history.close(); this.history = null; }
         for (ShaderPackRendererTypes.PackTexture t : this.packTextures.values()) t.close();
-        this.packTextures.clear();
-        this.warnedMissingTextures.clear();
+        this.packTextures.clear(); this.warnedMissingTextures.clear();
     }
 }

@@ -84,7 +84,12 @@ final class ShaderPackManifestParser {
                     clearColor[i] = cc.get(i).getAsFloat();
                 }
             }
-            out.put(idx, new ShaderPackManifest.BufferSpec(fmt, scaleX, scaleY, clear, clearColor));
+            int fixedWidth = b.has("fixedWidth") ? b.get("fixedWidth").getAsInt()
+                : (b.has("width") ? b.get("width").getAsInt() : 0);
+            int fixedHeight = b.has("fixedHeight") ? b.get("fixedHeight").getAsInt()
+                : (b.has("height") ? b.get("height").getAsInt() : 0);
+            out.put(idx, new ShaderPackManifest.BufferSpec(fmt, scaleX, scaleY, clear, clearColor,
+                fixedWidth, fixedHeight));
         }
         return out;
     }

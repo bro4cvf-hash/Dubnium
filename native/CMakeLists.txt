@@ -127,6 +127,7 @@ add_library(dx12_mc SHARED
     src/gpu/terrain/dx12_gpu_terrain_pipelines.cpp
     src/gpu/terrain/dx12_gpu_terrain_render.cpp
     src/gpu/terrain/dx12_gpu_terrain_render_indirect.cpp
+    src/gpu/terrain/dx12_gpu_terrain_shadow.cpp
     src/gpu/terrain/dx12_gpu_terrain_render_mesh.cpp
     src/gpu/terrain/dx12_gpu_terrain_upload.cpp
     src/gpu/terrain/dx12_gpu_terrain_mesh.cpp

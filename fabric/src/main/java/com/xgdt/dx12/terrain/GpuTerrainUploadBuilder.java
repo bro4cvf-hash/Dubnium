@@ -20,7 +20,7 @@ final class GpuTerrainUploadBuilder {
             ByteBuffer cutoutVb, int cutoutVertCount,
             boolean hasTranslucent,
             ByteBuffer translucentVb, int translucentVertCount) {
-        if (!GpuTerrainConfig.shouldUseGpuTerrain()) {
+        if (!GpuTerrainConfig.shouldUploadGpuTerrain()) {
             return 0;
         }
         int effectiveTranslucentVertCount =
@@ -134,7 +134,7 @@ final class GpuTerrainUploadBuilder {
             long sectionNode,
             int secX, int secY, int secZ,
             DirectTerrainMesher.DirectSectionBuilder builder) {
-        if (!GpuTerrainConfig.shouldUseGpuTerrain() || builder == null || builder.isOverflowOrInvalid()) {
+        if (!GpuTerrainConfig.shouldUploadGpuTerrain() || builder == null || builder.isOverflowOrInvalid()) {
             return false;
         }
         boolean expected20B = mgr.isUse20ByteVerts();

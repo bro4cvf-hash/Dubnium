@@ -281,4 +281,7 @@ void recordRenderPassesLocked(CommandContext* ctx, const int* passes, int passCo
     const int* meshPhases = nullptr, const bool* meshRecordVis = nullptr,
     bool uavBarrierCurVis = false);
 
+// Sun shadow map helpers (dx12_gpu_terrain_shadow.cpp)
+void shutdownShadowResourcesLocked();
+
 }  // namespace dx12mc::gpu_terrain::detail

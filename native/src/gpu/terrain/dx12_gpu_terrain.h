@@ -219,6 +219,13 @@ void renderTranslucentInScene(CommandContext* ctx,
     Dx12Object* atlasView, Dx12Object* lightmapView,
     bool hasDepth, bool flipY, int width, int height);
 
+// Render a real depth-only sun shadow map (shadowtex0) from DEFAULT VRAM terrain buffers.
+// Reuses vertexArena, sectionBuffer, indexBuffer, sectionIdBuffer, and univRootSig.
+// Returns a Dx12Object* (Kind::TextureView, DXGI_FORMAT_R32_FLOAT) handle, or 0 on skip/failure.
+int64_t renderShadowMap(CommandContext* ctx, const void* frameCb256,
+    Dx12Object* atlasView, int res, int distortMode, float distortBias, float zScale);
+int64_t getShadowViewHandle();
+
 // Diagnostics / stats
 int getArenaUsedVertices();
 int getArenaCapacityVertices();

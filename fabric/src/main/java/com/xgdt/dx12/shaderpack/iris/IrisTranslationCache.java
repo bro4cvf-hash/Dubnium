@@ -26,7 +26,7 @@ import org.slf4j.LoggerFactory;
  */
 public final class IrisTranslationCache {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
-    private static final String BRIDGE_VERSION = "iris-bridge-v13-ftrans";
+    private static final String BRIDGE_VERSION = "iris-bridge-v21-sky-shimmer";
     private static final String MANIFEST_FILE = "manifest.json";
     private static final String INDEX_FILE = "index.json";
     private static final Path DEFAULT_ROOT = Path.of("dx12mod", "iris_cache");
@@ -40,7 +40,11 @@ public final class IrisTranslationCache {
         Map<String, String> gbufferHlsl,
         List<String> skippedGeometryPasses,
         List<String> skippedShadowPasses,
-        List<String> warnings
+        List<String> warnings,
+        Integer shadowMapResolution,
+        Float shadowDistance,
+        Float sunPathRotation,
+        Integer noiseTextureResolution
     ) {
     }
 
@@ -93,7 +97,11 @@ public final class IrisTranslationCache {
             List<String> skippedShadow = readStringList(idx.getAsJsonArray("skippedShadowPasses"));
             List<String> warnings = readStringList(idx.getAsJsonArray("warnings"));
             return new CachedEntry(manifestJson, virtualFiles, gbufferHlsl,
-                skippedGeo, skippedShadow, warnings);
+                skippedGeo, skippedShadow, warnings,
+                readNullableInt(idx, "shadowMapResolution"),
+                readNullableFloat(idx, "shadowDistance"),
+                readNullableFloat(idx, "sunPathRotation"),
+                readNullableInt(idx, "noiseTextureResolution"));
         } catch (Exception e) {
             LOGGER.warn("[shaderpack] Iris translation cache read failed for {}: {}", key, e.getMessage());
             return null;
@@ -119,6 +127,18 @@ public final class IrisTranslationCache {
             idx.add("skippedGeometryPasses", toJsonArray(entry.skippedGeometryPasses()));
             idx.add("skippedShadowPasses", toJsonArray(entry.skippedShadowPasses()));
             idx.add("warnings", toJsonArray(entry.warnings()));
+            if (entry.shadowMapResolution() != null) {
+                idx.addProperty("shadowMapResolution", entry.shadowMapResolution());
+            }
+            if (entry.shadowDistance() != null) {
+                idx.addProperty("shadowDistance", entry.shadowDistance());
+            }
+            if (entry.sunPathRotation() != null) {
+                idx.addProperty("sunPathRotation", entry.sunPathRotation());
+            }
+            if (entry.noiseTextureResolution() != null) {
+                idx.addProperty("noiseTextureResolution", entry.noiseTextureResolution());
+            }
             Files.writeString(dir.resolve(INDEX_FILE), idx.toString(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             LOGGER.warn("[shaderpack] Iris translation cache write failed for {}: {}", key, e.getMessage());
@@ -174,6 +194,16 @@ public final class IrisTranslationCache {
             }
         }
         return arr;
+    }
+
+    private static Integer readNullableInt(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsInt() : null;
+    }
+
+    private static Float readNullableFloat(JsonObject obj, String key) {
+        JsonElement el = obj.get(key);
+        return (el != null && !el.isJsonNull()) ? el.getAsFloat() : null;
     }
 
     private static String sanitizeFilename(String virtualPath) {

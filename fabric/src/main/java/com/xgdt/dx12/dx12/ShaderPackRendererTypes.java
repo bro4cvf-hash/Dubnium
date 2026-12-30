@@ -75,8 +75,13 @@ final class ShaderPackRendererTypes {
         return switch (name.trim().toUpperCase(Locale.ROOT)) {
             case "R11G11B10_FLOAT", "R11F_G11F_B10F", "RG11B10_FLOAT" -> GpuFormat.RG11B10_FLOAT;
             case "RGBA8", "RGBA8_UNORM" -> GpuFormat.RGBA8_UNORM;
+            case "RGBA8_SNORM" -> GpuFormat.RGBA8_SNORM;
             case "RGB8", "RGB8_UNORM" -> GpuFormat.RGB8_UNORM;
+            case "RGB8_SNORM" -> GpuFormat.RGB8_SNORM;
             case "RGBA16", "RGBA16_UNORM" -> GpuFormat.RGBA16_UNORM;
+            case "RGB16", "RGB16_UNORM" -> GpuFormat.RGB16_UNORM;
+            case "RG16", "RG16_UNORM" -> GpuFormat.RG16_UNORM;
+            case "R16", "R16_UNORM" -> GpuFormat.R16_UNORM;
             case "RGB16F", "RGB16_FLOAT" -> GpuFormat.RGB16_FLOAT;
             case "RG16F", "RG16_FLOAT" -> GpuFormat.RG16_FLOAT;
             case "R16F", "R16_FLOAT" -> GpuFormat.R16_FLOAT;

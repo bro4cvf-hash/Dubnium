@@ -204,11 +204,15 @@ final class IrisGbufferTargets {
         return mask == 0 ? 1 : mask;
     }
 
+    static void writeColorTargetDesc(ByteBuffer desc, int format, boolean written, @Nullable ColorTargetState vanillaColor0) {
+        writeColorTargetDesc(desc, format, written, true, vanillaColor0);
+    }
+
     static void writeColorTargetDesc(ByteBuffer desc, int format, boolean written,
-                                     @Nullable ColorTargetState vanillaColor0) {
+                                     boolean allowBlend, @Nullable ColorTargetState vanillaColor0) {
         desc.putInt(format);
         desc.put((byte) (written ? 0x0F : 0x00));
-        if (written && vanillaColor0 != null && vanillaColor0.blendFunction().isPresent()) {
+        if (written && allowBlend && vanillaColor0 != null && vanillaColor0.blendFunction().isPresent()) {
             BlendFunction blend = vanillaColor0.blendFunction().get();
             desc.put((byte) 1);
             desc.put((byte) blend.color().sourceFactor().ordinal());
@@ -280,7 +284,21 @@ final class IrisGbufferTargets {
 
     static Map<Integer, String> parseVsAttrs(@Nullable String vsHlsl) { return parseIndexMap(vsHlsl, VS_ATTRS_PAT); }
     static Map<Integer, String> parseFsSamplers(@Nullable String fsHlsl) { return parseIndexMap(fsHlsl, FS_SAMPLERS_PAT); }
-
+    static Map<Integer, Integer> parseFxTexRegs(@Nullable String fsHlsl) {
+        Map<Integer, String> samplers = parseFsSamplers(fsHlsl);
+        if (samplers.isEmpty()) return Map.of();
+        Map<Integer, Integer> out = null;
+        for (Map.Entry<Integer, String> e : samplers.entrySet()) {
+            int fx = parseFxSlotIndex(e.getValue());
+            if (fx >= 0) { if (out == null) out = new LinkedHashMap<>(); out.put(e.getKey(), fx); }
+        }
+        return out == null ? Map.of() : out;
+    }
+    static int parseFxSlotIndex(String l) {
+        if (l.startsWith("colortex")) { try { int i = Integer.parseInt(l.substring(8)); return (i >= 0 && i < MAX_COLORTEX) ? i : -1; } catch (NumberFormatException ignored) { return -1; } }
+        if (l.startsWith("gaux") && l.length() == 5) { char c = l.charAt(4); return (c >= '1' && c <= '4') ? (3 + (c - '0')) : -1; }
+        return switch (l) { case "gcolor" -> 0; case "gdepth" -> 1; case "gnormal" -> 2; case "composite" -> 3; default -> -1; };
+    }
     private static Map<Integer, String> parseIndexMap(@Nullable String hlsl, Pattern pat) {
         if (hlsl == null || hlsl.isEmpty()) return Map.of();
         Matcher m = pat.matcher(hlsl);
@@ -289,29 +307,13 @@ final class IrisGbufferTargets {
         for (String entry : m.group(1).split(",")) {
             int eq = entry.indexOf('=');
             if (eq <= 0 || eq + 1 >= entry.length()) continue;
-            try {
-                int idx = Integer.parseInt(entry.substring(0, eq).trim());
-                String val = entry.substring(eq + 1).trim().toLowerCase(Locale.ROOT);
-                if (idx >= 0 && !val.isEmpty()) out.put(idx, val);
-            } catch (NumberFormatException ignored) {}
+            try { int idx = Integer.parseInt(entry.substring(0, eq).trim()); String val = entry.substring(eq + 1).trim().toLowerCase(Locale.ROOT); if (idx >= 0 && !val.isEmpty()) out.put(idx, val); } catch (NumberFormatException ignored) {}
         }
         return out;
     }
-
-    static int parseTexcoordIndex(String semantic) {
-        String up = semantic.toUpperCase(Locale.ROOT);
-        if (!up.startsWith("TEXCOORD")) return -1;
-        try { return Integer.parseInt(up.substring(8)); } catch (NumberFormatException e) { return -1; }
-    }
-
-    static boolean isSampler0Name(String lower) {
-        return lower.equals("gtexture") || lower.equals("tex") || lower.equals("texture")
-            || lower.equals("diffuse") || lower.equals("sampler0");
-    }
-
-    static boolean isSampler2Name(String lower) {
-        return lower.equals("lightmap") || lower.equals("lightmaptex") || lower.equals("lm") || lower.equals("sampler2");
-    }
+    static int parseTexcoordIndex(String semantic) { String up = semantic.toUpperCase(Locale.ROOT); if (!up.startsWith("TEXCOORD")) return -1; try { return Integer.parseInt(up.substring(8)); } catch (NumberFormatException e) { return -1; } }
+    static boolean isSampler0Name(String l) { return l.equals("gtexture") || l.equals("tex") || l.equals("texture") || l.equals("diffuse") || l.equals("sampler0"); }
+    static boolean isSampler2Name(String l) { return l.equals("lightmap") || l.equals("lightmaptex") || l.equals("lm") || l.equals("sampler2"); }
 
     static boolean isNoiseName(String l) { return l.equals("noisetex") || l.equals("noise") || l.equals("noisetexture") || l.equals("gnoisetex"); }
     static boolean isNormalName(String l) { return l.equals("normals") || l.equals("normal") || l.equals("gnormals") || l.equals("normaltex") || l.equals("normalmap"); }

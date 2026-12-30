@@ -108,6 +108,7 @@ public class GameRendererShaderPackMixin {
         Dx12WorldProf.end(Dx12WorldProf.LOD_RENDER);
         Dx12WorldProf.begin(Dx12WorldProf.SHADER_PACK);
         Dx12ShaderPackRenderer.getInstance().renderFrame();
+        IrisGbufferRuntime.endLevelFrame();
         Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK);
         Dx12WorldProf.end(Dx12WorldProf.SHADER_PACK_HOOK);
     }

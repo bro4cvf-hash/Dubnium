@@ -33,28 +33,19 @@ public final class IrisSpvBridge {
     private static final Pattern RETURN_STAGE_OUTPUT = Pattern.compile(
         "(?m)^([ \\t]*)(return\\s+stage_output\\s*;)$");
 
-    private IrisSpvBridge() {
-    }
+    private IrisSpvBridge() {}
 
-    public record TranslationResult(String hlsl, ByteBuffer spirv, List<String> warnings) {
-    }
+    public record TranslationResult(String hlsl, ByteBuffer spirv, List<String> warnings) {}
 
     public static class BridgeException extends RuntimeException {
-        public BridgeException(String message) {
-            super(message);
-        }
-
-        public BridgeException(String message, Throwable cause) {
-            super(message, cause);
-        }
+        public BridgeException(String message) { super(message); }
+        public BridgeException(String message, Throwable cause) { super(message, cause); }
     }
 
     public static boolean isShadercAvailable() {
         try {
             long compiler = Shaderc.shaderc_compiler_initialize();
-            if (compiler == 0L) {
-                return false;
-            }
+            if (compiler == 0L) return false;
             Shaderc.shaderc_compiler_release(compiler);
             return true;
         } catch (UnsatisfiedLinkError | NoClassDefFoundError | ExceptionInInitializerError e) {
@@ -67,9 +58,7 @@ public final class IrisSpvBridge {
             PointerBuffer ptr = stack.callocPointer(1);
             int rc = Spvc.spvc_context_create(ptr);
             long ctx = ptr.get(0);
-            if (ctx != 0L) {
-                Spvc.spvc_context_destroy(ctx);
-            }
+            if (ctx != 0L) Spvc.spvc_context_destroy(ctx);
             return rc == 0;
         } catch (UnsatisfiedLinkError | NoClassDefFoundError | ExceptionInInitializerError e) {
             return false;
@@ -99,6 +88,8 @@ public final class IrisSpvBridge {
         String normalized = normalizeHlslForFullUbo(rawHlsl, warnings);
         if (stage == IrisGlslPreprocessor.Stage.VERTEX && glsl450.contains("_dx12_fsUvFn()")) {
             normalized = injectFullscreenVertexYFlip(normalized);
+        } else if (stage == IrisGlslPreprocessor.Stage.FRAGMENT && !name.startsWith("gb") && !name.startsWith("shadow")) {
+            normalized = IrisHlslCoordFixes.flipUvNdcY(normalized);
         }
         return new TranslationResult(normalized, spirv, List.copyOf(warnings));
     }
@@ -143,15 +134,9 @@ public final class IrisSpvBridge {
                 entryBuf = MemoryUtil.memUTF8("main", true);
                 result = Shaderc.shaderc_compile_into_spv(compiler, sourceBuf, kind, nameBuf, entryBuf, options);
             } finally {
-                if (sourceBuf != null) {
-                    MemoryUtil.memFree(sourceBuf);
-                }
-                if (nameBuf != null) {
-                    MemoryUtil.memFree(nameBuf);
-                }
-                if (entryBuf != null) {
-                    MemoryUtil.memFree(entryBuf);
-                }
+                if (sourceBuf != null) MemoryUtil.memFree(sourceBuf);
+                if (nameBuf != null) MemoryUtil.memFree(nameBuf);
+                if (entryBuf != null) MemoryUtil.memFree(entryBuf);
             }
             int status = Shaderc.shaderc_result_get_compilation_status(result);
             if (status != Shaderc.shaderc_compilation_status_success) {
@@ -167,12 +152,8 @@ public final class IrisSpvBridge {
             copy.put(bytes.duplicate()).flip();
             return copy;
         } finally {
-            if (result != 0L) {
-                Shaderc.shaderc_result_release(result);
-            }
-            if (options != 0L) {
-                Shaderc.shaderc_compile_options_release(options);
-            }
+            if (result != 0L) Shaderc.shaderc_result_release(result);
+            if (options != 0L) Shaderc.shaderc_compile_options_release(options);
             Shaderc.shaderc_compiler_release(compiler);
         }
     }
@@ -247,7 +228,12 @@ public final class IrisSpvBridge {
         hlsl = stripSpaceKeepBinding(hlsl, TEXTURE_REG);
         hlsl = stripSpaceKeepBinding(hlsl, SAMPLER_REG);
         hlsl = IrisGlslPostFix.fixHlslLoopSampling(hlsl);
-        return hlsl;
+        hlsl = IrisHlslCoordFixes.flipFragCoordNdcY(hlsl);
+        return IrisHlslCoordFixes.guardPowCalls(hlsl);
+    }
+
+    static String flipFragCoordNdcY(String hlsl) {
+        return IrisHlslCoordFixes.flipFragCoordNdcY(hlsl);
     }
 
     /**

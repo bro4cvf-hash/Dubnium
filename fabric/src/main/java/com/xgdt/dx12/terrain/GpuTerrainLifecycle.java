@@ -15,13 +15,13 @@ final class GpuTerrainLifecycle {
     static boolean ensureInitialized(
             GpuTerrainResidencyState state,
             GpuTerrainSceneUploader sceneUploader) {
-        if (!GpuTerrainConfig.shouldUseGpuTerrain()) {
+        if (!GpuTerrainConfig.shouldUploadGpuTerrain()) {
             state.activeCached = false;
             return false;
         }
         if (state.initialized) {
             boolean ready = Dx12GpuTerrainNative.isReady();
-            state.activeCached = ready;
+            state.activeCached = ready && GpuTerrainConfig.shouldUseGpuTerrain();
             return ready;
         }
         if (state.initAttempted) {
@@ -67,7 +67,7 @@ final class GpuTerrainLifecycle {
         state.resetFreeList(cfgMaxSections);
         state.highWaterSlot = 0;
         state.initialized = true;
-        state.activeCached = true;
+        state.activeCached = GpuTerrainConfig.shouldUseGpuTerrain();
         state.resetHiZState();
         try {
             state.twoPhaseHiZSupported = Dx12GpuTerrainNative.isTwoPhaseHiZSupported();
@@ -94,7 +94,8 @@ final class GpuTerrainLifecycle {
             GpuTerrainEmaBudget uploadBudget) {
         uploadBudget.onFrameStart(System.nanoTime());
         sceneUploader.sceneSlabAdvancedThisFrame = false;
-        if (!mgr.refreshActive()) {
+        boolean mainActive = mgr.refreshActive();
+        if (!mainActive && !mgr.canUploadForShadows()) {
             return false;
         }
         mgr.consumeClearIfRequested();
@@ -125,7 +126,7 @@ final class GpuTerrainLifecycle {
                 }
             }
         }
-        return true;
+        return mainActive;
     }
 
     static void shutdown(

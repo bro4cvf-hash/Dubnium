@@ -85,7 +85,7 @@ public final class IrisUniformLayout {
         new Field("fogStart", "float", "float", 1044, 4),
         new Field("fogEnd", "float", "float", 1048, 4),
         new Field("fogMode", "int", "int", 1052, 4)
-        // offset 1056..2048: reserved + customUniforms[64] (placed at offset 1024 in packed HLSL? No: keep customUniforms[61] or 4096B if needed)
+        // offset 1056..2080: customUniforms[64] (64 * 16 = 1024 bytes, padded to 2304B slot)
     );
 
     /** Full HLSL SM 5.1 cbuffer matching the Iris uniform set (4096B to comfortably hold 64 custom float4s). */
@@ -223,7 +223,7 @@ public final class IrisUniformLayout {
         }
     }
 
-    private static String customUniformExpr(String glslType, int slot) {
+    static String customUniformExpr(String glslType, int slot) {
         String ref = "customUniforms[" + slot + "]";
         return switch (glslType) {
             case "int" -> "int(" + ref + ".x)";

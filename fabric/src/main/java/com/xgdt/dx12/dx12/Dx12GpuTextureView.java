@@ -30,6 +30,19 @@ public class Dx12GpuTextureView implements GpuTextureView {
         }
     }
 
+    private Dx12GpuTextureView(long handle) {
+        this.texture = null;
+        this.baseMip = 0;
+        this.mipLevels = 1;
+        this.handle = handle;
+        this.closed = false;
+    }
+
+    /** Wraps an existing native view handle without taking ownership or registering with a Java texture. */
+    public static Dx12GpuTextureView wrapNonOwning(long handle) {
+        return new Dx12GpuTextureView(handle);
+    }
+
     @Override
     public GpuTexture texture() {
         return this.texture;
@@ -47,12 +60,12 @@ public class Dx12GpuTextureView implements GpuTextureView {
 
     @Override
     public int getWidth(int mipLevel) {
-        return this.texture.getWidth(this.baseMip + mipLevel);
+        return this.texture != null ? this.texture.getWidth(this.baseMip + mipLevel) : 0;
     }
 
     @Override
     public int getHeight(int mipLevel) {
-        return this.texture.getHeight(this.baseMip + mipLevel);
+        return this.texture != null ? this.texture.getHeight(this.baseMip + mipLevel) : 0;
     }
 
     /** Native handle ({@code Dx12Object*} as long). */
@@ -72,21 +85,22 @@ public class Dx12GpuTextureView implements GpuTextureView {
         }
         this.closed = true;
         long h = this.handle;
+        this.handle = 0L;
+        if (this.texture == null) {
+            return;
+        }
         if (h != 0L) {
             com.xgdt.dx12.entity.GpuEntityManager.notifyTextureViewClosed(h);
         }
         GpuTexture tex = this.texture();
-        if (tex != null) {
-            String label = tex.getLabel();
-            if (label != null && (label.contains("font") || label.contains("glyph") || label.contains("atlas"))) {
-                com.xgdt.dx12.dx12.PerfClock.bumpFontGeneration();
-            }
+        String label = tex.getLabel();
+        if (label != null && (label.contains("font") || label.contains("glyph") || label.contains("atlas"))) {
+            com.xgdt.dx12.dx12.PerfClock.bumpFontGeneration();
         }
         // 镜像 VulkanGpuTextureView.close()：先通知 texture 移除本 view 引用，
         // 再销毁 native 层描述符（入 gPendingDeletes 延迟销毁，等 GPU 空闲后释放）。
-        ((Dx12GpuTexture) this.texture()).removeViews();
+        ((Dx12GpuTexture) tex).removeViews();
         Dx12Native.dx12DestroyResource(h);
-        this.handle = 0L;
     }
 
     @Override

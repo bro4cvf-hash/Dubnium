@@ -39,38 +39,42 @@ final class IrisGbufferVsAdapter {
     private static final Pattern CMP_SAMPLER_REG_PAT = Pattern.compile("SamplerComparisonState\\s+[A-Za-z0-9_]+\\s*:\\s*register\\s*\\(\\s*s(\\d+)\\s*\\)");
     private static final Pattern TEXCOORD_FIELD_PAT = Pattern.compile("^\\s*((?:(?:nointerpolation|linear|centroid|noperspective|sample)\\s+)*)([A-Za-z0-9_]+)\\s+([A-Za-z0-9_]+)\\s*:\\s*TEXCOORD(\\d+)\\s*;\\s*$");
     private static final Pattern CBUFFER_B0_PAT = Pattern.compile("cbuffer\\s+IrisUniforms\\s*:\\s*register\\s*\\(\\s*b0\\s*\\)");
-    private static final Pattern CBUFFER_B1_PAT = Pattern.compile("cbuffer\\s+[A-Za-z0-9_]+\\s*:\\s*register\\s*\\(\\s*b1\\s*\\)");
 
     record OverrideBindings(boolean hasDrawUbo, @Nullable String drawUniformName, int targetWriteMask,
                             int colorCount, int[] descriptorTypes, int[] descriptorRegs,
                             Set<Integer> sampler0Regs, Set<Integer> sampler2Regs,
                             Set<Integer> noiseRegs, Set<Integer> normalRegs,
-                            Set<Integer> blackRegs, Set<Integer> zeroRegs) {}
+                            Set<Integer> blackRegs, Set<Integer> zeroRegs,
+                            Set<Integer> depth1Regs, Set<Integer> shadowRegs) {}
     record AdaptedPipeline(@Nullable ByteBuffer desc, OverrideBindings bindings) {}
     private record FieldDecl(String type, String name, String semantic) {}
+    private record AdaptedVs(String hlsl, Map<String, String> roleMap, Map<String, String> typeMap,
+                             boolean hasNormalAttr, @Nullable String posOffsetExpr) {}
 
     private IrisGbufferVsAdapter() {}
 
-    static AdaptedPipeline buildOverridePipeline(
-            Dx12CompiledRenderPipeline.VariantInputs inputs,
-            String irisVertHlsl, String irisFragHlsl, @Nullable int[] rtvFormats) {
-        return buildOverridePipeline(inputs, irisVertHlsl, irisFragHlsl, rtvFormats, null, null);
+    static AdaptedPipeline buildOverridePipeline(Dx12CompiledRenderPipeline.VariantInputs inputs, String vs, String fs, @Nullable int[] rtvFormats) {
+        return buildOverridePipeline(inputs, vs, fs, rtvFormats, null, null, null);
     }
-
+    static AdaptedPipeline buildOverridePipeline(Dx12CompiledRenderPipeline.VariantInputs inputs, String vs, String fs, @Nullable int[] rtvFormats, @Nullable int[] dbs, @Nullable int[] union) {
+        return buildOverridePipeline(inputs, vs, fs, rtvFormats, dbs, union, null);
+    }
     static AdaptedPipeline buildOverridePipeline(Dx12CompiledRenderPipeline.VariantInputs inputs, String irisVertHlsl, String irisFragHlsl,
-                                                 @Nullable int[] rtvFormats, @Nullable int[] programDrawBuffers, @Nullable int[] unionTargets) {
+                                                 @Nullable int[] rtvFormats, @Nullable int[] programDrawBuffers, @Nullable int[] unionTargets,
+                                                 @Nullable String pipelineName) {
         String drawUniformName = findDrawUniformName(inputs.uniforms);
         boolean hasDrawUbo = drawUniformName != null;
         Map<Integer, String> vsAttrs = IrisGbufferTargets.parseVsAttrs(irisVertHlsl);
         Map<Integer, String> fsSamplers = IrisGbufferTargets.parseFsSamplers(irisFragHlsl);
-        String adaptedVs = adaptVertexShader(irisVertHlsl, inputs, hasDrawUbo, "ChunkSection".equals(drawUniformName), vsAttrs);
-        String alignedPs = IrisSpvBridge.alignPsInputToVsOutput(adaptedVs, irisFragHlsl);
-        alignedPs = Dx12ShaderCompiler.alignPsInputsWithVsOutputs(adaptedVs, alignedPs);
-        alignedPs = normalizeFragmentBindings(Dx12ShaderCompiler.fixFxcSwitchDiscard(alignedPs));
+        AdaptedVs vsInfo = adaptVertexShader(irisVertHlsl, inputs, hasDrawUbo, "ChunkSection".equals(drawUniformName), vsAttrs);
+        String adaptedVs = vsInfo.hlsl();
+        String alignedPs = normalizeFragmentBindings(Dx12ShaderCompiler.fixFxcSwitchDiscard(
+            Dx12ShaderCompiler.alignPsInputsWithVsOutputs(adaptedVs, IrisSpvBridge.alignPsInputToVsOutput(adaptedVs, irisFragHlsl))));
         adaptedVs = ensureVsCoversPsSemantics(adaptedVs, alignedPs);
-
-        IrisGbufferTargets.RemappedFragment remapped =
-            IrisGbufferTargets.remapFragmentTargets(alignedPs, programDrawBuffers, unionTargets);
+        String[] patched = IrisGbufferFsPatches.applyGeometryPatches(
+            pipelineName, irisVertHlsl, adaptedVs, alignedPs, vsAttrs, vsInfo.roleMap(), vsInfo.typeMap(), vsInfo.hasNormalAttr(), vsInfo.posOffsetExpr());
+        adaptedVs = patched[0]; alignedPs = patched[1];
+        IrisGbufferTargets.RemappedFragment remapped = IrisGbufferTargets.remapFragmentTargets(alignedPs, programDrawBuffers, unionTargets);
         alignedPs = remapped.hlsl();
         int writeMask = remapped.writeMask();
         int[] effectiveFormats = resolveEffectiveFormats(inputs.colorTargets, rtvFormats);
@@ -84,29 +88,21 @@ final class IrisGbufferVsAdapter {
         descTypes[0] = 0; descRegs[0] = 0;
         if (hasDrawUbo) { descTypes[1] = 0; descRegs[1] = 1; }
         for (int r : regs) { descTypes[idx] = cmpRegs.contains(r) ? 8 : 1; descRegs[idx++] = r; }
-        Set<Integer> s0Regs = new TreeSet<>(), s2Regs = new TreeSet<>(), nRegs = new TreeSet<>(), nmRegs = new TreeSet<>(), bRegs = new TreeSet<>(), zRegs = new TreeSet<>();
-        if (fsSamplers.isEmpty()) { s0Regs.add(0); s2Regs.add(1); }
-        else for (Map.Entry<Integer, String> e : fsSamplers.entrySet()) {
-            String n = e.getValue(); int k = e.getKey();
-            if (IrisGbufferTargets.isSampler0Name(n)) s0Regs.add(k);
-            else if (IrisGbufferTargets.isSampler2Name(n)) s2Regs.add(k);
-            else if (IrisGbufferTargets.isNoiseName(n)) nRegs.add(k);
-            else if (IrisGbufferTargets.isNormalName(n)) nmRegs.add(k);
-            else if (IrisGbufferTargets.isSpecularName(n)) zRegs.add(k);
-            else if (IrisGbufferTargets.isBlackFallbackName(n)) bRegs.add(k);
-        }
-        OverrideBindings bindings = new OverrideBindings(
-            hasDrawUbo, drawUniformName, writeMask, effectiveFormats.length, descTypes, descRegs, s0Regs, s2Regs, nRegs, nmRegs, bRegs, zRegs);
-        return new AdaptedPipeline(packNativeDesc(inputs, adaptedVs, alignedPs, effectiveFormats, writeMask, descTypes, descRegs), bindings);
+        Set<Integer> s0 = new TreeSet<>(), s2 = new TreeSet<>(), n = new TreeSet<>(), nm = new TreeSet<>(),
+            b = new TreeSet<>(), z = new TreeSet<>(), d1 = new TreeSet<>(), sh = new TreeSet<>();
+        IrisGbufferFsPatches.classifySamplers(fsSamplers, s0, s2, n, nm, b, z, d1, sh);
+        return new AdaptedPipeline(
+            packNativeDesc(inputs, adaptedVs, alignedPs, effectiveFormats, writeMask, descTypes, descRegs, unionTargets),
+            new OverrideBindings(hasDrawUbo, drawUniformName, writeMask, effectiveFormats.length, descTypes, descRegs, s0, s2, n, nm, b, z, d1, sh));
     }
 
-    private static String adaptVertexShader(String vsHlsl, Dx12CompiledRenderPipeline.VariantInputs inputs,
-                                            boolean hasDrawUbo, boolean isChunkSection, Map<Integer, String> vsAttrs) {
+    private static AdaptedVs adaptVertexShader(String vsHlsl, Dx12CompiledRenderPipeline.VariantInputs inputs,
+                                               boolean hasDrawUbo, boolean isChunkSection, Map<Integer, String> vsAttrs) {
         List<FieldDecl> irisFields = parseInputFields(vsHlsl);
         List<String> vanSemantics = buildSemanticList(inputs);
         Map<String, String> semMap = new LinkedHashMap<>(), roleMap = new LinkedHashMap<>(), typeMap = new LinkedHashMap<>();
         StringBuilder newStruct = new StringBuilder("struct SPIRV_Cross_Input\n{\n");
-        String firstSint = null;
+        String firstSint = null; boolean hasNormal = false;
         for (int i = 0; i < vanSemantics.size(); i++) {
             String sem = vanSemantics.get(i), name = "dx12_in_" + i;
             String fmtType = IrisGbufferTargets.inputTypeForSlot(inputs.attribBindings, i, sem);
@@ -116,7 +112,7 @@ final class IrisGbufferVsAdapter {
             if (fmt == GpuFormat.RGB32_FLOAT) roleMap.putIfAbsent("position", name);
             else if (fmt == GpuFormat.RGBA8_UNORM) roleMap.putIfAbsent("color", name);
             else if (fmt == GpuFormat.RG32_FLOAT) roleMap.putIfAbsent("uv0", name);
-            else if (fmt == GpuFormat.RGBA8_SNORM) roleMap.putIfAbsent("normal", name);
+            else if (fmt == GpuFormat.RGBA8_SNORM) { hasNormal = true; roleMap.putIfAbsent("normal", name); }
             else if (fmt == GpuFormat.RG16_SINT) {
                 if (firstSint == null) { firstSint = name; roleMap.put("uv2", name); }
                 else { roleMap.put("uv1", firstSint); roleMap.put("uv2", name); }
@@ -130,7 +126,8 @@ final class IrisGbufferVsAdapter {
             result = result.substring(0, sm.start()) + newStruct + result.substring(sm.end());
             result = injectLocalAliases(result, irisFields, semMap, roleMap, typeMap, posOffsetExpr, vsAttrs);
         }
-        return IrisGbufferVsTransforms.applyDrawUboAndClipFix(result, hasDrawUbo, isChunkSection);
+        return new AdaptedVs(IrisGbufferVsTransforms.applyDrawUboAndClipFix(result, hasDrawUbo, isChunkSection),
+            roleMap, typeMap, hasNormal, posOffsetExpr);
     }
 
     private static String injectLocalAliases(String vsHlsl, List<FieldDecl> irisFields, Map<String, String> semMap,
@@ -174,7 +171,7 @@ final class IrisGbufferVsAdapter {
 
     private static String resolveByRole(Map<String, String> semMap, Map<String, String> roleMap, Map<String, String> typeMap, String type, String role) {
         String v = roleMap.get(role);
-        if (v != null) return IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, "position".equals(role) ? "1.0" : "0.0");
+        if (v != null) return IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, ("position".equals(role) || "uv2".equals(role) || "uv0".equals(role) || "uv1".equals(role) || "color".equals(role)) ? "1.0" : "0.0");
         return switch (role) {
             case "position" -> mappedOrDefault(semMap, typeMap, type, "position", "POSITION", "POSITION0");
             case "color" -> mappedOrDefault(semMap, typeMap, type, "color", "COLOR0", "COLOR");
@@ -187,7 +184,7 @@ final class IrisGbufferVsAdapter {
 
     private static String mappedOrDefault(Map<String, String> semMap, Map<String, String> typeMap, String type, String key, String s1, String s2) {
         String v = semMap.getOrDefault(s1, semMap.get(s2));
-        return v == null ? defaultConstant(type, key) : IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, s1.startsWith("POSITION") ? "1.0" : "0.0");
+        return v == null ? defaultConstant(type, key) : IrisGbufferTargets.castExpr("stage_input." + v, typeMap.getOrDefault(v, "float4"), type, (s1.startsWith("POSITION") || s1.startsWith("TEXCOORD") || s1.startsWith("COLOR") || s1.startsWith("UV")) ? "1.0" : "0.0");
     }
 
     private static String defaultConstant(String type, String key) {
@@ -195,7 +192,7 @@ final class IrisGbufferVsAdapter {
         if (key.contains("normal")) return castVec(type, "0.0,1.0,0.0,0.0", "0.0,1.0,0.0", "0.0,1.0");
         if (key.contains("color") || key.contains("colour")) return castVec(type, "1.0,1.0,1.0,1.0", "1.0,1.0,1.0", "1.0,1.0");
         if (key.contains("uv2") || key.contains("lightmap"))
-            return (type.startsWith("int") || type.startsWith("uint")) ? type + "(240, 240)" : castVec(type, "240.0,240.0,0.0,0.0", "240.0,240.0,0.0", "240.0,240.0");
+            return (type.startsWith("int") || type.startsWith("uint")) ? type + "(240, 240)" : castVec(type, "240.0,240.0,0.0,1.0", "240.0,240.0,0.0", "240.0,240.0");
         return "((" + type + ")0)";
     }
 
@@ -274,7 +271,8 @@ final class IrisGbufferVsAdapter {
 
     private static ByteBuffer packNativeDesc(Dx12CompiledRenderPipeline.VariantInputs inputs,
                                              String vsHlsl, String psHlsl, int[] rtvFormats,
-                                             int targetWriteMask, int[] descTypes, int[] descRegs) {
+                                             int targetWriteMask, int[] descTypes, int[] descRegs,
+                                             @Nullable int[] unionTargets) {
         byte[] vsBytes = vsHlsl.getBytes(StandardCharsets.UTF_8);
         byte[] psBytes = psHlsl.getBytes(StandardCharsets.UTF_8);
         boolean hasDepth = inputs.depthStencilState != null;
@@ -286,7 +284,9 @@ final class IrisGbufferVsAdapter {
         ByteBuffer desc = ByteBuffer.allocateDirect(size).order(ByteOrder.LITTLE_ENDIAN);
         desc.putInt(vsBytes.length).put(vsBytes).putInt(psBytes.length).put(psBytes).putInt(rtvFormats.length);
         ColorTargetState vanillaColor0 = inputs.colorTargets.isEmpty() ? null : inputs.colorTargets.get(0);
-        for (int i = 0; i < rtvFormats.length; i++) IrisGbufferTargets.writeColorTargetDesc(desc, rtvFormats[i], (targetWriteMask & (1 << i)) != 0, vanillaColor0);
+        int primaryBlendSlot = IrisGbufferFsPatches.resolvePrimaryBlendSlot(unionTargets);
+        for (int i = 0; i < rtvFormats.length; i++)
+            IrisGbufferTargets.writeColorTargetDesc(desc, rtvFormats[i], (targetWriteMask & (1 << i)) != 0, i == primaryBlendSlot, vanillaColor0);
         desc.put((byte) (hasDepth ? 1 : 0));
         if (hasDepth) {
             DepthStencilState dss = inputs.depthStencilState;
@@ -315,18 +315,15 @@ final class IrisGbufferVsAdapter {
         while (out.size() < inputs.attribBindings.size()) out.add("TEXCOORD" + out.size());
         return out;
     }
-
-    private static List<int[]> buildInputElements(List<BackendRenderPipeline.CreateInfo.VertexBuffer> vbs,
-                                                  List<BackendRenderPipeline.CreateInfo.AttribBinding> attribs) {
+    private static List<int[]> buildInputElements(List<BackendRenderPipeline.CreateInfo.VertexBuffer> vbs, List<BackendRenderPipeline.CreateInfo.AttribBinding> attribs) {
         int maxSlot = -1;
-        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : vbs) maxSlot = Math.max(maxSlot, vb.bufferSlot());
+        for (var vb : vbs) maxSlot = Math.max(maxSlot, vb.bufferSlot());
         int[] strides = new int[maxSlot + 1], rates = new int[maxSlot + 1];
-        for (BackendRenderPipeline.CreateInfo.VertexBuffer vb : vbs) { strides[vb.bufferSlot()] = vb.stride(); rates[vb.bufferSlot()] = vb.stepRate(); }
+        for (var vb : vbs) { strides[vb.bufferSlot()] = vb.stride(); rates[vb.bufferSlot()] = vb.stepRate(); }
         List<int[]> elements = new ArrayList<>(attribs.size());
-        for (BackendRenderPipeline.CreateInfo.AttribBinding ab : attribs) {
+        for (var ab : attribs) {
             int s = ab.bufferSlot();
-            elements.add(new int[] {ab.location(), s, ab.format().ordinal(), ab.offset(),
-                s >= 0 && s < strides.length ? strides[s] : 0, s >= 0 && s < rates.length ? rates[s] : 0});
+            elements.add(new int[] {ab.location(), s, ab.format().ordinal(), ab.offset(), s >= 0 && s < strides.length ? strides[s] : 0, s >= 0 && s < rates.length ? rates[s] : 0});
         }
         return elements;
     }

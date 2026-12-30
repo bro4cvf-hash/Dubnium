@@ -23,6 +23,7 @@ import com.xgdt.dx12.shaderpack.ShaderPackManager;
  */
 public final class GpuTerrainConfig {
     private static final boolean ENABLED = getBoolProp("dx12.gpuTerrain", true);
+    private static final boolean IRIS_SHADOWS_ENABLED = getBoolProp("dx12.irisShadows", true);
     private static final boolean WATER_ENABLED = getBoolProp("dx12.gpuWater", true);
     private static final boolean USE_20_BYTE_VERTS = getBoolProp("dx12.gpuTerrain20B", false);
     private static final boolean HIZ_ENABLED = getBoolProp("dx12.gpuTerrainHiZ", true);
@@ -114,6 +115,25 @@ public final class GpuTerrainConfig {
             return ShaderPackManager.getInstance().allowsRasterGpuEngines();
         } catch (Throwable ignored) {
             return true;
+        }
+    }
+
+    /**
+     * Returns {@code true} when GPU terrain geometry should stay resident in VRAM —
+     * either for the main GPU terrain pass or to feed native Iris {@code shadowtex0}.
+     */
+    public static boolean shouldUploadGpuTerrain() {
+        if (shouldUseGpuTerrain()) {
+            return true;
+        }
+        if (!ENABLED || !IRIS_SHADOWS_ENABLED) {
+            return false;
+        }
+        try {
+            ShaderPackManager spm = ShaderPackManager.getInstance();
+            return spm.isEnabled() && spm.hasActiveIrisGbuffers() && !spm.hasRaytracePass();
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 

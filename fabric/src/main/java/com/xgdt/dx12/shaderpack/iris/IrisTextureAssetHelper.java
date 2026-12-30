@@ -33,6 +33,10 @@ final class IrisTextureAssetHelper {
     private static final Pattern RT_SAMPLER_NAME = Pattern.compile(
         "^(?:colortex\\d+|depthtex\\d+|gcolor|gdepth|gnormal|composite|gaux\\d+)(?:\\.\\d+)?$",
         Pattern.CASE_INSENSITIVE);
+    private static final Pattern SAMPLER_3D_GLSL = Pattern.compile(
+        "\\buniform\\s+sampler3D\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
+    private static final Pattern TEXTURE_3D_HLSL = Pattern.compile(
+        "\\bTexture3D\\s*(?:<[^>]*>)?\\s+([A-Za-z_][A-Za-z0-9_]*)\\b");
     private static final Pattern VS_IN_LAYOUT = Pattern.compile(
         "^\\s*layout\\s*\\([^)]*\\blocation\\s*=\\s*(\\d+)[^)]*\\)\\s*"
             + "(?:(?:flat|noperspective|smooth|centroid|lowp|mediump|highp)\\s+)*"
@@ -79,12 +83,32 @@ final class IrisTextureAssetHelper {
         return arr;
     }
 
+    static Set<String> extractSampler3dNames(String... sources) {
+        Set<String> out = new LinkedHashSet<>();
+        for (String src : sources) {
+            if (src == null || src.isEmpty()) continue;
+            Matcher mg = SAMPLER_3D_GLSL.matcher(src);
+            while (mg.find()) out.add(mg.group(1).toLowerCase(Locale.ROOT));
+            Matcher mh = TEXTURE_3D_HLSL.matcher(src);
+            while (mh.find()) out.add(mh.group(1).toLowerCase(Locale.ROOT));
+        }
+        return out.isEmpty() ? Set.of() : out;
+    }
+
     static List<String> resolvePassInputs(IrisShaderPackDetector.StageEntry entry,
                                           List<String> samplers, String prevOutput,
                                           IrisPropertiesParser.PropertiesData props) {
+        return resolvePassInputs(entry, samplers, prevOutput, props, Set.of());
+    }
+
+    static List<String> resolvePassInputs(IrisShaderPackDetector.StageEntry entry,
+                                          List<String> samplers, String prevOutput,
+                                          IrisPropertiesParser.PropertiesData props,
+                                          Set<String> sampler3dNames) {
         if (samplers == null || samplers.isEmpty()) return List.of(prevOutput);
         Map<String, String> overrides = new HashMap<>();
         Map<String, Integer> priorities = new HashMap<>();
+        Set<String> s3d = sampler3dNames == null ? Set.of() : sampler3dNames;
         if (props != null) {
             for (IrisPropertiesParser.CustomTexture t : props.textures()) {
                 if (t.path() == null || t.path().isBlank() || isMinecraftResource(t.path())) continue;
@@ -96,7 +120,19 @@ final class IrisTextureAssetHelper {
                     continue;
                 }
                 boolean isRt = isRtSamplerName(t.sampler());
-                if (isRt && isVolumeTexture(t.extraArgs())) continue;
+                boolean isVol = isVolumeTexture(t.extraArgs());
+                if (isRt && isVol) {
+                    String base = baseSamplerName(t.sampler());
+                    if (!s3d.contains(t.sampler().toLowerCase(Locale.ROOT))
+                        && !s3d.contains(base.toLowerCase(Locale.ROOT))) {
+                        continue;
+                    }
+                    int prio = stageMatchPriority(t.stage(), entry, false);
+                    if (prio > 0) {
+                        putIfHigher(overrides, priorities, base, "texture:" + key, prio);
+                    }
+                    continue;
+                }
                 int prio = stageMatchPriority(t.stage(), entry, isRt);
                 if (prio > 0) {
                     putIfHigher(overrides, priorities, t.sampler(), "texture:" + key, prio);
@@ -223,6 +259,12 @@ final class IrisTextureAssetHelper {
             if (!exactOnly && t.equalsIgnoreCase(entry.stageType())) best = 1;
         }
         return best;
+    }
+
+    private static String baseSamplerName(String sampler) {
+        if (sampler == null) return "";
+        int dot = sampler.indexOf('.');
+        return dot > 0 ? sampler.substring(0, dot) : sampler;
     }
 
     private static boolean isRtSamplerName(String sampler) {

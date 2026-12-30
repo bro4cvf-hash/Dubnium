@@ -81,6 +81,7 @@ final class IrisGbufferVsTransforms {
         return injectClipSpaceFix(result);
     }
 
+    /** Remaps OpenGL clip depth [-w, w] to D3D12 reversed-Z [w, 0] (no Y-flip; computeGlProjection keeps +m11). */
     private static String injectClipSpaceFix(String vsHlsl) {
         String retToken = "return stage_output;";
         String posVar = "stage_output.gl_Position";
@@ -91,8 +92,7 @@ final class IrisGbufferVsTransforms {
             retIdx = vsHlsl.lastIndexOf(retToken);
         }
         if (retIdx < 0) return vsHlsl;
-        String patch = "    " + posVar + ".y = -" + posVar + ".y;\n"
-            + "    " + posVar + ".z = (" + posVar + ".w - " + posVar + ".z) * 0.5f;\n";
+        String patch = "    " + posVar + ".z = (" + posVar + ".w - " + posVar + ".z) * 0.5f;\n";
         return vsHlsl.substring(0, retIdx) + patch + vsHlsl.substring(retIdx);
     }
 

@@ -199,4 +199,19 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12GpuTerrainNative_getLastEr
     return env->NewStringUTF(err.c_str());
 }
 
+JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTerrainRenderShadow(
+    JNIEnv* env, jclass, jlong ctx, jobject frameCbBuf, jint frameCbOffset,
+    jlong atlasViewHandle, jint res, jint distortMode, jfloat distortBias, jfloat zScale) {
+    jlong avail = 0;
+    const uint8_t* ptr = directBufferPtr(env, frameCbBuf, frameCbOffset, avail);
+    if (!ptr || avail < static_cast<jlong>(sizeof(gt::GpuFrameUniforms))) return 0;
+    return static_cast<jlong>(gt::renderShadowMap(
+        toCtx(ctx), ptr, toObj(atlasViewHandle), res, distortMode, distortBias, zScale));
+}
+
+JNIEXPORT jlong JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12GpuTerrainGetShadowView(
+    JNIEnv*, jclass) {
+    return static_cast<jlong>(gt::getShadowViewHandle());
+}
+
 }  // extern "C"

@@ -69,6 +69,15 @@ public final class IrisGlslPreprocessor {
                                               Map<String, String> options, Function<String, String> includeReader,
                                               Map<String, Integer> customSlots, Map<String, String> customTypes,
                                               boolean fullscreenVertex, Map<String, Integer> presetInLocs, int presetNextIn) {
+        return preprocess(entryPath, source, stage, options, includeReader, customSlots, customTypes,
+            fullscreenVertex, presetInLocs, presetNextIn, null, null);
+    }
+
+    public static PreprocessResult preprocess(String entryPath, String source, Stage stage,
+                                              Map<String, String> options, Function<String, String> includeReader,
+                                              Map<String, Integer> customSlots, Map<String, String> customTypes,
+                                              boolean fullscreenVertex, Map<String, Integer> presetInLocs, int presetNextIn,
+                                              Map<String, Integer> sharedSamplerBindings, int[] sharedNextBinding) {
         if (source == null) throw new IllegalArgumentException("Shader source must not be null");
         IrisGlslIncludes.ExpandedSource expanded = IrisGlslIncludes.expand(entryPath, source, includeReader);
         List<Integer> drawBuffers = parseDrawBuffers(expanded.source(), options);
@@ -76,7 +85,8 @@ public final class IrisGlslPreprocessor {
         Map<String, Integer> recordedOutLocs = new LinkedHashMap<>();
         int[] recordedNextOut = {0};
         String normalized = normalizeForVulkan(expanded.source(), stage, options, warnings, customSlots, customTypes,
-            boundSamplers, fullscreenVertex, presetInLocs, presetNextIn, recordedOutLocs, recordedNextOut);
+            boundSamplers, fullscreenVertex, presetInLocs, presetNextIn, recordedOutLocs, recordedNextOut,
+            sharedSamplerBindings, sharedNextBinding);
         Map<Integer, String> inAttrRoles = stage == Stage.VERTEX
             ? IrisTextureAssetHelper.extractVsInAttrRoles(normalized) : Map.of();
         return new PreprocessResult(normalized, drawBuffers, List.copyOf(boundSamplers),
@@ -88,11 +98,12 @@ public final class IrisGlslPreprocessor {
                                              List<String> warnings, Map<String, Integer> customSlots,
                                              Map<String, String> customTypes, List<String> boundSamplers,
                                              boolean fullscreenVertex, Map<String, Integer> presetInLocs,
-                                             int presetNextIn, Map<String, Integer> recordedOutLocs, int[] recordedNextOut) {
+                                             int presetNextIn, Map<String, Integer> recordedOutLocs, int[] recordedNextOut,
+                                             Map<String, Integer> sharedSamplerBindings, int[] sharedNextBinding) {
         List<String> bodyLines = new ArrayList<>();
         Map<String, UniformField> uniformFields = new LinkedHashMap<>();
-        Map<String, Integer> samplerBindings = new LinkedHashMap<>();
-        int[] nextSamplerBinding = {0};
+        Map<String, Integer> samplerBindings = sharedSamplerBindings != null ? sharedSamplerBindings : new LinkedHashMap<>();
+        int[] nextSamplerBinding = sharedNextBinding != null ? sharedNextBinding : new int[]{0};
         Set<String> boolUniforms = new LinkedHashSet<>();
         Set<String> usedBuiltinAttrs = new LinkedHashSet<>();
         Set<String> neededCompatUniforms = new LinkedHashSet<>();
@@ -176,11 +187,13 @@ public final class IrisGlslPreprocessor {
                     line = located;
                 }
                 if (stage == Stage.FRAGMENT) {
-                    if (FRAG_COLOR_REF.matcher(line).find()) {
+                    int lc = line.indexOf("//");
+                    String code = lc >= 0 ? line.substring(0, lc) : line;
+                    if (FRAG_COLOR_REF.matcher(code).find()) {
                         usesFragColor = true;
-                        line = FRAG_COLOR_REF.matcher(line).replaceAll("_dx12_fragColor");
+                        code = FRAG_COLOR_REF.matcher(code).replaceAll("_dx12_fragColor");
                     }
-                    Matcher fdm = FRAG_DATA_REF.matcher(line);
+                    Matcher fdm = FRAG_DATA_REF.matcher(code);
                     if (fdm.find()) {
                         StringBuffer sb = new StringBuffer();
                         do {
@@ -189,8 +202,9 @@ public final class IrisGlslPreprocessor {
                             fdm.appendReplacement(sb, "_dx12_fragData" + idx);
                         } while (fdm.find());
                         fdm.appendTail(sb);
-                        line = sb.toString();
+                        code = sb.toString();
                     }
+                    line = lc >= 0 ? code + line.substring(lc) : code;
                 }
             }
             braceDepth += countDelta(line, '{', '}');

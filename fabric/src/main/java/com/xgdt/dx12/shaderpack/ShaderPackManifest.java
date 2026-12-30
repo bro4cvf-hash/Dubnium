@@ -7,43 +7,9 @@ import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
 /**
- * {@code shaders/pipeline.json} 的解析结果。
- *
- * <p>结构借鉴 Iris/OptiFine 的 pass 链（composite → compositeN → final），
- * 但着色器是 HLSL，且用 JSON 显式声明输入 / 输出，不再依赖文件命名约定。
- *
- * <pre>
- * {
- *   "version": 1,
- *   "passes": [
- *     {
- *       "name": "composite",
- *       "vertex": "shaders/fullscreen.hlsl",   // 可选，缺省用内置全屏三角形 VS
- *       "fragment": "shaders/composite.hlsl",
- *       "inputs": ["scene_color", "scene_depth"],
- *       "output": "fx:0",                      // fx:N = 中间纹理；scene_color = 主目标
- *       "params": [1.0, 0.0, 0.0, 0.0],
- *       "enabled": true
- *     },
- *     {
- *       "name": "final",
- *       "fragment": "shaders/final.hlsl",
- *       "inputs": ["fx:0"],
- *       "output": "scene_color"
- *     },
- *     {
- *       "name": "simulate",                    // compute pass（cs_5_1）
- *       "type": "compute",
- *       "fragment": "shaders/simulate.hlsl",   // compute 里该字段承载 CS 源码
- *       "groups": [64, 1, 1],                  // 工作组数；缺省由 params/视口推导
- *       "buffers": [                           // SSBO 声明（结构化缓冲）
- *         { "name": "particles", "stride": 32, "count": 4096, "access": "uav" }
- *       ],
- *       "params": [1.0, 0.0, 0.0, 0.0]
- *     }
- *   ]
- * }
- * </pre>
+ * {@code shaders/pipeline.json} 的解析结果（结构借鉴 Iris/OptiFine pass 链，显式 JSON 声明输入/输出）。
+ * 支持 {@code composite} / {@code final}（{@code fx:N} 或 {@code scene_color}）、{@code compute}
+ * （{@code groups} + SSBO {@code buffers}）与 {@code raytrace} pass。
  */
 @Environment(EnvType.CLIENT)
 public final class ShaderPackManifest {
@@ -303,9 +269,13 @@ public final class ShaderPackManifest {
     /** fx:N 中间缓冲的格式、分辨率缩放与帧首清屏配置。 */
     @Environment(EnvType.CLIENT)
     public record BufferSpec(String format, float scaleX, float scaleY, boolean clear,
-                             float[] clearColor) {
+                             float[] clearColor, int fixedWidth, int fixedHeight) {
         public static final BufferSpec DEFAULT =
-            new BufferSpec("RGBA16F", 1.0f, 1.0f, false, new float[]{0.0f, 0.0f, 0.0f, 0.0f});
+            new BufferSpec("RGBA16F", 1.0f, 1.0f, false, new float[]{0.0f, 0.0f, 0.0f, 0.0f}, 0, 0);
+
+        public BufferSpec(String format, float scaleX, float scaleY, boolean clear, float[] clearColor) {
+            this(format, scaleX, scaleY, clear, clearColor, 0, 0);
+        }
 
         public BufferSpec {
             format = (format == null || format.isBlank()) ? "RGBA16F" : format;
@@ -314,6 +284,8 @@ public final class ShaderPackManifest {
             clearColor = (clearColor != null && clearColor.length >= 4)
                 ? clearColor.clone()
                 : new float[]{0.0f, 0.0f, 0.0f, 0.0f};
+            fixedWidth = Math.max(0, fixedWidth);
+            fixedHeight = Math.max(0, fixedHeight);
         }
     }
 
