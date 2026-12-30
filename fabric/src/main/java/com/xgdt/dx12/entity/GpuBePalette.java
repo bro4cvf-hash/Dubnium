@@ -1,5 +1,7 @@
 package com.xgdt.dx12.entity;
 
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimVisibility;
+
 import com.xgdt.dx12.dx12.Dx12GpuBlockEntitiesNative;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -117,6 +119,7 @@ public final class GpuBePalette {
         this.spriteBuf.putInt(off + 12, k[3]);
         this.spriteTable.insert(k, id);
         this.spriteCount = id + 1;
+        AtlasAnimVisibility.markBlockUvBuilt(u0, v0, u1, v1);
         return id;
     }
 

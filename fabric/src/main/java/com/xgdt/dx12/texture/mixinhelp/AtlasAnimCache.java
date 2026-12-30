@@ -6,6 +6,7 @@ import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.client.renderer.texture.SpriteContents;
+import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.resources.Identifier;
 import org.slf4j.Logger;
@@ -32,6 +33,7 @@ public final class AtlasAnimCache {
     boolean[] spriteInterp;
     Identifier[] spriteIds;
     final AtlasAnimFrameCache frameCache = new AtlasAnimFrameCache();
+    final AtlasAnimVisibility visibility = new AtlasAnimVisibility();
     private Long2IntOpenHashMap frameSlotCache;
     private long lastCacheGen = Long.MIN_VALUE;
 
@@ -81,12 +83,29 @@ public final class AtlasAnimCache {
         boolean[] valid = new boolean[n];
         boolean[] interp = new boolean[n];
         Identifier[] ids = new Identifier[n];
+        Object[] contentsKeys = new Object[n];
+        float[] u0s = new float[n];
+        float[] v0s = new float[n];
+        float[] u1s = new float[n];
+        float[] v1s = new float[n];
+        boolean isBlockAtlas = false;
+        boolean sawAtlasLoc = false;
 
         IdentityHashMap<SpriteContents, TextureAtlasSprite> byContents = new IdentityHashMap<>();
         if (allSprites != null) {
             for (int i = 0, len = allSprites.size(); i < len; i++) {
                 TextureAtlasSprite s = allSprites.get(i);
-                if (s != null && s.isAnimated()) {
+                if (s == null) {
+                    continue;
+                }
+                if (!sawAtlasLoc) {
+                    Identifier loc = s.atlasLocation();
+                    if (loc != null) {
+                        isBlockAtlas = TextureAtlas.LOCATION_BLOCKS.equals(loc);
+                        sawAtlasLoc = true;
+                    }
+                }
+                if (s.isAnimated()) {
                     SpriteContents c = s.contents();
                     if (c != null) {
                         byContents.put(c, s);
@@ -114,6 +133,11 @@ public final class AtlasAnimCache {
                 pads[i] = Math.max(0, (int) AnimTexHandles.VH_SPRITE_PADDING.get(sprite));
                 interp[i] = (boolean) AnimTexHandles.VH_ANIM_INTERPOLATE.get(animInfo);
                 ids[i] = contents.name();
+                contentsKeys[i] = contents;
+                u0s[i] = sprite.getU0();
+                v0s[i] = sprite.getV0();
+                u1s[i] = sprite.getU1();
+                v1s[i] = sprite.getV1();
                 valid[i] = true;
             }
         }
@@ -128,6 +152,13 @@ public final class AtlasAnimCache {
         this.spriteIds = ids;
         this.cachedStatesRef = states;
         this.frameCache.rebuild(states);
+        boolean failOpen = !isBlockAtlas;
+        this.visibility.rebuild(n, failOpen, contentsKeys, u0s, v0s, u1s, v1s, valid);
+        if (isBlockAtlas) {
+            AtlasAnimVisibility.setActiveBlockAtlas(this.visibility);
+        } else {
+            AtlasAnimVisibility.clearActiveBlockAtlas(this.visibility);
+        }
         if (this.frameSlotCache != null) {
             this.frameSlotCache.clear();
         }
@@ -144,6 +175,8 @@ public final class AtlasAnimCache {
         this.spriteValid = null;
         this.spriteInterp = null;
         this.spriteIds = null;
+        AtlasAnimVisibility.clearActiveBlockAtlas(this.visibility);
+        this.visibility.reset();
         this.frameCache.clear();
         if (this.frameSlotCache != null) {
             this.frameSlotCache.clear();

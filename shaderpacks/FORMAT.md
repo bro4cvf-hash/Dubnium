@@ -1,7 +1,7 @@
 # gl4dx12 HLSL 光影包格式 v1
 
-> **这不是 Iris/OptiFine 格式。** 着色器是 HLSL（SM 5.1），pass 链由 `shaderpacks/<包>/shaders/pipeline.json` 显式声明。
-> 真正的 Iris/OptiFine 包（GLSL `.fsh/.vsh` + 文件名约定）无法加载；HLSL 包缺少 `pipeline.json` 也会加载失败。
+> **主格式为 HLSL（SM 5.1）**，pass 链由 `shaderpacks/<包>/shaders/pipeline.json` 显式声明。
+> 对于缺少 `pipeline.json` 的 Iris/OptiFine GLSL 后处理包（`deferred*` / `composite*` / `final`），框架会自动启用实验性 **Iris/OptiFine GLSL→HLSL 桥接**（见 §10）。
 >
 > 本文对应实现（2026-10-18 核对）：
 > - `fabric/src/main/java/com/xgdt/dx12/shaderpack/ShaderPack.java` — 包结构与读取
@@ -36,7 +36,7 @@ MyPack.zip
 └── shaders/
     ├── shaders.properties     # 元数据 + option.* 设置项
     ├── pipeline.json          # pass 链（自定义格式）
-    └── **/*.hlsl              # 每个 pass 一个单文件 HLSL（不支持 #include）
+    └── **/*.hlsl              # HLSL 源码（支持 #include / #pragma once）
 ```
 
 - 加载器同时接受带 `shaders/` 前缀与不带前缀的写法：`"fragment": "shaders/composite/sky.hlsl"` 或 `"composite/sky.hlsl"` 都可以。
@@ -98,8 +98,8 @@ pass 字段：
 | `type` | `"composite"` | `composite`（HLSL 全屏 pass）、`compute`（HLSL 计算 pass）或 `raytrace`（内置光追） |
 | `vertex` | 内置 | 可选自定义顶点着色器路径（仅 composite） |
 | `fragment` | — | HLSL 源码路径：composite 为片元着色器（必填），compute 为计算着色器（必填） |
-| `inputs` | `[]` | 输入端点数组，按顺序绑定 `t0..tN-1` / `s0..sN-1`（compute 不读纹理，忽略） |
-| `output` | `"scene_color"` | 输出端点：`scene_color` 或 `fx:N`；**compute 强制为 null**（不产出图像） |
+| `inputs` | `[]` | 输入端点数组（`scene_color` / `scene_depth` / `history_color` / `fx:N` / `texture:NAME`），按顺序绑定 `t0..tN-1` / `s0..sN-1`（compute 也可作为纹理 SRV 绑定 `srvViews`） |
+| `output` | `"scene_color"` | 输出端点：`scene_color` 或 `fx:N`；compute 可选声明 `"fx:N"` 以绑定 `RWTexture2D` UAV（`uavViews`），缺省/null 表示仅写 SSBO |
 | `params` | `[0,0,0,0]` | 最多 4 个浮点，透传到该 pass 的 `PassParams`（compute 为 4 个 `b0` root constants） |
 | `buffers` | `[]` | SSBO 声明数组（见下），composite 与 compute 均可使用 |
 | `groups` | `[0,0,0]` | compute 的线程组数；全 0 = 按视口推导 `(w+63)/64, (h+63)/64, 1` |
@@ -134,7 +134,7 @@ pass 字段：
 - `composite` pass 是一次**全屏三角形 draw，整体覆盖输出**（无混合、无深度测试）。
 - `compute` pass 发起一次 `Dispatch`，**不产出图像、不改变“当前输出”**，只读写 `buffers[]` 声明的 SSBO。
 - 某 pass 编译失败时该帧链在其位置中止（错误见日志 `[shaderpack]` 前缀）。
-- 每帧最多 8 个 pass 拥有独立 uniform 槽位：**建议包内 pass 数 ≤ 8**（compute pass 也计在内）。
+- 每帧最多 **16** 个 pass 拥有独立 uniform 槽位（`UNIFORM_FRAMES = 4` × `UNIFORM_PASSES = 16`）。
 
 ## 6. pass 类型
 
@@ -153,10 +153,11 @@ pass 字段：
   cbuffer ComputeParams : register(b0) { float4 Params; };
   ```
 
-- 绑定：只读 SSBO 按 `buffers[]` 中 `access:"srv"` 的出现顺序占 `register(t0..)`；可读写 SSBO 按 `access:"uav"` 的出现顺序占 `register(u0..)`。**必须用 `StructuredBuffer<T>` / `RWStructuredBuffer<T>`，且 `T` 的字节数等于声明的 `stride`**。
-- UAV 只支持结构化 buffer；**不能写 `fx:N` 纹理**，compute 的 SRV 也**读不到任何纹理**。需要计算着色器结果参与画面时，写 SSBO，再由后续 composite pass 用 `access:"srv"` 读取。
+- 绑定：纹理 SRV（`inputs`）占 `t0..`，随后只读 SSBO（`access:"srv"`）续编 `t`；纹理 UAV（可选 `output:"fx:N"`）占 `u0`，随后可读写 SSBO（`access:"uav"`）续编 `u`。
+- 纹理输入支持 `scene_color` / `scene_depth` / `history_color` / `fx:N` / `texture:NAME`（`srvViews`）；纹理输出仅支持 `fx:N`（`uavViews`，自动带 `USAGE_UNORDERED_ACCESS`）。
+- SSBO 必须用 `StructuredBuffer<T>` / `RWStructuredBuffer<T>`，且 `T` 的字节数等于声明的 `stride`。
 - `groups` 全 ≤ 0 时按视口推导 `(width+63)/64, (height+63)/64, 1`；显式给出时以 `[x,y,z]` 直接 `Dispatch`。
-- `srv` + `uav` 总数为 0 时该 pass 打警告并跳过（不报错）。
+- `inputs` + `output` + `buffers` 绑定总数为 0 时该 pass 打警告并跳过（不报错）。
 - 访问已由 composite pass 声明过的同名 buffer 时，框架复用同一块 GPU buffer，数据可直接跨 pass 传递。
 
 ### raytrace（内置 DXR 光追，不需要 HLSL 文件）
@@ -210,10 +211,10 @@ cbuffer ShaderPackUniforms : register(b0)
 ## 8. 能力边界（写包前先知道）
 
 - **只有后处理**：没有 gbuffers / 几何阶段，拿不到法线、材质、方块 id；地形信息只能从深度反推。
-- **无自定义纹理输入**：除端点外不能带 `noisetex` 之类的图，噪声请程序化生成。
-- **无 `#include`**：每个 `.hlsl` 必须单文件自包含；跨 pass 共用代码只能复制。
-- **无阴影贴图 / 比较采样器**：精细阴影只能用 `raytrace` pass 或屏幕空间近似。
-- **有 compute / SSBO**：`type:"compute"` 发起 `Dispatch`，读写结构化 buffer（`buffers[]`，跨 pass 同名共享）。但 UAV **只能写结构化 buffer，不能写 `fx:N` 纹理**，compute 也读不到纹理；想在画面上用计算结果，请写 SSBO 再由 composite pass 读。
+- **支持 `#include` 与 `#pragma once`**：`HlslIncludePreprocessor` 在包内沙盒解析相对引号 `#include "..."`（最大深度 16、拒绝路径穿越与循环），并输出 `#line` 便于 FXC 精确定位。
+- **支持 `texture:NAME` 自定义纹理（2D/3D）**：在 `pipeline.json` 根级 `textures` 数组中声明 `{ name, path, format, width, height, depth, filter, wrap }`；`depth > 1` 创建 3D 体积纹理，支持 4 种静态采样器组合（linear/point × wrap/clamp，bindingType `7/3/1/4`）。
+- **compute 支持纹理 SRV/UAV**：`inputs` 通过 `srvViews` 绑定，`output: "fx:N"` 通过 `uavViews` 绑定，同时完全兼容 SSBO。
+- **Iris/OptiFine GLSL 后处理桥接**：缺少 `pipeline.json` 时，`IrisShaderPackLoader` / `IrisManifestBridge` 自动识别 `deferred*` / `composite*` / `final` 并经 `shaderc` + `spvc` 在内存转译为 HLSL SM 5.1（零额外磁盘 I/O）；`gbuffers_*` 与 `shadow*` pass 会被跳过并在日志汇总。
 - **无 gbuffers / 无运动矢量**：屏幕空间反射需自己从深度重建法线；运动模糊用 `ViewProj` / `PrevViewProj` / `PrevCameraPosition` 重投影（见 §7）。
 - 编译 / 运行错误看日志 `[shaderpack]` 前缀；编译错误给的行号是“注入头 + 你的文件”合并后的行号。
 
@@ -229,15 +230,15 @@ cbuffer ShaderPackUniforms : register(b0)
 |---|---|---|
 | 语言 / 编译 | HLSL，D3DCompile → DXBC（SM 5.1），入口 `main` | GLSL，`.fsh/.vsh/.glsl` |
 | pass 定义 | `pipeline.json` 显式声明输入 / 输出 | 文件名约定（`gbuffers_*` / `deferred*` / `composite*` / `final`） |
-| `#include` | 不支持，单文件自包含 | 支持 |
-| 纹理端点 | 仅 `scene_color` / `scene_depth` / `fx:N` | `colortex0-15` / `depthtex*` / `shadowtex*` / `noisetex` 等 |
+| `#include` | 支持（`HlslIncludePreprocessor`，相对路径 + `#pragma once`） | 支持 |
+| 纹理端点 | `scene_color` / `scene_depth` / `history_color` / `fx:N` / `texture:NAME`（2D/3D） | `colortex0-15` / `depthtex*` / `shadowtex*` / `noisetex` 等 |
 | 几何数据 | 无（纯后处理，深度反推） | gbuffers 全套（法线 / 材质 / 方块 id） |
-| 计算着色器 | `type:"compute"` + `buffers[]`（结构化 SSBO），不能写纹理 | compute 着色器 + image load/store |
+| 计算着色器 | `type:"compute"` + `buffers[]`（SSBO）+ `inputs`/`output:"fx:N"`（`srvViews`/`uavViews`） | compute 着色器 + image load/store |
 | 时域数据 | `history_color` 端点 + `PrevViewProj` / `PrevCameraPosition` 重投影 | `colortex` 历史缓冲 + 运动矢量 |
 | 阴影 | `raytrace` pass（DXR）或无 | 深度阴影贴图 |
 | uniform | 固定 `b0`（见 §7） | 大量自动 uniform + 自定义配置 |
 | 选项 | `shaders.properties` 的 `option.*` → `Options[]`（≤24，按序） | 同名风格（能力更丰富） |
-| 采样器 | 固定线性 + CLAMP，数量 = 输入数 | 可配置各向异性 / 比较等 |
+| 采样器 | 4 种静态采样器组合（linear/point × wrap/clamp） | 可配置各向异性 / 比较等 |
 
 ## 11. 参考
 

@@ -31,19 +31,20 @@ public final class AtlasAnimDispatcher {
     private static boolean nativeInitAttempted;
     private static boolean errorLogged;
     private static ByteBuffer updateBuf;
-    private static int[] srcASlots = new int[64];
-    private static int[] srcBSlots = new int[64];
-    private static int[] dstX = new int[64];
-    private static int[] dstY = new int[64];
-    private static int[] dstW = new int[64];
-    private static int[] dstH = new int[64];
-    private static int[] dstPad = new int[64];
-    private static int[] flags = new int[64];
-    private static float[] blends = new float[64];
-    private static int[] interpOrder = new int[64];
-    private static int[] stepOrder = new int[64];
+    static int[] srcASlots = new int[64];
+    static int[] srcBSlots = new int[64];
+    static int[] dstX = new int[64];
+    static int[] dstY = new int[64];
+    static int[] dstW = new int[64];
+    static int[] dstH = new int[64];
+    static int[] dstPad = new int[64];
+    static int[] flags = new int[64];
+    static float[] blends = new float[64];
+    static int[] interpOrder = new int[64];
+    static int[] stepOrder = new int[64];
     private static int[] mipLevelsScratch = new int[16];
     private static int[] mipCountsScratch = new int[16];
+    private static final AtlasAnimDirtyCollector COLLECTOR = new AtlasAnimDirtyCollector();
 
     private AtlasAnimDispatcher() {
     }
@@ -88,10 +89,12 @@ public final class AtlasAnimDispatcher {
         }
 
         try {
-            int outIdx = collectDirtyUpdates(cache, states, sprites, animFilter);
-            if (outIdx < 0) {
+            if (!AtlasAnimDirtyCollector.collect(cache, states, sprites, animFilter, COLLECTOR)) {
                 return false;
             }
+            int outIdx = COLLECTOR.outIdx;
+            lastInterpCount = COLLECTOR.interpCount;
+            lastStepCount = COLLECTOR.stepCount;
             if (outIdx == 0) {
                 return true;
             }
@@ -132,102 +135,6 @@ public final class AtlasAnimDispatcher {
             }
             return false;
         }
-    }
-
-    private static int collectDirtyUpdates(
-            AtlasAnimCache cache,
-            List<SpriteContents.AnimationState> states,
-            List<TextureAtlasSprite> sprites,
-            Predicate<Identifier> animFilter) {
-        int stateCount = states.size();
-        boolean initialized = false;
-        int outIdx = 0;
-        int interpCount = 0;
-        int stepCount = 0;
-
-        int[] cachedX = null, cachedY = null, cachedW = null, cachedH = null, cachedPad = null;
-        boolean[] cachedValid = null, cachedInterp = null;
-        Identifier[] cachedIds = null;
-        AtlasAnimFrameCache frameCache = cache.frameCache;
-        int[] frameOffsets = null, frameCounts = null, frameTimes = null;
-
-        // Single pass over states: lazily sync cache generation on first dirty sprite and
-        // partition interpolated vs step indices into reusable scratch arrays.
-        for (int i = 0; i < stateCount; i++) {
-            SpriteContents.AnimationState state = states.get(i);
-            if (state == null || !state.needsToDraw()) {
-                continue;
-            }
-            if (!initialized) {
-                initialized = true;
-                cache.syncCacheGeneration(Dx12GpuAnimTexNative.getCacheGeneration());
-                cache.ensureSpriteCache(sprites, states);
-                ensureScratchCapacity(stateCount);
-                cachedX = cache.spriteX;
-                cachedY = cache.spriteY;
-                cachedW = cache.spriteW;
-                cachedH = cache.spriteH;
-                cachedPad = cache.spritePad;
-                cachedValid = cache.spriteValid;
-                cachedInterp = cache.spriteInterp;
-                cachedIds = cache.spriteIds;
-                frameOffsets = frameCache.frameOffsets;
-                frameCounts = frameCache.frameCounts;
-                frameTimes = frameCache.frameTimes;
-            }
-            if (!cachedValid[i]) {
-                return -1;
-            }
-            if (animFilter != null && cachedIds[i] != null && !animFilter.test(cachedIds[i])) {
-                continue;
-            }
-            int frameCount = frameCounts[i];
-            if (frameCount == 0) {
-                continue;
-            }
-            int frameIdx = (int) AnimTexHandles.VH_STATE_FRAME.get(state);
-            int subFrame = (int) AnimTexHandles.VH_STATE_SUB_FRAME.get(state);
-            if (frameIdx < 0 || frameIdx >= frameCount) {
-                return -1;
-            }
-            int flatA = frameOffsets[i] + frameIdx;
-            int slotA = frameCache.resolveSlot(cache, state, flatA);
-            if (slotA < 0) {
-                return -1;
-            }
-
-            boolean isInterp = cachedInterp[i];
-            int slotB = slotA;
-            int flag = 0;
-            float blend = 0.0f;
-            if (isInterp) {
-                int nextIdx = (frameIdx + 1) < frameCount ? (frameIdx + 1) : 0;
-                slotB = frameCache.resolveSlot(cache, state, frameOffsets[i] + nextIdx);
-                if (slotB < 0) {
-                    return -1;
-                }
-                int curTime = frameTimes[flatA];
-                flag = 1;
-                blend = curTime > 0 ? Math.min(1.0f, Math.max(0.0f, (float) subFrame / (float) curTime)) : 0.0f;
-                interpOrder[interpCount++] = outIdx;
-            } else {
-                stepOrder[stepCount++] = outIdx;
-            }
-
-            srcASlots[outIdx] = slotA;
-            srcBSlots[outIdx] = slotB;
-            dstX[outIdx] = cachedX[i];
-            dstY[outIdx] = cachedY[i];
-            dstW[outIdx] = cachedW[i];
-            dstH[outIdx] = cachedH[i];
-            dstPad[outIdx] = cachedPad[i];
-            flags[outIdx] = flag;
-            blends[outIdx] = blend;
-            outIdx++;
-        }
-        lastInterpCount = interpCount;
-        lastStepCount = stepCount;
-        return outIdx;
     }
 
     private static int lastInterpCount;
@@ -321,7 +228,7 @@ public final class AtlasAnimDispatcher {
         }
     }
 
-    private static void ensureScratchCapacity(int count) {
+    static void ensureScratchCapacity(int count) {
         if (srcASlots.length < count) {
             int newCap = Math.max(count, srcASlots.length * 2);
             srcASlots = new int[newCap];

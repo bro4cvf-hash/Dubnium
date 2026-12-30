@@ -22,11 +22,13 @@ public final class GpuEntityManager {
     private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12");
     public static final int PASS_SOLID = GpuEntityPassRouter.PASS_SOLID, PASS_CUTOUT = GpuEntityPassRouter.PASS_CUTOUT,
         PASS_TRANSLUCENT = GpuEntityPassRouter.PASS_TRANSLUCENT, PASS_GLINT = GpuEntityPassRouter.PASS_GLINT,
-        PASS_DECAL = GpuEntityPassRouter.PASS_DECAL, PASS_CUTOUT_CULL = GpuEntityPassRouter.PASS_CUTOUT_CULL, PASS_COUNT = GpuEntityPassRouter.PASS_COUNT;
+        PASS_DECAL = GpuEntityPassRouter.PASS_DECAL, PASS_CUTOUT_CULL = GpuEntityPassRouter.PASS_CUTOUT_CULL,
+        PASS_OUTLINE_NO_CULL = GpuEntityPassRouter.PASS_OUTLINE_NO_CULL, PASS_COUNT = GpuEntityPassRouter.PASS_COUNT;
     public static final int FLAG_CUTOUT_DISCARD = GpuEntityPassRouter.FLAG_CUTOUT_DISCARD, FLAG_NO_BACKFACE_CULL = GpuEntityPassRouter.FLAG_NO_BACKFACE_CULL,
         FLAG_EMISSIVE = GpuEntityPassRouter.FLAG_EMISSIVE, FLAG_TRANSLUCENT = GpuEntityPassRouter.FLAG_TRANSLUCENT;
     public static final int FLAG_SPRITE_UV = GpuEntityPassRouter.FLAG_SPRITE_UV, FLAG_DEPTH_BIAS = GpuEntityPassRouter.FLAG_DEPTH_BIAS,
-        FLAG_GLINT = GpuEntityPassRouter.FLAG_GLINT, FLAG_ARMOR_GLINT = GpuEntityPassRouter.FLAG_ARMOR_GLINT;
+        FLAG_GLINT = GpuEntityPassRouter.FLAG_GLINT, FLAG_ARMOR_GLINT = GpuEntityPassRouter.FLAG_ARMOR_GLINT,
+        FLAG_OUTLINE = GpuEntityPassRouter.FLAG_OUTLINE;
     public static final int FRAME_FLAG_FLIP_Y = 1, FRAME_FLAG_REVERSE_Z = 1 << 1, FRAME_FLAG_ENABLE_FOG = 1 << 2;
     public static final int PART_INSTANCE_BYTES = 64;
     public static final int SHADOW_INSTANCE_BYTES = 80;
@@ -331,6 +333,7 @@ public final class GpuEntityManager {
     public int getTranslucentCount() { return this.buffers.passCounts[PASS_TRANSLUCENT]; }
     public int getGlintCount() { return this.buffers.passCounts[PASS_GLINT]; }
     public int getDecalCount() { return this.buffers.passCounts[PASS_DECAL]; }
+    public int getOutlineCount() { return this.buffers.passCounts[PASS_OUTLINE_NO_CULL]; }
     public int getShadowCount() { return this.buffers.shadowCount; }
     public int getLastSolidDrawn() { return this.lastSolidDrawn; }
     public int getLastCutoutDrawn() { return this.lastCutoutDrawn; }

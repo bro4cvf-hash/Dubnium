@@ -14,7 +14,9 @@ import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12RenderProf;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
+import com.xgdt.dx12.dx12.IrisGbufferRuntime;
 import com.xgdt.dx12.terrain.GpuTerrainConfig;
+import com.xgdt.dx12.terrain.GpuTerrainFogState;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import com.xgdt.dx12.terrain.mixinhelp.GpuTerrainPrePass;
 import java.lang.invoke.MethodHandles;
@@ -72,8 +74,13 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             return;
         }
         final boolean isTranslucent = (group == ChunkSectionLayerGroup.TRANSLUCENT);
-        if (isTranslucent && !GpuTerrainConfig.shouldUseGpuWater()) {
-            return;
+        if (isTranslucent) {
+            if (IrisGbufferRuntime.isActive()) {
+                IrisGbufferRuntime.onBeforeTranslucent();
+            }
+            if (!GpuTerrainConfig.shouldUseGpuWater()) {
+                return;
+            }
         }
         try {
             GpuTerrainManager mgr = GpuTerrainManager.getInstance();
@@ -194,6 +201,7 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
             // Coalesce shared draw-heap bind and pending entity/item uploads outside the RP.
             // Skip redundant terrain flush (already flushed in beginPrepareFrame()) and pass
             // depth=0/maxSections=0 so flushAndCull() sets frame uniforms before Hi-Z and cull.
+            float fogEnd = GpuTerrainFogState.isFogCullAllowed() ? GpuTerrainFogState.getEffectiveFogEnd() : 0.0f;
             Dx12StickyPass.flushIfOpen(encoder);
             Dx12FrameGraph.runPrologueIfNeeded(encoder, 0L, 0, 0, 0, false);
             boolean culled = mgr.flushAndCull(
@@ -202,7 +210,7 @@ public class ChunkSectionsToRenderGpuTerrainMixin {
                     camPos.x, camPos.y, camPos.z,
                     nearPlane, farPlane,
                     0.0f, 0.0f, 0.0f, 0.0f,
-                    0.0f, 0.0f,
+                    0.0f, fogEnd,
                     depthHandle,
                     false,
                     rt.width, rt.height);

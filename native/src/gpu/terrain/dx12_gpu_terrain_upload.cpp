@@ -269,6 +269,7 @@ bool setFrameUniforms(CommandContext* ctx, const GpuFrameUniforms& uniforms) {
     gState.frameUniformActiveOffset[slot] = byteOff;
     std::memcpy(gState.frameUniformPtr[slot] + byteOff, &uniforms, sizeof(GpuFrameUniforms));
     std::memcpy(&gState.lastFrameFlags, &uniforms.flags, sizeof(uint32_t));
+    gState.lastFrameFogEnd = uniforms.fogEnd;
     std::memcpy(gState.lastFrameViewProj, uniforms.viewProj, sizeof(gState.lastFrameViewProj));
     gState.lastFrameCamSecX = uniforms.camSecX;
     gState.lastFrameCamSecY = uniforms.camSecY;

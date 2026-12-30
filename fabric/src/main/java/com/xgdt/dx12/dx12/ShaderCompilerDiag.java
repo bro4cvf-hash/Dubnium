@@ -143,29 +143,9 @@ final class ShaderCompilerDiag {
             System.err.println("[dx12-java] [DIAG] " + pipelineLocation
                 + " frag forced gray=" + DIAG_GRAY + " (terrain only, via " + DIAG_GRAY_SRC + ")");
         }
-        // Fix LIGHTMAP-VFLIP（正式修复，替代已确认的 lmflip 探针）：16×16 readback 证明
-        // 光贴图内容亮暗渐变正确，但 sky=15 亮行写在与 terrain 采样端相反的一侧，导致白天
-        // 方块采样到暗行（lightmapviz 实测 ≈26-46、whitelight 探针可恢复明亮、uv2viz 证明
-        // UV2 无误）。根因同 P28/P31：GL bottom-up 约定在 D3D12 无自动翻转，而本 pass 无
-        // 深度附件被 P31 的 flipY 判定（usage=13 且带深度）排除。修复：在 lightmap 更新 pass
-        // 的 frag_main 入口把 texCoord.y 镜像（sky 轴整体反转），与 terrain 采样方位对齐；
-        // 探针实测白天地形恢复明亮。用 !flipY 排除潜在 P31 变体的重复注入。
-        if (pipelineLocation.contains("lightmap") && !flipY) {
-            String needle = "void frag_main()\n{";
-            String repl = needle + "\n    texCoord.y = 1.0f - texCoord.y;";
-            if (fragmentHlsl.contains(needle)) {
-                fragmentHlsl = fragmentHlsl.replace(needle, repl);
-                if (Dx12Native.LOG_VERBOSE) {
-                    System.err.println("[dx12-java] [FIX] " + pipelineLocation
-                        + " lightmap frag texCoord.y mirrored (LIGHTMAP-VFLIP)");
-                    System.err.flush();
-                }
-            } else if (Dx12Native.LOG_VERBOSE) {
-                System.err.println("[dx12-java] [FIX] WARN: frag_main needle not found for "
-                    + pipelineLocation);
-                System.err.flush();
-            }
-        }
+        // Note: LIGHTMAP-VFLIP is now handled at the root cause in
+        // Dx12ShaderCompiler.flipScreenQuadTexCoordY() for core/screenquad.vsh
+        // (which also fixes entity_outline, entity_outline_blit, blit_depth, etc.).
         // 白光照探针：只把 Lightmap 更新 pass 的输出白化（fragment=1.0），使 terrain 随后
         // 采样到的光照项恒为 1.0；地形管线本身不注入，保留真实纹理与基色做对比。
         // 注意顺序：先查 gray/white/green 全覆盖诊断未开启（否则冲突），此处只处理含

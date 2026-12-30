@@ -56,7 +56,7 @@ inline constexpr D3D12_RESOURCE_STATES kIndexArenaReadState =
     D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE |
     D3D12_RESOURCE_STATE_INDEX_BUFFER;
 
-inline constexpr int kPassCount = 6;
+inline constexpr int kPassCount = 7;
 inline constexpr uint32_t kShadowQuadIndexCount = 6;
 inline constexpr uint32_t kPullCubeIndices      = 36;
 inline constexpr uint32_t kPullMed0Indices      = 64;
@@ -192,7 +192,7 @@ struct State {
     UINT maxSkinSlots = kBindlessSkinCount;  // 4096 on Tier 2+, 128 on Tier 1
     ComPtr<ID3D12RootSignature> rootSig;
     ComPtr<ID3D12CommandSignature> cmdSig;
-    // [pass: 0=opaque, 1=noCull, 2=translucent, 3=glintAdditive, 4=decal, 5=cutoutCull][hasDepth: 0/1][reverseZ: 0/1]
+    // [pass: 0=opaque, 1=noCull, 2=translucent, 3=glintAdditive, 4=decal, 5=cutoutCull, 6=outlineNoCull][hasDepth: 0/1][reverseZ: 0/1]
     ComPtr<ID3D12PipelineState> entityPso[kPassCount][2][2];
     ComPtr<ID3D12PipelineState> entityPullPso[kPassCount][2][2];
     // [hasDepth: 0/1][reverseZ: 0/1]

@@ -40,7 +40,8 @@ bool buildGraphicsRootSignature(const PipelineDesc& desc, std::string& outRsKey,
         r.BaseShaderRegister = b.reg;
         r.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
         srvRanges.push_back(r);
-        if (b.type == 1 || b.type == 3 || b.type == 4 || b.type == 7) {
+        if (b.type == 1 || b.type == 3 || b.type == 4 || b.type == 7
+            || b.type == 8 || b.type == 9 || b.type == 10) {
             D3D12_STATIC_SAMPLER_DESC s{};
             // type=1：原版渲染路径（point + WRAP），对齐 MC 默认采样器；
             // type=3：光影包后处理（linear + CLAMP），供全屏 pass 采样输入纹理；
@@ -52,31 +53,45 @@ bool buildGraphicsRootSignature(const PipelineDesc& desc, std::string& outRsKey,
             //         mip 仍线性过渡；覆盖遮罩 t1 也走这个采样器，但它的采样点正好
             //         落在像素中心，linear 与 point 结果一致，不影响 0/1 判定。
             // type=7：光影包 3D 噪声卷（linear + WRAP），对应 .mcmeta 的 clamp=false。
-            s.Filter = (b.type == 3 || b.type == 7)
-                ? D3D12_FILTER_MIN_MAG_MIP_LINEAR
-                : (b.type == 4 ? D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR
-                               : D3D12_FILTER_MIN_MAG_MIP_POINT);
-            if (b.type == 3 || b.type == 4) {
-                s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-                s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-                s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-            } else {
-                // 地址模式用 WRAP 对齐 MC 的默认采样器（AbstractTexture 为 REPEAT/REPEAT）。
-                // 此前用 CLAMP 会让任何 UV 超出 [0,1] 的纹理采样退化到边缘像素：天气粒子
-                // (rain/snow) 的 v = y*0.25 + offset 可达 16~40，被 CLAMP 后整根雨柱都取
-                // 边缘行 → 渲染成贯穿屏幕的实心竖条（BUG：雨一条一条）。改为 WRAP 后 v 正常
-                // 平铺，恢复短虚线雨滴。对 UV 已在 [0,1] 内的纹理（图集/字体/lightmap）
-                // WRAP 与 CLAMP 等价，无副作用。
-                s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-                s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-                s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
-            }
+            // type=8：shadow 线性比较采样器（COMPARISON_LINEAR + BORDER_WHITE + LESS_EQUAL）；
+            // type=9：shadow 最近邻比较采样器（COMPARISON_POINT + BORDER_WHITE + LESS_EQUAL）；
+            // type=10：depth/GBuffer 最近邻采样器（POINT + CLAMP）。
             s.MipLODBias = 0.0f;
             s.MaxAnisotropy = 1;
             s.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
             s.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_BLACK;
             s.MinLOD = 0.0f;
             s.MaxLOD = D3D12_FLOAT32_MAX;
+            if (b.type == 8 || b.type == 9) {
+                s.Filter = (b.type == 8)
+                    ? D3D12_FILTER_COMPARISON_MIN_MAG_MIP_LINEAR
+                    : D3D12_FILTER_COMPARISON_MIN_MAG_MIP_POINT;
+                s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+                s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+                s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_BORDER;
+                s.ComparisonFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+                s.BorderColor = D3D12_STATIC_BORDER_COLOR_OPAQUE_WHITE;
+            } else {
+                s.Filter = (b.type == 3 || b.type == 7)
+                    ? D3D12_FILTER_MIN_MAG_MIP_LINEAR
+                    : (b.type == 4 ? D3D12_FILTER_MIN_LINEAR_MAG_POINT_MIP_LINEAR
+                                   : D3D12_FILTER_MIN_MAG_MIP_POINT);
+                if (b.type == 3 || b.type == 4 || b.type == 10) {
+                    s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                    s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                    s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+                } else {
+                    // 地址模式用 WRAP 对齐 MC 的默认采样器（AbstractTexture 为 REPEAT/REPEAT）。
+                    // 此前用 CLAMP 会让任何 UV 超出 [0,1] 的纹理采样退化到边缘像素：天气粒子
+                    // (rain/snow) 的 v = y*0.25 + offset 可达 16~40，被 CLAMP 后整根雨柱都取
+                    // 边缘行 → 渲染成贯穿屏幕的实心竖条（BUG：雨一条一条）。改为 WRAP 后 v 正常
+                    // 平铺，恢复短虚线雨滴。对 UV 已在 [0,1] 内的纹理（图集/字体/lightmap）
+                    // WRAP 与 CLAMP 等价，无副作用。
+                    s.AddressU = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+                    s.AddressV = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+                    s.AddressW = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
+                }
+            }
             s.ShaderRegister = b.reg;
             s.RegisterSpace = 0;
             // Keep ALL visibility: PipelineDesc::Binding has no stage mask, and MC 26.2

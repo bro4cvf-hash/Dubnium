@@ -68,6 +68,10 @@ void main(uint3 dtid : SV_DispatchThreadID, uint gtid : SV_GroupIndex) {
             }
         }
 
+        if (visible && isOccludedFog(bMin, bMax, flags)) {
+            visible = false;
+        }
+
 #ifndef TRANSLUCENT_ONLY
         if (visible && isOccludedHiZ(bMin, bMax, flags)) {
             visible = false;

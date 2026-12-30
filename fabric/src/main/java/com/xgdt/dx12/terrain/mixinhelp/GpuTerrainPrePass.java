@@ -7,6 +7,7 @@ import com.xgdt.dx12.dx12.Dx12Device;
 import com.xgdt.dx12.dx12.Dx12FrameGraph;
 import com.xgdt.dx12.dx12.Dx12GpuTexture;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
+import com.xgdt.dx12.terrain.GpuTerrainFogState;
 import com.xgdt.dx12.terrain.GpuTerrainManager;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
@@ -95,6 +96,7 @@ public final class GpuTerrainPrePass {
                 farPlane = proj.zFar();
             }
 
+            float fogEnd = GpuTerrainFogState.isFogCullAllowed() ? GpuTerrainFogState.getEffectiveFogEnd() : 0.0f;
             Dx12StickyPass.flushIfOpen(encoder);
             Dx12FrameGraph.runPrologueIfNeeded(encoder, 0L, 0, 0, 0, false);
             culledThisFrame = mgr.flushAndCull(
@@ -103,7 +105,7 @@ public final class GpuTerrainPrePass {
                     camPos.x, camPos.y, camPos.z,
                     nearPlane, farPlane,
                     0.0f, 0.0f, 0.0f, 0.0f,
-                    0.0f, 0.0f,
+                    0.0f, fogEnd,
                     depthHandle,
                     false,
                     rt.width, rt.height,

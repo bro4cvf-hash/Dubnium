@@ -51,9 +51,10 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
     auto entOpaquePs = compileShader(entShaderSrc.c_str(), "PSMainOpaque", "ps_5_1", "gpu_entities_opaque_ps", entDefines);
     auto entCutoutPs = compileShader(entShaderSrc.c_str(), "PSMainCutout", "ps_5_1", "gpu_entities_cutout_ps", entDefines);
     auto entGlintPs = compileShader(entShaderSrc.c_str(), "PSGlintMain", "ps_5_1", "gpu_entities_glint_ps", entDefines);
+    auto entOutlinePs = compileShader(entShaderSrc.c_str(), "PSOutlineMain", "ps_5_1", "gpu_entities_outline_ps", entDefines);
     auto shdVs = compileShader(kShadowShaderSrc, "VSMain", "vs_5_1", "gpu_shadows_vs");
     auto shdPs = compileShader(kShadowShaderSrc, "PSMain", "ps_5_1", "gpu_shadows_ps");
-    if (!entVs || !entPullVs || !entOpaquePs || !entCutoutPs || !entGlintPs || !shdVs || !shdPs) return false;
+    if (!entVs || !entPullVs || !entOpaquePs || !entCutoutPs || !entGlintPs || !entOutlinePs || !shdVs || !shdPs) return false;
 
     D3D12_INPUT_ELEMENT_DESC entLayout[] = {
         { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0,  0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -67,7 +68,8 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 D3D12_GRAPHICS_PIPELINE_STATE_DESC gpsd{};
                 gpsd.pRootSignature = gState.rootSig.Get();
                 gpsd.VS = { entVs->GetBufferPointer(), entVs->GetBufferSize() };
-                ID3DBlob* psBlob = (pass == kPassGlintAdditive) ? entGlintPs.Get()
+                ID3DBlob* psBlob = (pass == kPassOutlineNoCull) ? entOutlinePs.Get()
+                    : (pass == kPassGlintAdditive) ? entGlintPs.Get()
                     : (pass == kPassOpaque) ? entOpaquePs.Get()
                     : entCutoutPs.Get();
                 gpsd.PS = { psBlob->GetBufferPointer(), psBlob->GetBufferSize() };
@@ -196,7 +198,7 @@ bool createRootSigAndPipelines(ID3D12Device* dev) {
                 gpsd.DepthStencilState.DepthEnable = FALSE;
             }
 
-            const char* shdRsId = isTier1 ? "gpu_entities_shadow_v3_t1" : "gpu_entities_shadow_v3";
+            const char* shdRsId = isTier1 ? "gpu_entities_shadow_v4_t1" : "gpu_entities_shadow_v4";
             const size_t shdRsIdLen = std::strlen(shdRsId);
             const uint32_t shdVariant = (isTier1 ? 0x10u : 0u) | static_cast<uint32_t>((hasDepth << 1) | revZ);
             const psocache::Key128 shdKey = psocache::computeGraphicsPsoKey(

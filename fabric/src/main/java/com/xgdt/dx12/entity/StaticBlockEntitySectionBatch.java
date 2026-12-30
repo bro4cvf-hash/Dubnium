@@ -85,7 +85,7 @@ final class StaticBlockEntitySectionBatch {
             unregisterNativeIfNeeded();
             return false;
         }
-        if (GpuBeConfig.ENABLED && mgr.isBeEngineReady() && tryUploadBeEngine(mgr)) {
+        if (GpuBeConfig.shouldUseGpuBe() && mgr.isBeEngineReady() && tryUploadBeEngine(mgr)) {
             return true;
         }
         unregisterNativeIfNeeded();

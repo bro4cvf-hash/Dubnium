@@ -113,7 +113,7 @@ public class Dx12ShaderCompileTest {
         // "no open command list"，而不是 UnsatisfiedLinkError/参数错位崩溃。
         String err = Dx12Native.dx12DispatchCompute(0L, handle, new int[constCount],
             new long[2], new int[2], new int[2], new int[2], new long[2],
-            new long[5], new int[5], new int[5], new int[5], 1, 1, 1);
+            new long[5], new int[5], new int[5], new int[5], new long[5], 1, 1, 1);
         System.out.println("[lod-cull] dispatch err=" + err);
         assertNotNull(err, "dispatch with ctx=0 must return an error string");
         Dx12Native.dx12DestroyComputePipeline(handle);

@@ -103,6 +103,8 @@
   "options.gl4dx12.texture_tick_defer.tooltip": "当动态精灵当前不可见时推迟其图集帧更新。",
   "options.gl4dx12.animated_sprite_order": "动态精灵连续排序",
   "options.gl4dx12.animated_sprite_order.tooltip": "将动态精灵连续排列，提升图集上传时的缓存局部性。",
+  "options.gl4dx12.animate_only_visible": "仅更新可见动态精灵",
+  "options.gl4dx12.animate_only_visible.tooltip": "跳过未在已加载地形、流体、物品、方块实体或活跃粒子中使用的方块动态精灵上传。",
   "options.gl4dx12.client_light_budget": "客户端光照更新预算",
   "options.gl4dx12.client_light_budget.tooltip": "将繁重的客户端光照引擎更新分摊到多帧，保护 1% Low 帧率。",
   "options.gl4dx12.occlusion_profit_gate": "遮挡查询收益门控",

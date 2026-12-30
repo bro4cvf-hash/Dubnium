@@ -206,7 +206,7 @@ public final class LodVoxelCull {
         }
         String failure = Dx12Native.dx12DispatchCompute(ctx, this.voxelCullPipeline, c,
             srv, srvOffsets, srvCounts, srvStrides, null,
-            uav, uavOffsets, uavCounts, uavStrides, groups, 1, 1);
+            uav, uavOffsets, uavCounts, uavStrides, null, groups, 1, 1);
         if (failure != null) {
             LOGGER.error("[lod] GPU 剔除 dispatch 失败（模式 {}），回退 CPU 筛选：{}", mode, failure);
             this.voxelCullFailed = true;
@@ -268,7 +268,7 @@ public final class LodVoxelCull {
             new long[]{0L}, new int[]{0}, new int[]{0}, new int[]{0},
             new long[]{depthView.handle()},
             new long[]{this.hzbGridBuffer.handle()},
-            new int[]{0}, new int[]{grid * grid}, new int[]{4},
+            new int[]{0}, new int[]{grid * grid}, new int[]{4}, null,
             groups, groups, 1);
         if (failure != null) {
             LOGGER.error("[lod] HZB 深度网格 dispatch 失败，回退纯视锥剔除：{}", failure);

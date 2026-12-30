@@ -156,6 +156,10 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
         boolean deferredSky = !this.flipY && SkyFarPlane.isSkyPassActive()
             && SkyFarPlane.isSkyPipelineLocation(compiled.name());
         long handle = compiled.getOrCompileVariant(this.flipY, deferredSky);
+        if (IrisGbufferRuntime.isActive() && !this.flipY && this.hasDepth) {
+            long override = IrisGbufferRuntime.resolveOverridePipeline(compiled, this.ctx, null);
+            if (override != 0L) handle = override;
+        }
         if (handle == 0L) throw new IllegalStateException("Pipeline " + compiled.name() + " variant handle is 0");
         Dx12CompiledRenderPipeline previous = this.pipeline;
         this.pipeline = compiled;
@@ -201,6 +205,9 @@ public class Dx12RenderPassBackend implements RenderPassBackend {
     public void setUniform(String name, GpuBuffer value) { this.usingIndexBindings = false; this.bindings.setUniform(name, value); }
     public void setUniform(String name, GpuBufferSlice value) { this.usingIndexBindings = false; this.bindings.setUniform(name, value); }
     void pushDescriptors() {
+        if (IrisGbufferRuntime.hasActiveOverride() && IrisGbufferRuntime.pushOverrideDescriptorsIfActive(
+            this.ctx, this.encoder, this.pipeline, this.activePsoHandle,
+            this.bindings, this.usingIndexBindings, this.indexBindings)) return;
         if (this.usingIndexBindings || this.indexBindings.isDirty()) {
             this.indexBindings.pushDescriptors(this.ctx, this.encoder, this.pipeline, this.activePsoHandle);
         } else {

@@ -87,6 +87,7 @@ static const uint kFlagReverseZ = 16u;
 static const uint kFlagRGSS = 32u;
 static const uint kFlagChunkFadeIn = 64u;
 static const uint kFlagGraphCull = 128u;
+static const uint kFlagEnableFogCull = 1u << 8;
 
 // ---------------------------------------------------------------------------
 // AS -> MS payload: 392 bytes (32 sections per AS warp, zero silent truncation!)
@@ -113,6 +114,14 @@ struct MSOut {
     float viewDist : TEXCOORD2;
     nointerpolation float fadeFactor : TEXCOORD3;
 };
+
+bool isOccludedFog(float3 bMin, float3 bMax, uint flags) {
+    if ((flags & kFlagEnableFogCull) == 0u || fogEnd <= 0.0) return false;
+    float3 closest = clamp(float3(0.0, 0.0, 0.0), bMin, bMax);
+    float safeEnd = fogEnd + 16.0;
+    float cylDistSq = max(dot(closest.xz, closest.xz), closest.y * closest.y);
+    return cylDistSq > safeEnd * safeEnd;
+}
 
 bool isOccludedHiZ(float3 bMin, float3 bMax, uint flags) {
     if ((flags & (kFlagHizValid | kFlagEnableHiZ))

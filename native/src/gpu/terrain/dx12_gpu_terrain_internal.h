@@ -71,6 +71,7 @@ struct TerrainState {
     uint64_t lastSortTransRev = UINT64_MAX;
     uint32_t lastSortSectionCount = 0;
     uint32_t lastSortFlags = 0;
+    float lastCullFogEnd = 0.0f;
     float lastSortViewProj[16] = {};
     bool lastSortCamValid = false;
     int32_t lastSortPosSec[3] = {};
@@ -125,6 +126,7 @@ struct TerrainState {
     float lastFrameCamFracZ = 0.0f;
     bool hasLastFrameCamera = false;
     uint32_t lastFrameFlags = 0;
+    float lastFrameFogEnd = 0.0f;
 
     // Tracked states for our internal DEFAULT buffers (reset on new command list)
     CommandContext* lastCmdCtx = nullptr;

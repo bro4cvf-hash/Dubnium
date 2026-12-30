@@ -215,6 +215,37 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
     }
     for (int i = 0; i < uavCount; ++i) {
         const ComputeBinding& b = uavs[i];
+        D3D12_CPU_DESCRIPTOR_HANDLE dst = cpu;
+        dst.ptr += (SIZE_T)(srvCount + i) * pipeline->inc;
+        if (b.view) {
+            if (b.view->kind != Dx12Object::Kind::TextureView
+                || !b.view->sourceTexture || !b.view->sourceTexture->resource) {
+                err = "dispatchCompute: invalid texture uav binding"; return false;
+            }
+            Dx12Object* tex = b.view->sourceTexture;
+            const bool hasUavFlag = tex->isUav
+                || (tex->resource->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
+            if (!hasUavFlag) {
+                dbgLogInfo("dispatchCompute: texture uav missing ALLOW_UNORDERED_ACCESS handle=%p usage=0x%x fmt=%d",
+                    (void*)tex, tex->usage, (int)tex->dxgiFormat);
+                err = "dispatchCompute: texture uav missing ALLOW_UNORDERED_ACCESS"; return false;
+            }
+            if (tex->heapType == D3D12_HEAP_TYPE_DEFAULT) {
+                transitionTextureTo(ctx, tex, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+            }
+            DXGI_FORMAT uavFmt = tex->dxgiFormat;
+            if (uavFmt == DXGI_FORMAT_UNKNOWN) {
+                uavFmt = tex->resource->GetDesc().Format;
+            }
+            D3D12_UNORDERED_ACCESS_VIEW_DESC ud{};
+            ud.Format = uavFmt;
+            ud.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+            ud.Texture2D.MipSlice = (b.offset > 0 && b.offset < (long long)std::max<UINT16>(1, tex->texMipLevels))
+                ? (UINT)b.offset : 0;
+            ud.Texture2D.PlaneSlice = 0;
+            gCtx.device->CreateUnorderedAccessView(tex->resource.Get(), nullptr, &ud, dst);
+            continue;
+        }
         if (!b.buffer || !b.buffer->resource || b.count <= 0 || b.stride <= 0) {
             err = "dispatchCompute: invalid uav binding"; return false;
         }
@@ -227,8 +258,6 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
         ud.Buffer.StructureByteStride = (UINT)b.stride;
         ud.Buffer.CounterOffsetInBytes = 0;
         ud.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_NONE;
-        D3D12_CPU_DESCRIPTOR_HANDLE dst = cpu;
-        dst.ptr += (SIZE_T)(srvCount + i) * pipeline->inc;
         gCtx.device->CreateUnorderedAccessView(b.buffer->resource.Get(), nullptr, &ud, dst);
     }
 
@@ -250,7 +279,13 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
     D3D12_RESOURCE_BARRIER uavBarriers[64];
     UINT uavBarrierCount = 0;
     for (int i = 0; i < uavCount; ++i) {
-        if (!uavs[i].buffer || !uavs[i].buffer->resource) continue;
+        ID3D12Resource* res = nullptr;
+        if (uavs[i].view && uavs[i].view->sourceTexture && uavs[i].view->sourceTexture->resource) {
+            res = uavs[i].view->sourceTexture->resource.Get();
+        } else if (uavs[i].buffer && uavs[i].buffer->resource) {
+            res = uavs[i].buffer->resource.Get();
+        }
+        if (!res) continue;
         if (uavBarrierCount == 64) {
             ctx->commandList->ResourceBarrier(uavBarrierCount, uavBarriers);
             uavBarrierCount = 0;
@@ -258,7 +293,7 @@ bool dispatchCompute(CommandContext* ctx, Dx12ComputePipeline* pipeline,
         D3D12_RESOURCE_BARRIER& ub = uavBarriers[uavBarrierCount++];
         ub.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
         ub.Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE;
-        ub.UAV.pResource = uavs[i].buffer->resource.Get();
+        ub.UAV.pResource = res;
     }
     if (uavBarrierCount > 0) {
         ctx->commandList->ResourceBarrier(uavBarrierCount, uavBarriers);

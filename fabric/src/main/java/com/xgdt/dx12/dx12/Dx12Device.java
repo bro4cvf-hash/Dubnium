@@ -210,6 +210,9 @@ public class Dx12Device implements GpuDeviceBackend {
             int pushConstantSlot = info.pushConstantsSize() > 0 ? info.uniforms().size() : -1;
             String rawVertHlsl = IntermediaryShaderHlsl.spvToHlsl(
                 vertShader.name(), vsMod.spv(), vsInputs, true, pushConstantSlot);
+            if (Dx12ShaderCompiler.isScreenQuadVertexShader(vertShader.name())) {
+                rawVertHlsl = Dx12ShaderCompiler.flipScreenQuadTexCoordY(rawVertHlsl);
+            }
             String rawFragHlsl = IntermediaryShaderHlsl.spvToHlsl(
                 fragShader.name(), psMod.spv(), List.of(), false, pushConstantSlot);
             List<String> semanticNames = buildSemanticNames(vsInputs, info.attribBindings().size());

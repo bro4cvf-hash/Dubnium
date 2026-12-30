@@ -134,6 +134,7 @@ public final class RenderTypeMetaCache {
         int flags;
         boolean isEmissive = false;
         boolean isGlint = false;
+        boolean isOutline = false;
         RenderPipeline pipeline = (RenderPipeline) RS_PIPELINE.get(setup);
         if (pipeline == RenderPipelines.ENTITY_SOLID) {
             flags = 0;
@@ -180,6 +181,9 @@ public final class RenderTypeMetaCache {
             } else {
                 return skip(SKIP_GLINT_TRANSFORM);
             }
+        } else if (pipeline == RenderPipelines.OUTLINE_NO_CULL) {
+            isOutline = true;
+            flags = GpuEntityManager.FLAG_OUTLINE | GpuEntityManager.FLAG_NO_BACKFACE_CULL;
         } else {
             // MC 26.3 ENTITY_SOLID_Z_OFFSET_FORWARD, ENTITY_CUTOUT_Z_OFFSET, and ARMOR_DECAL_CUTOUT_NO_CULL
             // stay on vanilla fallback until dedicated bias/EQUAL-depth-no-blend PSOs are added.
@@ -194,7 +198,7 @@ public final class RenderTypeMetaCache {
                 return skip(SKIP_TEX_OR_LAYER_TRANSFORM);
             }
         }
-        if (!isEmissive && !isGlint
+        if (!isEmissive && !isGlint && !isOutline
                 && (!((boolean) RS_USE_LIGHTMAP.get(setup))
                         || !((boolean) RS_USE_OVERLAY.get(setup)))) {
             return skip(SKIP_MISSING_LM_OR_OV);

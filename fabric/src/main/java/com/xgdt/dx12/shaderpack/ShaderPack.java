@@ -1,8 +1,11 @@
 package com.xgdt.dx12.shaderpack;
 
+import com.xgdt.dx12.shaderpack.iris.IrisPackData;
+import com.xgdt.dx12.shaderpack.iris.IrisShaderPackLoader;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -43,15 +46,20 @@ public final class ShaderPack implements Closeable {
     private final ZipFile zip;
     private final Map<String, String> properties;
     private final ShaderPackManifest manifest;
+    private final Map<String, String> virtualFiles;
+    private final IrisPackData irisData;
 
     private ShaderPack(Path path, String id, String displayName, ZipFile zip,
-                       Map<String, String> properties, ShaderPackManifest manifest) {
+                       Map<String, String> properties, ShaderPackManifest manifest,
+                       Map<String, String> virtualFiles, IrisPackData irisData) {
         this.path = path;
         this.id = id;
         this.displayName = displayName;
         this.zip = zip;
         this.properties = properties;
         this.manifest = manifest;
+        this.virtualFiles = virtualFiles;
+        this.irisData = irisData;
     }
 
     public static ShaderPack open(Path path) throws IOException {
@@ -70,12 +78,20 @@ public final class ShaderPack implements Closeable {
                 name = baseId;
             }
             String manifestText = readTextStatic(path, zip, "pipeline.json");
-            ShaderPackManifest manifest = ShaderPackManifest.parse(manifestText);
-            // 必须保留声明顺序：uniform 里 option 值按 shaders.properties 的书写顺序
-            // 填入 Options[]，Map.copyOf 的迭代顺序不保证稳定。
             Map<String, String> ordered = Collections.unmodifiableMap(
                 new LinkedHashMap<>(properties));
-            return new ShaderPack(path, baseId, name, zip, ordered, manifest);
+            if (manifestText == null) {
+                IrisShaderPackLoader.Loaded loaded = IrisShaderPackLoader.tryLoad(
+                    path, baseId, Map.of(), rel -> readTextUnchecked(path, zip, rel));
+                if (loaded == null) {
+                    throw new IOException("缺少 pipeline.json 且不是有效的 Iris/OptiFine 光影包: "
+                        + path.getFileName());
+                }
+                return new ShaderPack(path, baseId, name, zip, ordered,
+                    loaded.manifest(), loaded.virtualFiles(), loaded.irisData());
+            }
+            ShaderPackManifest manifest = ShaderPackManifest.parse(manifestText);
+            return new ShaderPack(path, baseId, name, zip, ordered, manifest, Map.of(), null);
         } catch (RuntimeException e) {
             if (zip != null) {
                 zip.close();
@@ -119,6 +135,14 @@ public final class ShaderPack implements Closeable {
 
     public Map<String, String> properties() {
         return this.properties;
+    }
+
+    public boolean isIris() {
+        return this.irisData != null;
+    }
+
+    public IrisPackData irisData() {
+        return this.irisData;
     }
 
     /**
@@ -170,15 +194,56 @@ public final class ShaderPack implements Closeable {
         return fallback;
     }
 
+    /** Returns {@code true} if {@code relativePath} is served from the in-memory virtual map. */
+    public boolean isVirtual(String relativePath) {
+        return lookupVirtual(relativePath) != null;
+    }
+
+    private String lookupVirtual(String relativePath) {
+        if (this.virtualFiles.isEmpty() || relativePath == null) {
+            return null;
+        }
+        for (String candidate : candidates(relativePath)) {
+            String content = this.virtualFiles.get(candidate);
+            if (content != null) {
+                return content;
+            }
+        }
+        return null;
+    }
+
     /** 读取包内文件；找不到返回 {@code null}。 */
     public String readText(String relativePath) throws IOException {
+        String virtual = lookupVirtual(relativePath);
+        if (virtual != null) {
+            return virtual;
+        }
         return readTextStatic(this.path, this.zip, relativePath);
+    }
+
+    private static String readTextUnchecked(Path path, ZipFile zip, String relativePath) {
+        try {
+            return readTextStatic(path, zip, relativePath);
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
     }
 
     /** 读取包内二进制资源（.dat 体积噪声 / .png 等原始字节）；找不到返回 {@code null}。 */
     public byte[] readBytes(String relativePath) throws IOException {
-        if (this.zip == null) {
-            Path base = Files.isDirectory(this.path) ? this.path : this.path.getParent();
+        return readBytesStatic(this.path, this.zip, relativePath);
+    }
+
+    private static String readTextStatic(Path path, ZipFile zip, String relativePath)
+        throws IOException {
+        byte[] bytes = readBytesStatic(path, zip, relativePath);
+        return bytes == null ? null : new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static byte[] readBytesStatic(Path path, ZipFile zip, String relativePath)
+        throws IOException {
+        if (zip == null) {
+            Path base = Files.isDirectory(path) ? path : path.getParent();
             for (String candidate : candidates(relativePath)) {
                 Path file = base.resolve(candidate);
                 if (Files.isRegularFile(file)) {
@@ -188,54 +253,20 @@ public final class ShaderPack implements Closeable {
             return null;
         }
         for (String candidate : candidates(relativePath)) {
-            ZipEntry entry = this.zip.getEntry(candidate);
-            if (entry != null) {
-                try (InputStream in = this.zip.getInputStream(entry)) {
-                    return in.readAllBytes();
-                }
-            }
-        }
-        String normalized = normalize(relativePath);
-        Enumeration<? extends ZipEntry> entries = this.zip.entries();
-        while (entries.hasMoreElements()) {
-            ZipEntry entry = entries.nextElement();
-            if (normalize(entry.getName()).equals(normalized)) {
-                try (InputStream in = this.zip.getInputStream(entry)) {
-                    return in.readAllBytes();
-                }
-            }
-        }
-        return null;
-    }
-
-    private static String readTextStatic(Path path, ZipFile zip, String relativePath)
-        throws IOException {
-        if (zip == null) {
-            Path base = Files.isDirectory(path) ? path : path.getParent();
-            for (String candidate : candidates(relativePath)) {
-                Path file = base.resolve(candidate);
-                if (Files.isRegularFile(file)) {
-                    return Files.readString(file, StandardCharsets.UTF_8);
-                }
-            }
-            return null;
-        }
-        for (String candidate : candidates(relativePath)) {
             ZipEntry entry = zip.getEntry(candidate);
             if (entry != null) {
                 try (InputStream in = zip.getInputStream(entry)) {
-                    return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    return in.readAllBytes();
                 }
             }
         }
-        // 回退：忽略大小写与前导 "./" 前缀扫描一遍（zip 来自不同打包工具时很常见）。
         String normalized = normalize(relativePath);
         Enumeration<? extends ZipEntry> entries = zip.entries();
         while (entries.hasMoreElements()) {
             ZipEntry entry = entries.nextElement();
             if (normalize(entry.getName()).equals(normalized)) {
                 try (InputStream in = zip.getInputStream(entry)) {
-                    return new String(in.readAllBytes(), StandardCharsets.UTF_8);
+                    return in.readAllBytes();
                 }
             }
         }

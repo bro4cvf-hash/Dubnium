@@ -64,10 +64,10 @@ public final class GpuEntityConfig {
         }
         try {
             ShaderPackManager mgr = ShaderPackManager.getInstance();
-            if (!mgr.isEnabled()) {
-                return true;
+            if (!GPU_ENTITIES_WITH_RASTER_SHADERPACKS && mgr.isEnabled()) {
+                return false;
             }
-            return GPU_ENTITIES_WITH_RASTER_SHADERPACKS && !mgr.hasRaytracePass();
+            return mgr.allowsRasterGpuEngines();
         } catch (Throwable ignored) {
             return true;
         }

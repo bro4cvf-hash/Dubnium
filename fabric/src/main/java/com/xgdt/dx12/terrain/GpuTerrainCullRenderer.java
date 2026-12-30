@@ -112,6 +112,9 @@ final class GpuTerrainCullRenderer {
         if (GpuTerrainConfig.isGraphCullEnabled() && state.graphVis.upload(cmdCtx)) {
             frameFlags |= GpuTerrainConstants.FRAME_FLAG_GRAPH_CULL;
         }
+        if (GpuTerrainConfig.shouldUseFogCull() && fogEnd > 0.0f) {
+            frameFlags |= GpuTerrainConstants.FRAME_FLAG_ENABLE_FOG_CULL;
+        }
         if (fadeInEnabled) {
             if (fadeController.hasActiveFading()) {
                 fadeController.updateFadingSections(cmdCtx, System.nanoTime(), state.descStaging);

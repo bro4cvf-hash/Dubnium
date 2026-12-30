@@ -11,7 +11,8 @@ public final class GpuEntityPassRouter {
     public static final int PASS_GLINT = 3;
     public static final int PASS_DECAL = 4;
     public static final int PASS_CUTOUT_CULL = 5;
-    public static final int PASS_COUNT = 6;
+    public static final int PASS_OUTLINE_NO_CULL = 6;
+    public static final int PASS_COUNT = 7;
 
     public static final int FLAG_CUTOUT_DISCARD = 1;
     public static final int FLAG_NO_BACKFACE_CULL = 1 << 1;
@@ -21,6 +22,7 @@ public final class GpuEntityPassRouter {
     public static final int FLAG_DEPTH_BIAS = 1 << 5;
     public static final int FLAG_GLINT = 1 << 6;
     public static final int FLAG_ARMOR_GLINT = 1 << 7;
+    public static final int FLAG_OUTLINE = 1 << 8;
 
     private GpuEntityPassRouter() {}
 
@@ -32,6 +34,9 @@ public final class GpuEntityPassRouter {
      *                      when {@code false}, keeps legacy routing to {@link #PASS_CUTOUT} for A/B testing
      */
     public static int resolvePass(int flags, boolean cutoutCullFix) {
+        if ((flags & FLAG_OUTLINE) != 0) {
+            return PASS_OUTLINE_NO_CULL;
+        }
         if ((flags & FLAG_GLINT) != 0) {
             return PASS_GLINT;
         }

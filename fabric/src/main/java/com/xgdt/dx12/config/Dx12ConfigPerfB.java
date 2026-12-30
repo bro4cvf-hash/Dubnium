@@ -11,6 +11,7 @@ final class Dx12ConfigPerfB {
     private static final String KEY_ZERO_VANILLA_BUILDER_POOL = "zeroVanillaBuilderPool";
     private static final String KEY_TEXTURE_TICK_DEFER = "textureTickDefer";
     private static final String KEY_ANIMATED_SPRITE_ORDER = "animatedSpriteOrder";
+    private static final String KEY_ANIMATE_ONLY_VISIBLE = "animateOnlyVisible";
     private static final String KEY_CLIENT_LIGHT_BUDGET = "clientLightBudget";
     private static final String KEY_OCCLUSION_PROFIT_GATE = "occlusionProfitGate";
     private static final String KEY_BACKGROUND_VERTEX_COPY = "backgroundVertexCopy";
@@ -42,6 +43,7 @@ final class Dx12ConfigPerfB {
     private volatile boolean zeroVanillaBuilderPool = true;
     private volatile boolean textureTickDefer = true;
     private volatile boolean animatedSpriteOrder = true;
+    private volatile boolean animateOnlyVisible = true;
     private volatile boolean clientLightBudget = false;
     private volatile boolean occlusionProfitGate = false;
     private volatile boolean backgroundVertexCopy = true;
@@ -83,6 +85,8 @@ final class Dx12ConfigPerfB {
     void setTextureTickDefer(boolean v) { textureTickDefer = v; store.setBool(KEY_TEXTURE_TICK_DEFER, v); }
     boolean isAnimatedSpriteOrder() { return animatedSpriteOrder; }
     void setAnimatedSpriteOrder(boolean v) { animatedSpriteOrder = v; store.setBool(KEY_ANIMATED_SPRITE_ORDER, v); }
+    boolean isAnimateOnlyVisible() { return animateOnlyVisible; }
+    void setAnimateOnlyVisible(boolean v) { animateOnlyVisible = v; store.setBool(KEY_ANIMATE_ONLY_VISIBLE, v); }
     boolean isClientLightBudget() { return clientLightBudget; }
     void setClientLightBudget(boolean v) { clientLightBudget = v; store.setBool(KEY_CLIENT_LIGHT_BUDGET, v); }
     boolean isOcclusionProfitGate() { return occlusionProfitGate; }
@@ -140,6 +144,7 @@ final class Dx12ConfigPerfB {
         zeroVanillaBuilderPool = store.loadBoolWithSysProp(KEY_ZERO_VANILLA_BUILDER_POOL, true);
         textureTickDefer = store.loadBoolWithSysProp(KEY_TEXTURE_TICK_DEFER, true);
         animatedSpriteOrder = store.loadBoolWithSysProp(KEY_ANIMATED_SPRITE_ORDER, true);
+        animateOnlyVisible = store.loadBoolWithSysProp(KEY_ANIMATE_ONLY_VISIBLE, true);
         clientLightBudget = store.loadBoolWithSysProp(KEY_CLIENT_LIGHT_BUDGET, false);
         occlusionProfitGate = store.loadBoolWithSysProp(KEY_OCCLUSION_PROFIT_GATE, false);
         backgroundVertexCopy = store.loadBoolWithSysProp(KEY_BACKGROUND_VERTEX_COPY, true);
@@ -171,6 +176,7 @@ final class Dx12ConfigPerfB {
         store.putDefault(KEY_ZERO_VANILLA_BUILDER_POOL, zeroVanillaBuilderPool);
         store.putDefault(KEY_TEXTURE_TICK_DEFER, textureTickDefer);
         store.putDefault(KEY_ANIMATED_SPRITE_ORDER, animatedSpriteOrder);
+        store.putDefault(KEY_ANIMATE_ONLY_VISIBLE, animateOnlyVisible);
         store.putDefault(KEY_CLIENT_LIGHT_BUDGET, clientLightBudget);
         store.putDefault(KEY_OCCLUSION_PROFIT_GATE, occlusionProfitGate);
         store.putDefault(KEY_BACKGROUND_VERTEX_COPY, backgroundVertexCopy);
@@ -192,6 +198,7 @@ final class Dx12ConfigPerfB {
         zeroVanillaBuilderPool = Dx12ConfigStore.loadBoolSysPropOverride(KEY_ZERO_VANILLA_BUILDER_POOL, zeroVanillaBuilderPool);
         textureTickDefer = Dx12ConfigStore.loadBoolSysPropOverride(KEY_TEXTURE_TICK_DEFER, textureTickDefer);
         animatedSpriteOrder = Dx12ConfigStore.loadBoolSysPropOverride(KEY_ANIMATED_SPRITE_ORDER, animatedSpriteOrder);
+        animateOnlyVisible = Dx12ConfigStore.loadBoolSysPropOverride(KEY_ANIMATE_ONLY_VISIBLE, animateOnlyVisible);
         clientLightBudget = Dx12ConfigStore.loadBoolSysPropOverride(KEY_CLIENT_LIGHT_BUDGET, clientLightBudget);
         occlusionProfitGate = Dx12ConfigStore.loadBoolSysPropOverride(KEY_OCCLUSION_PROFIT_GATE, occlusionProfitGate);
         backgroundVertexCopy = Dx12ConfigStore.loadBoolSysPropOverride(KEY_BACKGROUND_VERTEX_COPY, backgroundVertexCopy);

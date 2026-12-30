@@ -1,6 +1,7 @@
 package com.xgdt.dx12.terrain;
 
 import com.mojang.blaze3d.vertex.QuadInstance;
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimVisibility;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
@@ -28,6 +29,9 @@ final class DirectBlockQuadAdapter {
         boolean cutout = !forceSolid && layer == ChunkSectionLayer.CUTOUT;
         TextureAtlasSprite sprite = mat.sprite();
         boolean animated = sprite != null && sprite.contents().isAnimated();
+        if (animated) {
+            AtlasAnimVisibility.markBlockSpriteBuilt(sprite.contents());
+        }
         int emission = mat.lightEmission();
 
         Vector3fc p0 = quad.position0();

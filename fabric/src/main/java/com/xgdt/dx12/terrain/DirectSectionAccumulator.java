@@ -211,6 +211,7 @@ final class DirectSectionAccumulator {
         if (ints == 0) {
             return 0;
         }
+        TranslucentQuadSorter.sortBackToFrontInts(translucentData, translucentQuads, vertexStride);
         MemorySegment.copy(translucentData, 0, dst, DirectTerrainPackMath.LE_INT, dstByteOffset, ints);
         return ints << 2;
     }

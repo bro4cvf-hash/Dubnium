@@ -220,6 +220,14 @@ float4 PSGlintMain(VSOut i) : SV_TARGET {
     float fade = (1.0 - i.fogFactor) * gAlpha;
     return float4(col.rgb * fade, col.a);
 }
+
+float4 PSOutlineMain(VSOut i) : SV_TARGET {
+    float a = sampleEntityPoint(i.skinIndex, i.uv).a;
+    if (a < (1.0 / 255.0)) {
+        discard;
+    }
+    return i.tint;
+}
 )";
 
 }  // namespace dx12mc::gpu_entities

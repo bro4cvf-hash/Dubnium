@@ -2,6 +2,7 @@ package com.xgdt.dx12.shaderpack;
 
 import com.google.gson.JsonObject;
 import java.util.List;
+import java.util.Map;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
 
@@ -54,13 +55,16 @@ public final class ShaderPackManifest {
     private final List<TextureDecl> textures;
     /** 包是否用程序化天空（含体积云）替换原版天空；为 true 时屏蔽原版方块云。 */
     private final boolean replacesVanillaSky;
+    /** fx:N 缓冲格式 / 缩放 / 清屏配置（未配置的槽位使用 {@link BufferSpec#DEFAULT}）。 */
+    private final Map<Integer, BufferSpec> fxBuffers;
 
     private ShaderPackManifest(int version, List<Pass> passes, List<TextureDecl> textures,
-                               boolean replacesVanillaSky) {
+                               boolean replacesVanillaSky, Map<Integer, BufferSpec> fxBuffers) {
         this.version = version;
         this.passes = passes;
         this.textures = textures;
         this.replacesVanillaSky = replacesVanillaSky;
+        this.fxBuffers = fxBuffers == null ? Map.of() : fxBuffers;
     }
 
     public int version() {
@@ -89,11 +93,27 @@ public final class ShaderPackManifest {
         return this.replacesVanillaSky;
     }
 
+    public Map<Integer, BufferSpec> fxBuffers() {
+        return this.fxBuffers;
+    }
+
+    public BufferSpec bufferSpec(int index) {
+        return this.fxBuffers.getOrDefault(index, BufferSpec.DEFAULT);
+    }
+
     /** 最大 fx 索引 + 1（用于分配中间纹理）。 */
     public int intermediateCount() {
         int max = -1;
+        for (Integer key : this.fxBuffers.keySet()) {
+            if (key != null && key >= 0) {
+                max = Math.max(max, key);
+            }
+        }
         for (Pass pass : this.passes) {
             max = Math.max(max, pass.outputTargetIndex());
+            for (String out : pass.outputs()) {
+                max = Math.max(max, indexOf(out));
+            }
             for (String input : pass.inputs()) {
                 max = Math.max(max, indexOf(input));
             }
@@ -103,7 +123,12 @@ public final class ShaderPackManifest {
 
     static ShaderPackManifest of(int version, List<Pass> passes, List<TextureDecl> textures,
                                  boolean replacesVanillaSky) {
-        return new ShaderPackManifest(version, passes, textures, replacesVanillaSky);
+        return new ShaderPackManifest(version, passes, textures, replacesVanillaSky, Map.of());
+    }
+
+    static ShaderPackManifest of(int version, List<Pass> passes, List<TextureDecl> textures,
+                                 boolean replacesVanillaSky, Map<Integer, BufferSpec> fxBuffers) {
+        return new ShaderPackManifest(version, passes, textures, replacesVanillaSky, fxBuffers);
     }
 
     private static int indexOf(String target) {
@@ -145,12 +170,15 @@ public final class ShaderPackManifest {
         private final List<BufferDecl> buffers;
         private final int[] groups;
         private final String output;
+        private final List<String> outputs;
+        private final BlendSpec blend;
+        private final boolean flipOutputs;
         private final float[] params;
         private final boolean enabled;
 
         private Pass(String name, String type, String vertex, String fragment, List<String> inputs,
-                     List<BufferDecl> buffers, int[] groups, String output, float[] params,
-                     boolean enabled) {
+                     List<BufferDecl> buffers, int[] groups, String output, List<String> outputs,
+                     BlendSpec blend, boolean flipOutputs, float[] params, boolean enabled) {
             this.name = name;
             this.type = type;
             this.vertex = vertex;
@@ -159,6 +187,9 @@ public final class ShaderPackManifest {
             this.buffers = buffers;
             this.groups = groups;
             this.output = output;
+            this.outputs = outputs;
+            this.blend = blend == null ? BlendSpec.DISABLED : blend;
+            this.flipOutputs = flipOutputs;
             this.params = params;
             this.enabled = enabled;
         }
@@ -225,6 +256,18 @@ public final class ShaderPackManifest {
             return this.output;
         }
 
+        public List<String> outputs() {
+            return this.outputs;
+        }
+
+        public BlendSpec blend() {
+            return this.blend;
+        }
+
+        public boolean flipOutputs() {
+            return this.flipOutputs;
+        }
+
         public float[] params() {
             return this.params.clone();
         }
@@ -244,8 +287,41 @@ public final class ShaderPackManifest {
         static Pass of(String name, String type, String vertex, String fragment, List<String> inputs,
                        List<BufferDecl> buffers, int[] groups, String output, float[] params,
                        boolean enabled) {
-            return new Pass(name, type, vertex, fragment, inputs, buffers, groups, output, params, enabled);
+            List<String> outs = (output != null && !output.isBlank()) ? List.of(output) : List.of();
+            return new Pass(name, type, vertex, fragment, inputs, buffers, groups, output,
+                outs, BlendSpec.DISABLED, true, params, enabled);
         }
+
+        static Pass of(String name, String type, String vertex, String fragment, List<String> inputs,
+                       List<BufferDecl> buffers, int[] groups, String output, List<String> outputs,
+                       BlendSpec blend, boolean flipOutputs, float[] params, boolean enabled) {
+            return new Pass(name, type, vertex, fragment, inputs, buffers, groups, output,
+                outputs, blend, flipOutputs, params, enabled);
+        }
+    }
+
+    /** fx:N 中间缓冲的格式、分辨率缩放与帧首清屏配置。 */
+    @Environment(EnvType.CLIENT)
+    public record BufferSpec(String format, float scaleX, float scaleY, boolean clear,
+                             float[] clearColor) {
+        public static final BufferSpec DEFAULT =
+            new BufferSpec("RGBA16F", 1.0f, 1.0f, false, new float[]{0.0f, 0.0f, 0.0f, 0.0f});
+
+        public BufferSpec {
+            format = (format == null || format.isBlank()) ? "RGBA16F" : format;
+            scaleX = scaleX > 0.0f ? scaleX : 1.0f;
+            scaleY = scaleY > 0.0f ? scaleY : 1.0f;
+            clearColor = (clearColor != null && clearColor.length >= 4)
+                ? clearColor.clone()
+                : new float[]{0.0f, 0.0f, 0.0f, 0.0f};
+        }
+    }
+
+    /** 可选混合状态（对应 D3D12 BlendFactor / BlendOp ordinal）。 */
+    @Environment(EnvType.CLIENT)
+    public record BlendSpec(boolean enabled, int srcColor, int dstColor, int colorOp,
+                            int srcAlpha, int dstAlpha, int alphaOp) {
+        public static final BlendSpec DISABLED = new BlendSpec(false, 0, 0, 0, 0, 0, 0);
     }
 
     /**

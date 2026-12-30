@@ -1,6 +1,7 @@
 package com.xgdt.dx12.mixin;
 
 import com.mojang.blaze3d.pipeline.RenderTarget;
+import com.mojang.renderpearl.api.commands.RenderPass;
 import com.mojang.renderpearl.api.textures.GpuTextureView;
 import com.xgdt.dx12.dx12.ActiveLevelProjection;
 import com.xgdt.dx12.dx12.Dx12CommandEncoderBackend;
@@ -10,6 +11,7 @@ import com.xgdt.dx12.dx12.Dx12GpuTextureView;
 import com.xgdt.dx12.dx12.Dx12StickyPass;
 import com.xgdt.dx12.entity.GpuEntityConfig;
 import com.xgdt.dx12.entity.GpuEntityManager;
+import com.xgdt.dx12.entity.GpuEntityOutlineFlush;
 import com.xgdt.dx12.entity.GpuEntityPrePass;
 import java.util.Collection;
 import java.util.function.Predicate;
@@ -284,6 +286,11 @@ public abstract class FeatureRenderDispatcherGpuEntityMixin {
                     System.err.println("[dx12-gpu-entity] executeTranslucent flush error: " + t);
                 }
             }
+        }
+
+        @Inject(method = "executeOutline", at = @At("RETURN"), remap = false)
+        private void dx12_gpuEntitiesFlushOutline(RenderPass renderPass, CallbackInfo ci) {
+            GpuEntityOutlineFlush.flush(renderPass);
         }
 
         @Unique

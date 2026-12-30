@@ -167,6 +167,7 @@ final class Dx12DebugCommandHandler {
                 return out;
             });
             case "setoption", "set_option" -> handleSetOption(mc, json);
+            case "shaderpack", "shader_pack" -> Dx12DebugShaderPackHelper.handleShaderPack(mc, json);
             default -> Dx12DebugHandler.errorMap("unknown_action", "Unknown /dx12/command action: " + action);
         };
     }

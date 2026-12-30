@@ -153,6 +153,7 @@ final class VideoSettingsRowBuilder {
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.particle_air_collision", cfg::isParticleAirCollision, cfg::setParticleAirCollision, med);
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.particle_parallel_extract", cfg::isParticleParallelExtract, cfg::setParticleParallelExtract, high);
         addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.animated_sprite_order", cfg::isAnimatedSpriteOrder, cfg::setAnimatedSpriteOrder, low);
+        addOpt(all, o, m, "Particles & Textures", "options.gl4dx12.animate_only_visible", cfg::isAnimateOnlyVisible, cfg::setAnimateOnlyVisible, med);
         addOpt(all, o, m, "Engine & Pipeline", "options.gl4dx12.submit_pose_pool", cfg::isSubmitPosePool, cfg::setSubmitPosePool, low);
         addOpt(all, o, m, "Engine & Pipeline", "options.gl4dx12.block_state_cache_batch", cfg::isBlockStateCacheBatch, cfg::setBlockStateCacheBatch, med);
         addOpt(all, o, m, "Engine & Pipeline", "options.gl4dx12.zip_pack_index", cfg::isZipPackIndex, cfg::setZipPackIndex, low);

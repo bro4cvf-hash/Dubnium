@@ -62,6 +62,10 @@ void ASMain(uint tid : SV_GroupThreadID, uint3 groupId : SV_GroupID) {
             }
         }
 
+        if (visible && isOccludedFog(bMin, bMax, flags)) {
+            visible = false;
+        }
+
         if (visible && !isPhase1 && isOccludedHiZ(bMin, bMax, flags)) {
             visible = false;
         }

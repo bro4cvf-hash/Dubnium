@@ -38,6 +38,7 @@ final class GpuTerrainConstants {
     static final int FRAME_FLAG_ENABLE_RGSS = 1 << 5;
     static final int FRAME_FLAG_ENABLE_FADE_IN = 1 << 6;
     static final int FRAME_FLAG_GRAPH_CULL = 1 << 7;
+    static final int FRAME_FLAG_ENABLE_FOG_CULL = 1 << 8;
 
     static final long FADE_IN_DURATION_NS = 300_000_000L;
     static final int FADE_ONE_BITS = Float.floatToRawIntBits(1.0f);

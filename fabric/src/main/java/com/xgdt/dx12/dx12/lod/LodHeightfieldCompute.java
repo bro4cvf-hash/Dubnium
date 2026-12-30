@@ -197,7 +197,7 @@ public final class LodHeightfieldCompute {
                 new int[]{vertexCount, n},
                 new int[]{LodRenderConstants.CORNER_STRIDE, 4},
                 null,
-                uavs, uavOffsets, uavCounts, uavStrides,
+                uavs, uavOffsets, uavCounts, uavStrides, null,
                 pass[1], 1, 1);
             if (failure != null) {
                 return failure;

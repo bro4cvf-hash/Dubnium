@@ -1,6 +1,7 @@
 package com.xgdt.dx12.dx12;
 
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.xgdt.dx12.shaderpack.HlslIncludePreprocessor;
 import com.xgdt.dx12.shaderpack.ShaderPack;
 import com.xgdt.dx12.shaderpack.ShaderPackManifest;
 import java.nio.charset.StandardCharsets;
@@ -104,6 +105,9 @@ final class ShaderPackRendererCompute {
      * @return 下一个 pass 的 uniform 槽位索引；{@code -1} 表示失败（本帧链中止）
      */
     int dispatchComputePass(long ctx, ShaderPack pack, ShaderPackManifest.Pass pass,
+                            Dx12GpuTexture color, Dx12GpuTextureView colorView,
+                            Dx12GpuTexture depth, Dx12GpuTextureView depthView,
+                            ShaderPackRendererResources resources,
                             int width, int height, int passIndex) {
         long pipeline = computePipelineFor(pack, pass);
         if (pipeline == 0L) {
@@ -112,21 +116,36 @@ final class ShaderPackRendererCompute {
             return -1;
         }
         List<ShaderPackManifest.BufferDecl> decls = pass.buffers();
-        int srvCount = pass.srvBufferCount();
-        int uavCount = pass.uavBufferCount();
+        int texSrvCount = pass.inputs().size();
+        int srvCount = texSrvCount + pass.srvBufferCount();
+        int outputIdx = pass.outputTargetIndex();
+        if (pass.output() != null && outputIdx < 0) {
+            LOGGER.warn("[shaderpack] compute pass '{}' 的 output 必须是 fx:N（当前 {}），忽略",
+                pass.name(), pass.output());
+        }
+        int texUavCount = outputIdx >= 0 ? 1 : 0;
+        int uavCount = texUavCount + pass.uavBufferCount();
         if (srvCount + uavCount == 0) {
-            // 没有绑定的 compute 管线 native 会直接报 "pipeline has no bindings"。
-            LOGGER.warn("[shaderpack] compute pass '{}' 未声明 buffers，跳过", pass.name());
+            LOGGER.warn("[shaderpack] compute pass '{}' 未声明 buffers/inputs/output，跳过", pass.name());
             return passIndex;
         }
         long[] srvBuffers = new long[srvCount];
         int[] srvCounts = new int[srvCount];
         int[] srvStrides = new int[srvCount];
+        long[] srvViews = texSrvCount > 0 ? new long[srvCount] : null;
+        int s = 0;
+        for (String input : pass.inputs()) {
+            srvViews[s++] = resources.resolveInput(input, color, colorView, depth, depthView)
+                .view().handle();
+        }
         long[] uavBuffers = new long[uavCount];
         int[] uavCounts = new int[uavCount];
         int[] uavStrides = new int[uavCount];
-        int s = 0;
+        long[] uavViews = texUavCount > 0 ? new long[uavCount] : null;
         int u = 0;
+        if (texUavCount > 0) {
+            uavViews[u++] = resources.intermediateRef(outputIdx, width, height).view().handle();
+        }
         for (ShaderPackManifest.BufferDecl decl : decls) {
             ShaderPackRendererTypes.Ssbo ssbo = ssbo(pack, pass, decl);
             if (decl.unordered()) {
@@ -151,14 +170,13 @@ final class ShaderPackRendererCompute {
         int groupY = groups[1];
         int groupZ = groups[2];
         if (groupX <= 0 && groupY <= 0 && groupZ <= 0) {
-            // 未声明 groups：按视口推导，便于逐像素写缓冲（64 = CS 常见线程组宽）。
             groupX = (width + 63) / 64;
             groupY = (height + 63) / 64;
             groupZ = 1;
         }
         String error = Dx12Native.dx12DispatchCompute(ctx, pipeline, constants,
-            srvBuffers, new int[srvCount], srvCounts, srvStrides, null,
-            uavBuffers, new int[uavCount], uavCounts, uavStrides,
+            srvBuffers, new int[srvCount], srvCounts, srvStrides, srvViews,
+            uavBuffers, new int[uavCount], uavCounts, uavStrides, uavViews,
             Math.max(1, groupX), Math.max(1, groupY), Math.max(1, groupZ));
         if (error != null) {
             LOGGER.error("[shaderpack] compute pass '{}' 失败: {}", pass.name(), error);
@@ -180,9 +198,13 @@ final class ShaderPackRendererCompute {
             if (source == null || source.isBlank()) {
                 throw new IllegalArgumentException("找不到 compute 着色器: " + pass.fragment());
             }
+            if (!pack.isVirtual(pass.fragment())) {
+                source = HlslIncludePreprocessor.expand(pack, pass.fragment(), source);
+            }
+            int srvCount = pass.inputs().size() + pass.srvBufferCount();
+            int uavCount = (pass.outputTargetIndex() >= 0 ? 1 : 0) + pass.uavBufferCount();
             handle = Dx12Native.dx12CreateComputePipeline(
-                source.getBytes(StandardCharsets.UTF_8),
-                pass.srvBufferCount(), pass.uavBufferCount(), 4);
+                source.getBytes(StandardCharsets.UTF_8), srvCount, uavCount, 4);
         } catch (Throwable t) {
             LOGGER.error("[shaderpack] compute 管线 '{}' 编译失败", pass.name(), t);
             handle = 0L;

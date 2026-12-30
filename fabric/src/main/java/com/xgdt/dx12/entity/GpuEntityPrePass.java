@@ -66,7 +66,8 @@ public final class GpuEntityPrePass {
             boolean hasShadows = mgr.getShadowCount() > 0;
             boolean hasDynamic = mgr.getSolidCount() > 0 || mgr.getCutoutCount() > 0
                     || mgr.getCutoutCullCount() > 0 || mgr.getTranslucentCount() > 0
-                    || mgr.getDecalCount() > 0 || mgr.getGlintCount() > 0;
+                    || mgr.getDecalCount() > 0 || mgr.getGlintCount() > 0
+                    || mgr.getOutlineCount() > 0;
             if (!hasDynamic && !hasShadows && !mgr.hasPendingUploads() && !mgr.hasStaticSections()) {
                 return;
             }

@@ -10,10 +10,10 @@ import net.fabricmc.api.Environment;
 final class ShaderPackRendererShaders {
     /** 每个 pass 的 uniform 槽位字节数（CBV 偏移需 256 对齐）。 */
     static final int UNIFORM_SLOT = 1024;
-    /** 在飞帧数（与 3-frame flight 同步）：每帧一份槽位，避免 CPU 回头覆写 GPU 仍在读的数据。 */
-    static final int UNIFORM_FRAMES = 3;
-    /** 每帧最多缓存的 pass 数（超出部分复用最后一槽）。 */
-    static final int UNIFORM_PASSES = 8;
+    /** 在飞帧数（与 native {@code kCommandRingSize = 4} 同步）：每帧一份槽位，避免 CPU 回头覆写 GPU 仍在读的数据。 */
+    static final int UNIFORM_FRAMES = 4;
+    /** 每帧最多缓存的 pass 数（超出部分复用最后一槽并打印限流警告）。 */
+    static final int UNIFORM_PASSES = 16;
     static final int UNIFORM_RING = UNIFORM_FRAMES * UNIFORM_PASSES;
     /** 实际写入的 uniform 字节数（512 = 32 个 float4，见 {@link #UNIFORM_HEADER}）。 */
     static final int UNIFORM_DATA_BYTES = 512;

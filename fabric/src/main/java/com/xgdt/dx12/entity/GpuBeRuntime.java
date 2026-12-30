@@ -86,7 +86,7 @@ public final class GpuBeRuntime {
                                   float fogR, float fogG, float fogB, float fogA,
                                   float fogStart, float fogEnd, float alphaCutoff,
                                   long lightmapViewHandle, boolean hasDepth, boolean flipY) {
-        if (!hasSections() || cmdCtx == 0L || viewProj == null) {
+        if (!GpuBeConfig.shouldUseGpuBe() || !hasSections() || cmdCtx == 0L || viewProj == null) {
             return false;
         }
         boolean enableHiZ = GpuBeConfig.HIZ_ENABLED && hasDepth;

@@ -57,6 +57,9 @@ bool writePushDescriptorEntry(CommandContext* ctx, const std::vector<DrawBinding
             ++cbvIdx;
             return true;
         }
+        case 10:  // type=10：SRV + 最近邻/CLAMP 静态采样器（depth/GBuffer 精确读取）
+        case 9:   // type=9：SRV + 最近邻比较/BORDER_WHITE 静态采样器（shadowtex 点采样）
+        case 8:   // type=8：SRV + 线性比较/BORDER_WHITE 静态采样器（shadowtex PCF）
         case 7:   // type=7：SRV + 线性/WRAP 静态采样器（3D 噪声卷）
         case 3:   // type=3：SRV + 线性/CLAMP 静态采样器（光影包路径）
         case 1: {  // SRV：复制 texture view 的现有描述符

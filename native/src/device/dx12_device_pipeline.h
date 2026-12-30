@@ -97,8 +97,9 @@ Dx12ComputePipeline* createComputePipeline(const void* csSource, int csLen,
 void destroyComputePipeline(Dx12ComputePipeline* pipeline);
 
 // buffer 视图（结构化缓冲）。offset/count 以元素为单位，stride = 元素字节数。
-// view 非空时该槽位改为纹理 SRV（复制已有 view 的描述符，并切到 SRV 状态）；
-// 此时 buffer/offset/count/stride 忽略。
+// view 非空时：SRV 槽位改为纹理 SRV（复制已有 view 的描述符并切到 SRV 状态），
+// UAV 槽位改为 RWTexture2D UAV（对 sourceTexture 建 UAV 并切到 UAV 状态）；
+// 此时 buffer/count/stride 忽略，UAV 纹理的 offset 用作 MipSlice。
 struct ComputeBinding {
     Dx12Object* buffer = nullptr;
     long long offset = 0;

@@ -19,7 +19,8 @@ public final class GpuAnimTexConfig {
             return false;
         }
         try {
-            return !ShaderPackManager.getInstance().isEnabled();
+            ShaderPackManager mgr = ShaderPackManager.getInstance();
+            return !mgr.isEnabled() || (ShaderPackManager.GPU_ENGINES_WITH_RASTER_SHADERPACKS && !mgr.hasRaytracePass());
         } catch (Throwable ignored) {
             return true;
         }

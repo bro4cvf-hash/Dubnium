@@ -173,6 +173,8 @@ public class Dx12Config {
     public void setTextureTickDefer(boolean enabled) { perfB.setTextureTickDefer(enabled); }
     public boolean isAnimatedSpriteOrder() { return perfB.isAnimatedSpriteOrder(); }
     public void setAnimatedSpriteOrder(boolean enabled) { perfB.setAnimatedSpriteOrder(enabled); }
+    public boolean isAnimateOnlyVisible() { return perfB.isAnimateOnlyVisible(); }
+    public void setAnimateOnlyVisible(boolean enabled) { perfB.setAnimateOnlyVisible(enabled); }
     public boolean isClientLightBudget() { return perfB.isClientLightBudget(); }
     public void setClientLightBudget(boolean enabled) { perfB.setClientLightBudget(enabled); }
     public boolean isOcclusionProfitGate() { return perfB.isOcclusionProfitGate(); }

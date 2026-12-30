@@ -27,7 +27,7 @@ public final class BatchOrder {
 
     public static boolean isEnabled() {
         return Dx12Config.getInstance().isOpaqueBatchPipelineSort()
-            && !ShaderPackManager.getInstance().isEnabled();
+            && ShaderPackManager.getInstance().allowsRasterGpuEngines();
     }
 
     public static boolean isOpaque(RenderType renderType) {

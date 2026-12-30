@@ -65,7 +65,7 @@ public class Dx12HzbCullTest {
                 new int[]{TEX, TEX, GRID, 0},
                 new long[]{0L}, new int[]{0}, new int[]{0}, new int[]{0},
                 new long[]{view},
-                new long[]{grid}, new int[]{0}, new int[]{GRID * GRID}, new int[]{4},
+                new long[]{grid}, new int[]{0}, new int[]{GRID * GRID}, new int[]{4}, null,
                 (GRID + 7) / 8, (GRID + 7) / 8, 1);
             assertNull(err, "HZB build dispatch failed: " + err);
             Dx12Native.dx12CopyBuffer(ctx, grid, 0, readback, 0, GRID_BYTES);

@@ -1,6 +1,7 @@
 package com.xgdt.dx12.item;
 
 import com.xgdt.dx12.dx12.Dx12GpuItemsNative;
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimVisibility;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.util.IdentityHashMap;
@@ -127,6 +128,9 @@ public final class GpuItemGeometryCache {
             }
             if (mat.layer() != null && mat.layer().translucent()) {
                 hasTranslucency = true;
+            }
+            if (TextureAtlas.LOCATION_BLOCKS.equals(quadAtlas) && sprite.isAnimated()) {
+                AtlasAnimVisibility.markBlockSpriteBuilt(sprite.contents());
             }
         }
 

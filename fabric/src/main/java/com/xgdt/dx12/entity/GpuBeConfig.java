@@ -1,5 +1,7 @@
 package com.xgdt.dx12.entity;
 
+import com.xgdt.dx12.shaderpack.ShaderPackManager;
+
 /**
  * Runtime configuration flags for the dedicated native D3D12 static block-entity engine.
  */
@@ -14,6 +16,17 @@ public final class GpuBeConfig {
             parseFloatMin("dx12.gpuBeMaxDist", 0.0f, 0.0f);
 
     private GpuBeConfig() {}
+
+    public static boolean shouldUseGpuBe() {
+        if (!ENABLED) {
+            return false;
+        }
+        try {
+            return ShaderPackManager.getInstance().allowsRasterGpuEngines();
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
 
     private static int parseIntBounded(String key, int fallback, int min, int max) {
         String raw = System.getProperty(key);

@@ -87,7 +87,7 @@ public final class Dx12FrameGraph {
         if (scenePrologueLinkFailed || !Dx12SceneNative.isLoaded()) {
             return;
         }
-        if (ShaderPackManager.getInstance().isEnabled()) {
+        if (!ShaderPackManager.getInstance().allowsRasterGpuEngines()) {
             return;
         }
         long ctx = encoder.dx12NativeHandle();

@@ -79,6 +79,7 @@ Dx12Object* createTexture(int usage, int format, int width, int height,
     obj->texMipLevels = desc.MipLevels;
     obj->texArraySize = desc.DepthOrArraySize;
     obj->texSampleCount = static_cast<UINT16>(desc.SampleDesc.Count);
+    obj->isUav = (desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0;
     HRESULT hr = gCtx.device->CreateCommittedResource(
         &heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COMMON,
         nullptr, IID_PPV_ARGS(&obj->resource));

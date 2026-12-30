@@ -4,6 +4,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import net.fabricmc.api.EnvType;
 import net.fabricmc.api.Environment;
+import org.jspecify.annotations.Nullable;
 
 /**
  * DX12 shader helper utilities for MC 26.3 RenderPearl.
@@ -22,6 +23,8 @@ public final class Dx12ShaderCompiler {
         Pattern.compile("struct\\s+SPIRV_Cross_Input\\s*\\{([^}]*)\\};");
     private static final Pattern TEXCOORD_FIELD_PATTERN =
         Pattern.compile("(?m)^\\s*([a-zA-Z0-9_]+\\s+[a-zA-Z0-9_]+\\s*:\\s*(TEXCOORD\\d+)\\s*;)");
+    private static final Pattern TEXCOORD0_FIELD_PATTERN =
+        Pattern.compile("(?m)^\\s*float2\\s+([a-zA-Z0-9_]+)\\s*:\\s*TEXCOORD0\\s*;");
     private static final Pattern SWITCH_DISCARD_NO_BREAK_PATTERN =
         Pattern.compile("(default:|case\\s+[^:]+:)(\\s*\\{\\s*discard;\\s*)(\\})");
 
@@ -108,6 +111,51 @@ public final class Dx12ShaderCompiler {
         }
         rebuilt.append("};");
         return psHlsl.substring(0, psM.start()) + rebuilt + psHlsl.substring(psM.end());
+    }
+
+    static boolean isScreenQuadVertexShader(@Nullable String shaderName) {
+        return shaderName != null
+            && (shaderName.equals("minecraft:core/screenquad")
+                || shaderName.equals("core/screenquad")
+                || shaderName.endsWith("/screenquad"));
+    }
+
+    /**
+     * Flips the {@code TEXCOORD0} V coordinate ({@code y = 1.0f - y}) in SPIRV-Cross HLSL
+     * generated from {@code core/screenquad.vsh}.
+     *
+     * <p>{@code screenquad.vsh} maps NDC {@code y = -1} to {@code texCoord.y = 0} and
+     * {@code y = +1} to {@code texCoord.y = 1}, which is an identity copy in OpenGL/Vulkan
+     * but vertically mirrors every fullscreen pass in D3D12 (where NDC {@code y = +1} is
+     * row 0 while texture {@code v = 0} is row 0). Flipping {@code texCoord.y} preserves
+     * triangle winding and {@code SV_Position}/{@code gl_FragCoord} for OIT passes while
+     * keeping {@code entity_outline}, {@code entity_outline_blit}, {@code blit_depth},
+     * {@code blur}, and {@code lightmap} upright.
+     */
+    static String flipScreenQuadTexCoordY(String vsHlsl) {
+        if (vsHlsl == null) {
+            return null;
+        }
+        Matcher outStruct = VS_OUTPUT_STRUCT_PATTERN.matcher(vsHlsl);
+        if (!outStruct.find()) {
+            return vsHlsl;
+        }
+        Matcher field = TEXCOORD0_FIELD_PATTERN.matcher(outStruct.group(1));
+        if (!field.find()) {
+            return vsHlsl;
+        }
+        String fieldName = field.group(1);
+        Pattern assignPattern = Pattern.compile(
+            "(?m)^([ \\t]*stage_output\\." + Pattern.quote(fieldName) + "\\s*=\\s*[^;]+;)$");
+        Matcher m = assignPattern.matcher(vsHlsl);
+        if (!m.find()) {
+            return vsHlsl;
+        }
+        String stmt = m.group(1);
+        String indent = stmt.substring(0, stmt.length() - stmt.stripLeading().length());
+        String replacement = stmt + "\n" + indent
+            + "stage_output." + fieldName + ".y = 1.0f - stage_output." + fieldName + ".y;";
+        return vsHlsl.substring(0, m.start()) + replacement + vsHlsl.substring(m.end());
     }
 
     /**

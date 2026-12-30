@@ -4,6 +4,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import com.xgdt.dx12.config.Dx12Config;
 import com.xgdt.dx12.gui.ExtraTogglesPolicy;
+import com.xgdt.dx12.terrain.GpuTerrainFogState;
 import net.minecraft.client.Camera;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.multiplayer.ClientLevel;
@@ -121,6 +122,7 @@ public final class ExtraFogSkyTogglesMixin {
         ) {
             FogData fog = cir.getReturnValue();
             if (fog == null) {
+                GpuTerrainFogState.reset();
                 return;
             }
             Dx12Config cfg = Dx12Config.getInstance();
@@ -164,6 +166,7 @@ public final class ExtraFogSkyTogglesMixin {
                 fog.skyEnd = ExtraTogglesPolicy.DISABLED_FOG_DISTANCE;
                 fog.cloudEnd = ExtraTogglesPolicy.DISABLED_FOG_DISTANCE;
             }
+            GpuTerrainFogState.updateFromFogData(fog.renderDistanceEnd);
         }
     }
 

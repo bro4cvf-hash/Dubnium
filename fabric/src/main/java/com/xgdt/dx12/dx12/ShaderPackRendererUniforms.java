@@ -19,15 +19,22 @@ import net.minecraft.client.renderer.state.level.SkyRenderState;
 import net.minecraft.util.Mth;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Uniform ring buffer management and camera matrix math for {@link Dx12ShaderPackRenderer}.
  */
 @Environment(EnvType.CLIENT)
 final class ShaderPackRendererUniforms {
+    private static final Logger LOGGER = LoggerFactory.getLogger("gl4dx12-shaderpack");
+    private static final long PASS_OVERFLOW_WARN_INTERVAL_NANOS = 5_000_000_000L;
+
     private final Matrix4f prevViewProj = new Matrix4f();
     private final Vector3f prevCameraPos = new Vector3f();
+    private final IrisUniformWriter irisWriter = new IrisUniformWriter();
     private boolean hasPrevFrame;
+    private long lastPassOverflowWarnNanos;
 
     private Dx12GpuBuffer uniformBuffer;
     private GpuBufferSlice.MappedView uniformView;
@@ -38,8 +45,22 @@ final class ShaderPackRendererUniforms {
         return this.uniformBuffer.handle();
     }
 
+    long ensureUniformBufferAndHandle(ShaderPack pack) {
+        if (pack != null && pack.isIris()) {
+            return this.irisWriter.ensureBufferAndHandle();
+        }
+        return ensureUniformBufferAndHandle();
+    }
+
     long handle() {
         return this.uniformBuffer.handle();
+    }
+
+    long handle(ShaderPack pack) {
+        if (pack != null && pack.isIris()) {
+            return this.irisWriter.handle();
+        }
+        return handle();
     }
 
     /** 记录本帧相机矩阵与位置，作为下一帧的 {@code PrevViewProj} / {@code PrevCameraPosition}。 */
@@ -59,11 +80,26 @@ final class ShaderPackRendererUniforms {
             this.prevCameraPos.set(0.0f, 0.0f, 0.0f);
         }
         this.hasPrevFrame = true;
+        this.irisWriter.capturePreviousCamera(minecraft);
     }
 
     int writeUniforms(ShaderPack pack, int width, int height, Minecraft minecraft,
                       float[] passParams, int passIndex, long frameIndex, float deltaSeconds) {
+        if (pack != null && pack.isIris()) {
+            return this.irisWriter.write(pack, width, height, minecraft, passIndex, frameIndex, deltaSeconds);
+        }
         ensureUniformBuffer();
+        if (passIndex >= ShaderPackRendererShaders.UNIFORM_PASSES) {
+            long now = System.nanoTime();
+            if (this.lastPassOverflowWarnNanos == 0L
+                || now - this.lastPassOverflowWarnNanos >= PASS_OVERFLOW_WARN_INTERVAL_NANOS) {
+                this.lastPassOverflowWarnNanos = now;
+                LOGGER.warn(
+                    "[shaderpack] passIndex {} >= UNIFORM_PASSES ({}); clamping to slot {} (frame {})",
+                    passIndex, ShaderPackRendererShaders.UNIFORM_PASSES,
+                    ShaderPackRendererShaders.UNIFORM_PASSES - 1, frameIndex);
+            }
+        }
         int frameSlot = (int) (frameIndex % ShaderPackRendererShaders.UNIFORM_FRAMES)
             * ShaderPackRendererShaders.UNIFORM_PASSES;
         int slot = frameSlot + Math.min(Math.max(passIndex, 0), ShaderPackRendererShaders.UNIFORM_PASSES - 1);
@@ -287,6 +323,8 @@ final class ShaderPackRendererUniforms {
             }
             this.uniformBuffer = null;
         }
+        this.irisWriter.resetState();
+        this.irisWriter.close();
         this.hasPrevFrame = false;
     }
 }

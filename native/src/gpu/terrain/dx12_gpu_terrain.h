@@ -93,6 +93,7 @@ static constexpr uint32_t kFrameFlagReverseZ         = 1u << 4;
 static constexpr uint32_t kFrameFlagEnableRgss       = 1u << 5;
 static constexpr uint32_t kFrameFlagEnableFadeIn     = 1u << 6;
 static constexpr uint32_t kFrameFlagGraphCull        = 1u << 7;
+static constexpr uint32_t kFrameFlagEnableFogCull    = 1u << 8;
 
 struct GpuFrameUniforms {
     float viewProj[16];       // JOML column-major -> HLSL row_major float4x4

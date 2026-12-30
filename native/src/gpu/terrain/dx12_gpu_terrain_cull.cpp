@@ -79,6 +79,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         && gState.lastSortTransRev == transRevSnapshot
         && gState.lastSortSectionCount == clampedCount
         && gState.lastSortFlags == gState.lastFrameFlags
+        && std::abs(gState.lastCullFogEnd - gState.lastFrameFogEnd) <= 1e-3f
         && gState.lastSortTransSortedRes == gState.translucentSortedArgBuffer.Get()
         && gState.lastSortCountRes == gState.countBuffer.Get()
         && gState.lastSortHizRes == gState.hizTex.Get()
@@ -260,6 +261,7 @@ void dispatchCull(CommandContext* ctx, int maxSectionCount) {
         gState.lastSortTransRev = transRevSnapshot;
         gState.lastSortSectionCount = clampedCount;
         gState.lastSortFlags = gState.lastFrameFlags;
+        gState.lastCullFogEnd = gState.lastFrameFogEnd;
         std::memcpy(gState.lastSortViewProj, gState.lastFrameViewProj, sizeof(gState.lastSortViewProj));
         gState.lastCullSolidRes = gState.solidArgBuffer.Get();
         gState.lastCullCutoutRes = gState.cutoutArgBuffer.Get();

@@ -84,6 +84,25 @@ int readBindingsInto(JNIEnv* env, jlongArray buffers,
     return (int)n;
 }
 
+void applyViewOverrides(JNIEnv* env, jlongArray views, ComputeBinding* bindings, int count) {
+    if (!views || !bindings || count <= 0) return;
+    if (env->GetArrayLength(views) < (jsize)count) return;
+    jlong viewStack[kStackComputeBindings];
+    std::vector<jlong> viewVec;
+    jlong* viewPtr = viewStack;
+    if (count > kStackComputeBindings) {
+        viewVec.resize((size_t)count);
+        viewPtr = viewVec.data();
+    }
+    env->GetLongArrayRegion(views, 0, (jsize)count, viewPtr);
+    for (int i = 0; i < count; ++i) {
+        if (viewPtr[i] != 0) {
+            bindings[i].view = toObject(viewPtr[i]);
+            bindings[i].buffer = nullptr;
+        }
+    }
+}
+
 }  // namespace
 
 extern "C" {
@@ -124,7 +143,7 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute
     jlongArray srvBuffers, jintArray srvOffsets, jintArray srvCounts,
     jintArray srvStrides, jlongArray srvViews, jlongArray uavBuffers,
     jintArray uavOffsets, jintArray uavCounts, jintArray uavStrides,
-    jint groupX, jint groupY, jint groupZ) {
+    jlongArray uavViews, jint groupX, jint groupY, jint groupZ) {
     int constStack[kStackComputeBindings];
     std::vector<int> constVec;
     int* constPtr = nullptr;
@@ -147,32 +166,15 @@ JNIEXPORT jstring JNICALL Java_com_xgdt_dx12_dx12_Dx12Native_dx12DispatchCompute
     ComputeBinding* srvPtr = nullptr;
     const int srvCount = readBindingsInto(env, srvBuffers, srvOffsets, srvCounts,
         srvStrides, srvStack, srvVec, srvPtr);
-    // srvViews 与 srvBuffers 按索引对齐：非 0 项表示该 SRV 槽位改绑纹理视图
-    // （例如 HZB 深度图），此时 buffer 侧的 count/stride 可以填 0。
-    if (srvViews && srvCount > 0) {
-        const jsize vn = env->GetArrayLength(srvViews);
-        if (vn >= (jsize)srvCount) {
-            jlong viewStack[kStackComputeBindings];
-            std::vector<jlong> viewVec;
-            jlong* viewPtr = viewStack;
-            if (srvCount > kStackComputeBindings) {
-                viewVec.resize((size_t)srvCount);
-                viewPtr = viewVec.data();
-            }
-            env->GetLongArrayRegion(srvViews, 0, (jsize)srvCount, viewPtr);
-            for (int i = 0; i < srvCount; ++i) {
-                if (viewPtr[i] != 0) {
-                    srvPtr[i].view = toObject(viewPtr[i]);
-                    srvPtr[i].buffer = nullptr;
-                }
-            }
-        }
-    }
+    // srvViews / uavViews 与对应 buffers 按索引对齐：非 0 项表示该槽位改绑纹理视图
+    // （SRV = HZB 深度图/只读纹理，UAV = RWTexture2D 输出目标），buffer 侧 count/stride 可填 0。
+    applyViewOverrides(env, srvViews, srvPtr, srvCount);
     ComputeBinding uavStack[kStackComputeBindings];
     std::vector<ComputeBinding> uavVec;
     ComputeBinding* uavPtr = nullptr;
     const int uavCount = readBindingsInto(env, uavBuffers, uavOffsets, uavCounts,
         uavStrides, uavStack, uavVec, uavPtr);
+    applyViewOverrides(env, uavViews, uavPtr, uavCount);
 
     Dx12ComputePipeline* p = toCompute(pipeline);
     if (!p) {

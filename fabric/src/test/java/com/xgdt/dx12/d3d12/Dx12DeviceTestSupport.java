@@ -143,13 +143,13 @@ final class Dx12DeviceTestSupport {
             c[23] = clearMask;
             String err = Dx12Native.dx12DispatchCompute(ctx, pipeline, c, srv,
                 srvOffsets, srvCounts, srvStrides, null, uav, uavOffsets, uavCounts,
-                uavStrides, 1, 1, 1);
+                uavStrides, null, 1, 1, 1);
             assertNull(err, "counter clear dispatch failed: " + err);
         }
         c[21] = mode;
         c[23] = 0;
         String err = Dx12Native.dx12DispatchCompute(ctx, pipeline, c, srv, srvOffsets,
-            srvCounts, srvStrides, null, uav, uavOffsets, uavCounts, uavStrides, 1, 1, 1);
+            srvCounts, srvStrides, null, uav, uavOffsets, uavCounts, uavStrides, null, 1, 1, 1);
         assertNull(err, "cull dispatch failed: " + err);
         Dx12Native.dx12CopyBuffer(ctx, counters, 0, readback, 0, 32L);
         long fence = Dx12Native.dx12Submit(ctx);

@@ -65,7 +65,11 @@ VSOut VSMain(uint vid : SV_VertexID, uint iid : SV_InstanceID) {
         dot(s.m2.xyz, lp) + s.m2.w
     );
 
-    float4 clipPos = mul(float4(relPos, 1.0), viewProj);
+    // Match vanilla RenderTypes.ENTITY_SHADOW LayeringTransform.VIEW_OFFSET_Z_LAYERING:
+    // ProjectionType.PERSPECTIVE scales camera-relative positions by (1 - 1/4096) so
+    // coplanar shadow quads sit cleanly in front of terrain without screen-space shift.
+    static const float kViewOffsetZScale = 4095.0 / 4096.0;
+    float4 clipPos = mul(float4(relPos * kViewOffsetZScale, 1.0), viewProj);
     if ((asuint(flagsRaw) & kFrameFlipY) != 0u) {
         clipPos.y = -clipPos.y;
     }

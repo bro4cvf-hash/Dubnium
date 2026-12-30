@@ -9,6 +9,7 @@ import com.xgdt.dx12.dx12.Dx12LodRenderer;
 import com.xgdt.dx12.dx12.Dx12Native;
 import com.xgdt.dx12.dx12.Dx12ShaderPackRenderer;
 import com.xgdt.dx12.dx12.Dx12WorldProf;
+import com.xgdt.dx12.dx12.IrisGbufferRuntime;
 import com.xgdt.dx12.dx12.OfflineRender;
 import net.minecraft.client.DeltaTracker;
 import net.minecraft.client.renderer.GameRenderer;
@@ -77,6 +78,12 @@ public class GameRendererShaderPackMixin {
         return buffer.getBuffer(projection);
     }
 
+    @Inject(method = "renderLevel", at = @At("HEAD"), remap = false)
+    private void dx12_beginIrisGbufferFrame(CallbackInfo ci) {
+        IrisGbufferRuntime.beginLevelFrame();
+        Dx12ShaderPackRenderer.getInstance().beginIrisLevelFrame();
+    }
+
     @Inject(
         method = "renderLevel",
         at = @At(
@@ -107,6 +114,7 @@ public class GameRendererShaderPackMixin {
 
     @Inject(method = "renderLevel", at = @At("RETURN"), remap = false)
     private void dx12_clearActiveLevelProjection(CallbackInfo ci) {
+        IrisGbufferRuntime.endLevelFrame();
         ActiveLevelProjection.clear();
     }
 }

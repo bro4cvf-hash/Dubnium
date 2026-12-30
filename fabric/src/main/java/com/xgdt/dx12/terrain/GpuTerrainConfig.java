@@ -28,6 +28,7 @@ public final class GpuTerrainConfig {
     private static final boolean HIZ_ENABLED = getBoolProp("dx12.gpuTerrainHiZ", true);
     private static final boolean BUCKET_CULL_ENABLED = getBoolProp("dx12.gpuTerrainBucketCull", true);
     private static final boolean GRAPH_CULL_ENABLED = getBoolProp("dx12.gpuTerrainGraphCull", true);
+    private static final boolean FOG_CULL = getBoolProp("dx12.gpuTerrainFogCull", true);
     private static final boolean MAT_DOWNGRADE_ENABLED = getBoolProp("dx12.gpuTerrainMatDowngrade", true);
     private static final boolean SKIP_VANILLA_REUPLOAD = getBoolProp("dx12.gpuTerrainSkipVanillaReupload", true);
     private static final boolean DIRECT_MESHER_ENABLED = getBoolProp("dx12.directMesher", true);
@@ -59,6 +60,14 @@ public final class GpuTerrainConfig {
 
     public static boolean isGraphCullEnabled() {
         return GRAPH_CULL_ENABLED;
+    }
+
+    public static boolean isFogCullEnabled() {
+        return FOG_CULL;
+    }
+
+    public static boolean shouldUseFogCull() {
+        return FOG_CULL && shouldUseGpuTerrain() && GpuTerrainFogState.isFogCullAllowed();
     }
 
     public static boolean isMaterialDowngradeEnabled() {
@@ -101,7 +110,11 @@ public final class GpuTerrainConfig {
         if (!ENABLED || HAS_DIAG_ENV) {
             return false;
         }
-        return !ShaderPackManager.getInstance().isEnabled();
+        try {
+            return ShaderPackManager.getInstance().allowsRasterGpuEngines();
+        } catch (Throwable ignored) {
+            return true;
+        }
     }
 
     /**

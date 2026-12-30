@@ -1,6 +1,7 @@
 package com.xgdt.dx12.terrain;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimVisibility;
 
 /**
  * {@link VertexConsumer} adapter accumulating 4 fluid vertices per quad straight
@@ -34,6 +35,11 @@ final class DirectFluidVertexConsumer implements VertexConsumer {
         if (count == 4) {
             count = 0;
             // Fluids can be animated (water/lava); always pass animated=true.
+            float minU = Math.min(Math.min(pu[0], pu[1]), Math.min(pu[2], pu[3]));
+            float maxU = Math.max(Math.max(pu[0], pu[1]), Math.max(pu[2], pu[3]));
+            float minV = Math.min(Math.min(pv[0], pv[1]), Math.min(pv[2], pv[3]));
+            float maxV = Math.max(Math.max(pv[0], pv[1]), Math.max(pv[2], pv[3]));
+            AtlasAnimVisibility.markBlockUvBuilt(minU, minV, maxU, maxV);
             builder.pushQuad(
                     px[0], py[0], pz[0],
                     px[1], py[1], pz[1],

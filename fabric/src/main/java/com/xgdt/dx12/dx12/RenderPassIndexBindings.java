@@ -65,6 +65,40 @@ final class RenderPassIndexBindings {
         this.dirty = true;
     }
 
+    void markClean() {
+        this.dirty = false;
+    }
+
+    @Nullable GpuBufferSlice getUniformByName(@Nullable Dx12CompiledRenderPipeline pipeline, String name) {
+        if (pipeline == null || name == null) return null;
+        String[] names = pipeline.bindingNames();
+        int[] types = pipeline.bindingTypes();
+        int len = Math.min(names.length, Math.min(types.length, this.slots.length));
+        for (int i = 0; i < len; i++) {
+            if (types[i] != 1 && name.equals(names[i])) {
+                Object val = this.slots[i];
+                if (val instanceof GpuBufferSlice slice) return slice;
+                if (val instanceof GpuBuffer buf) return buf.slice();
+                return null;
+            }
+        }
+        return null;
+    }
+
+    @Nullable Dx12GpuTextureView getTextureViewByName(@Nullable Dx12CompiledRenderPipeline pipeline, String name) {
+        if (pipeline == null || name == null) return null;
+        String[] names = pipeline.bindingNames();
+        int[] types = pipeline.bindingTypes();
+        int len = Math.min(names.length, Math.min(types.length, this.slots.length));
+        for (int i = 0; i < len; i++) {
+            if (types[i] == 1 && name.equals(names[i])) {
+                return (this.slots[i] instanceof TextureViewAndSampler tvs
+                    && tvs.view() instanceof Dx12GpuTextureView dxView) ? dxView : null;
+            }
+        }
+        return null;
+    }
+
     void setUniform(int index, @Nullable Object value) {
         if (index < 0) {
             return;

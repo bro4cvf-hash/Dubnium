@@ -5,6 +5,7 @@ import com.xgdt.dx12.cull.OcclusionCuller;
 import com.xgdt.dx12.particle.GpuParticleConfig;
 import com.xgdt.dx12.particle.GpuParticleManager;
 import com.xgdt.dx12.particle.ParticleExtractGuard;
+import com.xgdt.dx12.texture.mixinhelp.AtlasAnimVisibility;
 import net.minecraft.client.Camera;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.Particle;
@@ -111,6 +112,7 @@ public abstract class SingleQuadParticleFastExtractMixin extends Particle {
             ci.cancel();
             return;
         }
+        AtlasAnimVisibility.markBlockUvDynamic(this.getU0(), this.getV0(), this.getU1(), this.getV1());
         if (!GpuParticleConfig.shouldUseGpuParticles()) {
             return;
         }

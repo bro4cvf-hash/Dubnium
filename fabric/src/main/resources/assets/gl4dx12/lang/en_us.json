@@ -103,6 +103,8 @@
   "options.gl4dx12.texture_tick_defer.tooltip": "Defers animated texture atlas updates when sprites are not actively visible.",
   "options.gl4dx12.animated_sprite_order": "Animated Sprite Ordering",
   "options.gl4dx12.animated_sprite_order.tooltip": "Groups animated sprites contiguously to improve cache locality during atlas uploads.",
+  "options.gl4dx12.animate_only_visible": "Animate Only Visible Sprites",
+  "options.gl4dx12.animate_only_visible.tooltip": "Skips GPU atlas uploads for block sprites not used in loaded terrain, fluids, items, block entities, or active particles.",
   "options.gl4dx12.client_light_budget": "Client Light Update Budget",
   "options.gl4dx12.client_light_budget.tooltip": "Spreads heavy client-side light engine updates across frames to protect 1% low FPS.",
   "options.gl4dx12.occlusion_profit_gate": "Occlusion Profit Gate",

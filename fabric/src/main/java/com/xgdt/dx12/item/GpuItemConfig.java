@@ -25,7 +25,7 @@ public final class GpuItemConfig {
             return false;
         }
         try {
-            return !ShaderPackManager.getInstance().isEnabled();
+            return ShaderPackManager.getInstance().allowsRasterGpuEngines();
         } catch (Throwable ignored) {
             return true;
         }

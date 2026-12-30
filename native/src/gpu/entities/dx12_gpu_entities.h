@@ -50,6 +50,7 @@ static constexpr uint32_t kEntityFlagSpriteUv       = 1u << 4;
 static constexpr uint32_t kEntityFlagDepthBias      = 1u << 5;
 static constexpr uint32_t kEntityFlagGlint          = 1u << 6;
 static constexpr uint32_t kEntityFlagArmorGlint     = 1u << 7;
+static constexpr uint32_t kEntityFlagOutline        = 1u << 8;
 
 // 16-byte shared mesh descriptor palette entry.
 struct GpuEntityMeshDesc {
@@ -138,6 +139,7 @@ static constexpr int kPassTranslucent   = 2;  // alpha blend + cutout discard (0
 static constexpr int kPassGlintAdditive = 3;  // additive glint overlay, CULL_MODE_NONE, depth EQUAL, depth write OFF
 static constexpr int kPassDecal         = 4;  // alpha-blended decal, CULL_MODE_BACK, depth bias, depth write OFF
 static constexpr int kPassCutoutCull    = 5;  // cutout with backface cull enabled, depth write ON (matches MC 26.2 ENTITY_CUTOUT_CULL)
+static constexpr int kPassOutlineNoCull = 6;  // entity outline mask, CULL_MODE_NONE, no blend, no depth, alpha>0 tint output
 
 // Defaults
 static constexpr int kDefaultMaxArenaVertices = 1048576;  // 1M verts = 32 MB
